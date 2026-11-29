@@ -170,11 +170,12 @@ def test_due_date_is_not_used_as_invoice_date():
     assert result["fields"]["invoice_date"] is None
 
 
-def test_ambiguous_numeric_date_is_not_guessed():
+def test_ambiguous_numeric_date_is_read_month_first_and_flagged():
     result = extract_invoice_fields(
         "Example Supplier\nInvoice No: A-59\nDate: 01/02/2026\nTotal: 108.00"
     )
-    assert result["fields"]["invoice_date"] is None
+    assert result["fields"]["invoice_date"] == "2026-01-02"
+    assert "invoice_date" in result["fields_needing_review"]
     assert any("ambiguous" in warning for warning in result["warnings"])
 
 

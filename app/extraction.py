@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -124,6 +125,31 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
 
 
 def _normalise_date(raw: str | None) -> str | None:
+    return _normalise_date_with_inference(raw)[0]
+
+
+def _normalise_date_with_inference(raw: str | None) -> tuple[str | None, bool]:
+    """Return (iso_date, inferred). ``inferred`` is True when an ambiguous numeric
+    date such as 05/11/2021 was resolved using AMBIGUOUS_DATE_ORDER (default MDY,
+    the US convention; set it to DMY, or empty to leave such dates unresolved)."""
+    iso = _normalise_date_strict(raw)
+    if iso or not raw:
+        return iso, False
+    numeric = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", raw.strip())
+    order = os.getenv("AMBIGUOUS_DATE_ORDER", "MDY").strip().upper()
+    if not numeric or order not in ("MDY", "DMY"):
+        return None, False
+    first, second, year = map(int, numeric.groups())
+    if year < 100:
+        year += 2000 if year < 70 else 1900
+    month, day = (first, second) if order == "MDY" else (second, first)
+    try:
+        return date(year, month, day).isoformat(), True
+    except ValueError:
+        return None, False
+
+
+def _normalise_date_strict(raw: str | None) -> str | None:
     if not raw:
         return None
     value = raw.strip().replace(",", "")
@@ -202,20 +228,23 @@ def _total_line_breakdown(text: str) -> tuple[str, str, str] | None:
     return None
 
 
-def _invoice_date(text: str) -> tuple[str | None, bool]:
+def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
+    """Return (iso_date, label_found, inferred)."""
     lines = text.splitlines()
     # Explicit invoice-date labels take precedence. Due dates are never used.
     for line in lines:
         if re.match(r"^\s*(?:invoice\s+date|date\s+of\s+invoice|date\s+of\s+issue|issue\s+date|date\s+issued|issued\s+on|fecha\s+de\s+factura|fecha\s+de\s+emisi[oó]n)\b", line, re.I):
             match = _DATE_TOKEN.search(line)
             if match:
-                return _normalise_date(match.group(1)), True
+                iso, inferred = _normalise_date_with_inference(match.group(1))
+                return iso, True, inferred
     for line in lines:
         if re.match(r"^\s*(?:date|fecha)\s*[:#\-]", line, re.I) and not re.search(r"due|vencimiento", line, re.I):
             match = _DATE_TOKEN.search(line)
             if match:
-                return _normalise_date(match.group(1)), True
-    return None, False
+                iso, inferred = _normalise_date_with_inference(match.group(1))
+                return iso, True, inferred
+    return None, False, False
 
 
 def _first_match(patterns: list[str], text: str) -> str | None:
@@ -268,7 +297,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     invoice_number = _first_match([
         r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
     ], text)
-    invoice_date, date_label_found = _invoice_date(text)
+    invoice_date, date_label_found, date_inferred = _invoice_date(text)
     supplier = _supplier(lines)
 
     subtotal = _label_amount(text, r"(?:sub\s*total|subtotal|sous\s*total|subtotal)")
@@ -300,6 +329,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             tax = tax or vat
 
     currency = None
+    currency_inferred = False
     # Prefer an explicit code/symbol attached to a monetary amount over
     # incidental prose such as "Prices in USD" on a BZ$ invoice.
     amount_lines = [line for line in lines if _amounts_in_line(line)]
@@ -322,8 +352,13 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             if currency_match:
                 currency = currency_match.group(1).upper()
             elif "$" in amount_context:
-                # A bare dollar sign does not identify which dollar currency.
-                currency = None
+                # A bare "$" does not prove which dollar. RAMVORA serves the US market, so
+                # it is read as USD by default (DOLLAR_SIGN_CURRENCY, "" to disable) and the
+                # field is always flagged for confirmation: an inference, never a silent guess.
+                dollar_default = os.getenv("DOLLAR_SIGN_CURRENCY", "USD").strip().upper()
+                if dollar_default:
+                    currency = dollar_default
+                    currency_inferred = True
 
     fields = {
         "supplier_name": supplier,
@@ -343,8 +378,13 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         warnings.append("Invoice number was not confidently identified.")
     if not invoice_date:
         warnings.append("Invoice date was not confidently identified or was ambiguous; verify the original.")
+    elif date_inferred:
+        warnings.append(f"Invoice date {invoice_date} was read month-first/day-first from an ambiguous "
+                        "numeric date; confirm it on the invoice.")
     if not currency:
         warnings.append("Currency was not explicitly identified; verify it on the invoice.")
+    elif currency_inferred:
+        warnings.append(f"Currency {currency} was inferred from a '$' sign (no currency code printed); confirm it.")
     if not total:
         warnings.append("Invoice total was not confidently identified.")
     if re.search(r"\b(?:due\s+date|fecha\s+de\s+vencimiento)\b", text, re.I) and not date_label_found:
@@ -352,6 +392,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
 
     review_fields = {name for name in ("supplier_name", "invoice_number", "invoice_date", "currency", "total")
                      if fields[name] is None}
+    if currency_inferred:
+        review_fields.add("currency")
+    if date_inferred:
+        review_fields.add("invoice_date")
     if subtotal is not None and total is not None:
         # Run the check even when no tax line was found (common on commercial
         # invoices: FOB + freight + insurance). A missing tax counts as zero, so an

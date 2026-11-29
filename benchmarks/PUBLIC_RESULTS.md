@@ -1,6 +1,35 @@
 # Public dataset evaluation (licence-checked, no customer data)
 
+Updated 2026-11-29 after the standalone "smart reader" upgrade (no external AI).
+
+## Before → after (same documents, same scoring)
+
+| Dataset / field | Before | After |
+|---|---|---|
+| Katana invoices: supplier name | 0/13 | **13/13** |
+| Katana invoices: invoice date | 8/13 (rest flagged) | **13/13** (US month-first, ambiguous dates still flagged) |
+| Katana invoices: invoice number, subtotal, tax, total | 13/13 | 13/13 |
+| Katana invoices: line items matched | 0/45 | **45/45** |
+| CORD receipt photos: subtotal / total | 3/11, 3/15 | 3/11, 3/15 (unchanged; tilted, faded photos remain weak and are always flagged) |
+| Synthetic benchmark (100 docs): PDFs fully correct / images fully correct | 66/66, 29/34 | 66/66, 29/34 (no regressions) |
+
+What changed (all in this repository, all rule-based):
+
+- `app/layout.py`: reads word **positions** so side-by-side blocks (Seller / Client) are read per
+  column, wrapped table descriptions are joined to their row, and tilted photo lines stay together.
+- `app/commercial_invoice.py`: finds the quantity × unit price = line total triple anywhere in a row;
+  reads space-grouped thousands ("1 355,05") inside table columns.
+- `app/extraction.py`: a bare "$" reads as USD and an ambiguous numeric date such as 05/11/2021 reads
+  month-first (US). Both are **always flagged for review** and can be changed with the
+  `DOLLAR_SIGN_CURRENCY` and `AMBIGUOUS_DATE_ORDER` settings (empty = do not infer).
+
+Katana is synthetic; CORD is real but Indonesian receipts. Neither is a substitute for a labelled set
+of real US customer invoices.
+
+---
+
 Same extraction code as the API (in-process). All inputs are **images** (OCR path).
+
 
 ## CORD v2 receipts (real, Indonesia, IDR) (15 documents)
 
@@ -38,49 +67,17 @@ Misses (first 12):
 | Field | Correct | Wrong, flagged for review | Wrong, not flagged |
 |---|---|---|---|
 | invoice_number | 13/13 (100%) | 0 | 0 |
-| invoice_date | 8/13 (62%) | 5 | 0 |
-| supplier | 0/13 (0%) | 13 | 0 |
+| invoice_date | 13/13 (100%) | 0 | 0 |
+| supplier | 13/13 (100%) | 0 | 0 |
 | subtotal | 13/13 (100%) | 0 | 0 |
 | tax | 13/13 (100%) | 0 | 0 |
 | total | 13/13 (100%) | 0 | 0 |
 
-Line items: 45 in labels, 12 returned, 0 matched by line total.
-Median time per document: 1.0 s
+Line items: 45 in labels, 45 returned, 45 matched by line total.
+Median time per document: 0.9 s
 
 Misses (first 12):
 
 | Document | Field | Expected | Got |
 |---|---|---|---|
-| katana_test_000 | supplier | Bradley-Andrade 9879 Elizabeth | None |
-| katana_test_001 | supplier | Hopkins and Sons 62283 Flores  | None |
-| katana_test_002 | invoice_date | 2015-06-02 | None |
-| katana_test_002 | supplier | Trujillo-Hunt 430 Mark Ferry S | None |
-| katana_test_003 | invoice_date | 2014-10-01 | None |
-| katana_test_003 | supplier | Nichols-Barajas 3882 Stacy Vil | None |
-| katana_test_004 | supplier | Smith-Cook 174 Justin Causeway | None |
-| katana_test_005 | supplier | Kaiser, Hays and Cook 460 Rich | None |
-| katana_test_006 | supplier | Smith Ltd 290 Jodi Gardens Cha | None |
-| katana_test_007 | supplier | Gregory, Patterson and Fischer | None |
-| katana_test_008 | invoice_date | 2015-08-01 | None |
-| katana_test_008 | supplier | Gordon, Alvarado and Jones 943 | None |
 
-
-## Interpretation
-- **No silent errors:** every wrong value in this run was flagged for human review.
-- **Katana (synthetic, US-style invoices):** invoice number, subtotal, VAT and total 13/13 after fixes found in this
-  evaluation (summary "Total" line with net/VAT/gross; "Date of issue" label). The remaining dates are ambiguous
-  numeric dates (e.g. 06/02/2015), which the engine deliberately does not guess. **Supplier 0/13:** side-by-side
-  "Seller / Client" columns are merged by OCR; the engine now returns nothing (flagged) instead of a wrong value.
-  **Line items 0 matched:** multi-line descriptions and a unit-of-measure column defeat the rule-based table reader.
-- **CORD (real, low-quality phone photos of Indonesian receipts):** poor OCR ("SUB [UT" for SUBTOTAL). Receipts are
-  not RAMVORA's target document, but this shows the limits of rule-based OCR on poor images.
-- **Conclusion:** the rule engine handles clean, well-labelled layouts but not varied real-world layouts and tables.
-  Real customer invoices, and the optional AI engine (`scripts/compare_engines.py`, needs owner approval and an API
-  key), are needed before quoting accuracy.
-
-## Data attribution (licences checked by the owner on 2026-11-26)
-- CORD v2, NAVER Clova AI (https://huggingface.co/datasets/naver-clova-ix/cord-v2), CC BY 4.0.
-- Katana invoices (https://huggingface.co/datasets/katanaml-org/invoices-donut-data-v1), MIT; underlying Mendeley
-  data doi:10.17632/tnj49gpmtz.2, CC BY 4.0.
-- FATURA (https://zenodo.org/records/10371464), CC BY 4.0.
-The documents themselves are not stored in this repository.

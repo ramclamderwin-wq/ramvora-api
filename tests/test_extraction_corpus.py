@@ -78,16 +78,35 @@ def test_due_date_is_never_used_as_invoice_date():
     assert "invoice_date" in result["fields_needing_review"]
 
 
-def test_ambiguous_numeric_date_is_not_guessed():
-    result = extract_invoice_fields("Gamma Ltd\nInvoice No: G-3\nDate: 03/04/2026\nTotal: CAD 75.00")
-    assert result["fields"]["invoice_date"] is None
+def test_ambiguous_numeric_date_is_read_us_style_but_always_flagged(monkeypatch):
+    text = "Gamma Ltd\nInvoice No: G-3\nDate: 03/04/2026\nTotal: CAD 75.00"
+    result = extract_invoice_fields(text)
+    assert result["fields"]["invoice_date"] == "2026-03-04"
     assert "invoice_date" in result["fields_needing_review"]
+    assert any("ambiguous" in w for w in result["warnings"])
+    monkeypatch.setenv("AMBIGUOUS_DATE_ORDER", "DMY")
+    assert extract_invoice_fields(text)["fields"]["invoice_date"] == "2026-04-03"
+    monkeypatch.setenv("AMBIGUOUS_DATE_ORDER", "")
+    result = extract_invoice_fields(text)
+    assert result["fields"]["invoice_date"] is None and "invoice_date" in result["fields_needing_review"]
 
 
-def test_bare_dollar_sign_does_not_guess_currency():
-    result = extract_invoice_fields("Delta Ltd\nInvoice No: X-1\nDate: 2026-01-01\nTotal: $20.00")
-    assert result["fields"]["currency"] is None
+def test_unambiguous_numeric_date_is_not_flagged():
+    result = extract_invoice_fields("Gamma Ltd\nInvoice No: G-3\nDate: 25/04/2026\nTotal: CAD 75.00")
+    assert result["fields"]["invoice_date"] == "2026-04-25"
+    assert "invoice_date" not in result["fields_needing_review"]
+
+
+def test_bare_dollar_sign_is_usd_but_always_flagged(monkeypatch):
+    """US-market default: '$' reads as USD, but it is an inference and is always flagged."""
+    text = "Delta Ltd\nInvoice No: X-1\nDate: 2026-01-01\nTotal: $20.00"
+    result = extract_invoice_fields(text)
+    assert result["fields"]["currency"] == "USD"
     assert "currency" in result["fields_needing_review"]
+    assert any("inferred from a '$' sign" in w for w in result["warnings"])
+    monkeypatch.setenv("DOLLAR_SIGN_CURRENCY", "")
+    result = extract_invoice_fields(text)
+    assert result["fields"]["currency"] is None and "currency" in result["fields_needing_review"]
 
 
 @pytest.mark.parametrize("text", [

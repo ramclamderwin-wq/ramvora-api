@@ -36,6 +36,7 @@ from app.extraction import extract_invoice_fields
 from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
 from app.net import client_ip
+from app.layout import reconstruct, words_from_image, words_from_pdf_page
 
 APP_NAME = "RAMVORA Invoice Intelligence API"
 APP_VERSION = "0.5.0"
@@ -437,13 +438,26 @@ def _require_tesseract() -> None:
         )
 
 
+def _prepare_for_ocr(image: Image.Image) -> Image.Image:
+    """Grayscale and stretch contrast before OCR.
+
+    Sharpening and upscaling were measured (synthetic scans and public phone photos,
+    2026-11-29): both lowered accuracy on clean scans and did not help the photos,
+    so they are deliberately not applied.
+    """
+    return ImageOps.autocontrast(ImageOps.grayscale(image.convert("RGB")))
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
     if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_IMAGE_PIXELS:
         raise HTTPException(status_code=413, detail="Image dimensions are too large.")
     try:
-        prepared = ImageOps.autocontrast(ImageOps.grayscale(image.convert("RGB")))
+        prepared = _prepare_for_ocr(image)
+        # Layout-aware reading: word positions decide columns and table rows.
+        text = reconstruct(words_from_image(prepared, lang=OCR_LANGUAGES, timeout=OCR_TIMEOUT_SECONDS))
+        if text.strip():
+            return text
         return pytesseract.image_to_string(
             prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=OCR_TIMEOUT_SECONDS
         )
@@ -477,6 +491,9 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
                 text_page = page.get_textpage()
                 try:
                     page_text = text_page.get_text_bounded().strip()
+                    if len(page_text) >= 20:
+                        layout_text = reconstruct(words_from_pdf_page(text_page, page.get_size()[1]))
+                        page_text = layout_text.strip() or page_text
                 finally:
                     text_page.close()
                 if len(page_text) < 20:

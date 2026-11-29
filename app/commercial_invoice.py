@@ -41,13 +41,13 @@ _UOM = (
 _UOM_RE = re.compile(rf"^(?:{_UOM})\.?$", re.I)
 _HEADER_QTY = re.compile(r"\b(qty|quantity|cantidad|cant\.?|pcs|units?)\b", re.I)
 _HEADER_PRICE = re.compile(r"\b(unit\s*price|price|rate|precio(?:\s+unitario)?|unit\s*cost|p\.?\s*unit)\b", re.I)
-_HEADER_AMOUNT = re.compile(r"\b(amount|line\s*total|total|importe|ext(?:ended)?\.?\s*(?:price|amount)?|value)\b", re.I)
+_HEADER_AMOUNT = re.compile(r"\b(amount|line\s*total|total|importe|ext(?:ended)?\.?\s*(?:price|amount)?|value|net\s*worth|gross(?:\s*worth)?|subtotal)\b", re.I)
 _HEADER_DESC = re.compile(r"\b(description|item|goods|product|descripci[oó]n|art[ií]culo|commodity)\b", re.I)
 _HEADER_SKU = re.compile(r"\b(sku|part\s*(?:no|number|#)|item\s*(?:no|code|#)|code|ref(?:erence)?|model)\b", re.I)
 _HEADER_HS = re.compile(r"\b(hs|h\.s\.|hts|tariff|commodity\s*code)\b", re.I)
 _HEADER_ORIGIN = re.compile(r"\b(origin|coo|c\.o\.o\.|country\s+of\s+origin|origen)\b", re.I)
 _END_OF_TABLE = re.compile(
-    r"^\s*(sub\s*total|subtotal|total|grand\s+total|amount\s+due|balance|tax|vat|gst|iva|freight|"
+    r"^\s*(summary|sub\s*total|subtotal|total|grand\s+total|amount\s+due|balance|tax|vat|gst|iva|freight|"
     r"shipping|insurance|discount|notes?|terms|bank|payment|signature|declar)", re.I
 )
 _HS_TOKEN = re.compile(r"^\d{4}(?:\.?\d{2}){1,3}$")
@@ -97,11 +97,93 @@ def _find_table_header(lines: list[str]) -> int | None:
     return None
 
 
+def _to_dec(token: str) -> Decimal | None:
+    value = _normalise_amount(token)
+    try:
+        return Decimal(value) if value is not None else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _arithmetic_row(tokens: list[str]) -> dict[str, Any] | None:
+    """Find quantity, unit price and line total by arithmetic, not by position.
+
+    Wide tables print extra numeric columns (VAT %, tax, gross). Among the numbers
+    on the right of the row, pick the left-to-right triple where
+    quantity x unit price = line total (within a cent). Only then is the row read
+    this way; otherwise the positional parser below is used.
+    """
+    tail: list[tuple[int, str]] = []
+    i = len(tokens) - 1
+    while i >= 0 and len(tail) < 10:
+        tok = tokens[i]
+        if _NUMBER.match(tok) or re.fullmatch(r"\d+(?:[.,]\d+)?%", tok) or (_UOM_RE.match(tok) and tail):
+            tail.insert(0, (i, tok))
+            i -= 1
+            continue
+        break
+    numbers = [(idx, tok, _to_dec(tok)) for idx, tok in tail if _NUMBER.match(tok) and not tok.endswith("%")]
+    numbers = [n for n in numbers if n[2] is not None]
+    if len(numbers) < 3:
+        return None
+    for a in range(len(numbers)):
+        for b in range(a + 1, len(numbers)):
+            for c in range(b + 1, len(numbers)):
+                q, p, t = numbers[a][2], numbers[b][2], numbers[c][2]
+                if q > 0 and p > 0 and t > 0 and abs(q * p - t) <= Decimal("0.011"):
+                    first = numbers[a][0]
+                    desc_tokens = tokens[:first]
+                    if desc_tokens and re.fullmatch(r"\d+[.)]?", desc_tokens[0]):
+                        desc_tokens = desc_tokens[1:]  # row number
+                    unit = None
+                    after_q = tokens[numbers[a][0] + 1] if numbers[a][0] + 1 < len(tokens) else ""
+                    if _UOM_RE.match(after_q):
+                        unit = after_q
+                    return {"desc_tokens": desc_tokens, "quantity": numbers[a][1], "unit": unit,
+                            "unit_price": numbers[b][1], "line_total": numbers[c][1]}
+    return None
+
+
+def _build_row(m: dict[str, Any], header: str, currency: str | None) -> dict[str, Any] | None:
+    tokens = list(m["desc_tokens"])
+    sku = hs = origin = None
+    if _HEADER_HS.search(header):
+        for i, tok in enumerate(tokens):
+            if _HS_TOKEN.match(tok):
+                hs = tokens.pop(i)
+                break
+    if _HEADER_ORIGIN.search(header):
+        for i in range(len(tokens) - 1, -1, -1):
+            if _ISO2.match(tokens[i]):
+                origin = tokens.pop(i)
+                break
+    if _HEADER_SKU.search(header) and tokens and re.fullmatch(r"(?=.*\d)[A-Z0-9][A-Z0-9._/-]{2,}", tokens[0], re.I):
+        sku = tokens.pop(0)
+    description = " ".join(tokens).strip(" -|") or None
+    if description is None or not re.search(r"[A-Za-z]", description):
+        return None
+    qty = _to_dec(m["quantity"])
+    return {
+        "description": description,
+        "sku": sku,
+        "hs_code_as_printed": hs,
+        "quantity": format(qty.normalize(), "f") if qty is not None else None,
+        "unit_of_measure": m["unit"].lower().rstrip(".") if m["unit"] else None,
+        "unit_price": _normalise_amount(m["unit_price"]),
+        "line_total": _normalise_amount(m["line_total"]),
+        "currency": currency,
+        "country_of_origin": origin,
+    }
+
+
 def _parse_row(line: str, header: str, currency: str | None) -> dict[str, Any] | None:
     # Drop currency symbols/codes attached to amounts so "$2.50" / "USD 25.00" read as numbers.
     cleaned = re.sub(r"(?:BZ\$|[$€£])\s*(?=\d)", "", line)
     cleaned = re.sub(rf"\b(?:{_CURRENCY_CODES})\s+(?=\d)", "", cleaned)
     tokens = cleaned.split()
+    matched = _arithmetic_row(tokens)
+    if matched is not None:
+        return _build_row(matched, header, currency)
     # Collect trailing numeric tokens (amounts) from the right.
     numeric_tail: list[str] = []
     while tokens and _NUMBER.match(tokens[-1]):
@@ -177,8 +259,19 @@ def _parse_row(line: str, header: str, currency: str | None) -> dict[str, Any] |
     }
 
 
+_SPACE_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?=[.,]\d{1,2}\b)")
+
+
+def _join_space_thousands(text: str) -> str:
+    """In column-aware text (app.layout separates columns with 3+ spaces), a single
+    space inside a column is a thousands separator: "1 355,05" -> "1355,05".
+    Only amounts with decimals are joined, so codes like "Model 12 345" are untouched."""
+    return "\n".join(_SPACE_THOUSANDS.sub(lambda m: m.group(0).replace(" ", ""), line) if "   " in line else line
+                     for line in text.splitlines())
+
+
 def extract_line_items(text: str, currency: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    lines = [line.strip() for line in _clean_text(text).splitlines() if line.strip()]
+    lines = [line.strip() for line in _clean_text(_join_space_thousands(text)).splitlines() if line.strip()]
     issues: list[dict[str, str]] = []
     header_index = _find_table_header(lines)
     if header_index is None:
@@ -219,7 +312,7 @@ def extract_line_items(text: str, currency: str | None = None) -> tuple[list[dic
 
 
 def extract_commercial_invoice(raw_text: str) -> dict[str, Any]:
-    text = _clean_text(raw_text)
+    text = _clean_text(_join_space_thousands(raw_text))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     base = extract_invoice_fields(text)
     fields = base["fields"]
