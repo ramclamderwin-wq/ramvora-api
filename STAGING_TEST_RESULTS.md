@@ -91,12 +91,18 @@ Known beta gaps on demo invoices: unit of measure is not captured; per-line orig
 | 40 | Dispute re-test after fix `45a4836` (card 0259) | PASS: `charge.dispute.created` again arrived before `checkout.session.completed`; outcome `pending_hold_applied:disputed`; new customer created already held (`access_hold_reason=disputed`, inactive) |
 | 41 | Failed renewal (card 0341 set as the subscription's payment method) | SCHEDULED: forcing an immediate renewal via the API produced only a $0 proration invoice (flexible billing mode). The real renewal on 2026-12-26 will fail naturally; a check is scheduled for 2026-12-27 (grace period, past_due status, recovery). Covered by unit tests meanwhile. |
 
+## Standalone smart reader (2026-11-29, commit `a85b2e3`)
+| # | Test | Result |
+|---|---|---|
+| 42 | Deploy `a85b2e3` (layout-aware reader, arithmetic line items, US defaults; no external AI) | PASS: deploy `dep-dc5paj97lnhs73cr53og` live, `/health` ok |
+| 43 | Public Katana invoice image (`katana_test_005.jpg`, MIT licence) via `/v1/commercial-invoice/extract-file` | PASS: seller "Kaiser, Hays and Cook" with address, invoice no. 27543706, date 2020-07-20, USD (inferred from "$", flagged), subtotal 44,364.64, tax 4,436.46, total 48,801.10; **5/5 line items** with correct qty, unit price and line total (including space-grouped "39 013,06"); `review_required: true` |
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
 
 ## Limits of what staging can show
-- Line-item extraction is now available as a **beta** endpoint (tests 30-31); accuracy on real invoices is unmeasured.
+- Line-item extraction is a **beta** endpoint (tests 30-31, 43). Measured on public/synthetic sets (see `benchmarks/`); accuracy on real US customer invoices is still unmeasured.
 - Backup **restore** was not run on staging: it needs shell access to the server (not available
   through the tools used), and no off-site copy exists yet. Restore is covered by automated tests.
 
