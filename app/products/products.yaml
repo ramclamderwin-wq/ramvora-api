@@ -1,0 +1,101 @@
+# RAMVORA product registry: the ONE place products are defined.
+#
+# The website (home grid, Products menu, product pages, pricing, docs nav), the
+# dashboard (switcher, usage, billing, "Add product"), API scopes, usage metering
+# and Stripe plan mapping are all generated from this file.
+#
+# status:
+#   live         listed everywhere, purchasable, API enabled
+#   beta         listed with a Beta badge, purchasable, API enabled
+#   coming_soon  listed with a badge and a waitlist; no sign-up, API returns 501
+#   hidden       not shown anywhere; API returns 404
+#
+# Stripe: plans name the ENVIRONMENT VARIABLE that holds the price ID (test-mode
+# IDs on staging), never the ID itself, so test and live IDs stay out of code.
+# Staging can override a status without a code change:
+#   PRODUCT_STATUS_OVERRIDES="price-watch=hidden"
+
+- id: invoices
+  name: RAMVORA Invoices
+  tagline: Turn any invoice into clean, structured data.
+  summary: >-
+    Send a PDF, a scan, a phone photo or pasted text. Get back the supplier,
+    invoice number, date, currency, subtotal, tax, total and line items as JSON,
+    with every uncertain value flagged for review.
+  status: live
+  module: invoices                 # app/products/invoices/router.py
+  api_prefix: /v1/invoices
+  docs_slug: invoices
+  icon: receipt
+  scopes: [invoices:read, invoices:write]
+  usage_unit: pages
+  features:
+    - Text PDFs, scanned PDFs, PNG/JPG/WEBP/TIFF photos and pasted text
+    - Header fields plus line items (quantity, unit price, line total)
+    - Every guess flagged for human review; nothing is invented
+    - Files processed in memory and never stored
+  example_request: |
+    curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-text \
+      -H "Authorization: Bearer $RAMVORA_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{"text": "Acme Supplies LLC\nInvoice No: INV-1001\nDate: 2026-03-15\nSubtotal: $100.00\nSales Tax: $8.25\nTotal Due: USD 108.25"}'
+  example_response: |
+    {
+      "fields": {
+        "supplier_name": "Acme Supplies LLC",
+        "invoice_number": "INV-1001",
+        "invoice_date": "2026-03-15",
+        "currency": "USD",
+        "subtotal": "100.00",
+        "tax": "8.25",
+        "total": "108.25"
+      },
+      "fields_needing_review": [],
+      "review_required": true
+    }
+  # Dashboard "Try it" box (optional for any product).
+  playground:
+    endpoint: /v1/invoices/extract-text
+    label: Try invoice extraction
+    placeholder: "Acme Supplies LLC\nInvoice No: INV-1001\nDate: 2026-11-20\nSubtotal: $100.00\nSales Tax: $8.25\nTotal Due: USD 108.25"
+  # Free allowance before paying. Not offered yet: owner decision (see report).
+  free_quota_per_month: null
+  plans:
+    - id: starter
+      name: Starter
+      price_usd_month: 19
+      monthly_quota: 1000
+      stripe_price_env: STRIPE_PRICE_STARTER
+      quota_env: PLAN_STARTER_MONTHLY_LIMIT
+    - id: professional
+      name: Professional
+      price_usd_month: 49
+      monthly_quota: 5000
+      stripe_price_env: STRIPE_PRICE_PROFESSIONAL
+      quota_env: PLAN_PROFESSIONAL_MONTHLY_LIMIT
+    - id: business
+      name: Business
+      price_usd_month: 149
+      monthly_quota: 20000
+      stripe_price_env: STRIPE_PRICE_BUSINESS
+      quota_env: PLAN_BUSINESS_MONTHLY_LIMIT
+
+- id: price-watch
+  name: RAMVORA Price Watch
+  tagline: Know the moment a supplier raises a price.
+  summary: >-
+    For restaurants and food businesses: RAMVORA reads every supplier invoice,
+    remembers what you paid for each item, and alerts you when a price goes up.
+  status: coming_soon
+  module: price_watch              # app/products/price_watch/router.py
+  api_prefix: /v1/price-watch
+  docs_slug: price-watch
+  icon: trending-up
+  scopes: [price-watch:read]
+  usage_unit: invoices
+  features:
+    - Tracks unit prices per supplier and item across invoices
+    - Alerts when a price rises above your threshold
+    - Built on RAMVORA Invoices line-item extraction
+  free_quota_per_month: null
+  plans: []

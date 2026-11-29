@@ -26,6 +26,7 @@ records, RAMVORA is the controller.
 | Billing events | Stripe event IDs and types (payment succeeded/failed, refund, dispute) | Stripe |
 | Documents you upload | Invoice text, PDFs and images, and the data extracted from them | You |
 | Email delivery | Whether a key or recovery email was sent | Resend |
+| Waitlist | Email address and the product you asked to hear about (coming-soon products) | You |
 
 We do not ask for and do not want sensitive categories of personal data. Invoices can contain names
 and business contact details of the people listed on them; that is Customer Data processed on the

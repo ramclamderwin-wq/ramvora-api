@@ -10,10 +10,14 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 
+import json
+
 from cryptography.fernet import Fernet, InvalidToken
 
+from app.products import all_products, default_product, get_product
+
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3  # v3: multi-product (scopes, per-product usage, entitlements, waitlist)
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
@@ -156,25 +160,67 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE api_key_recovery_codes ADD COLUMN {name} TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_recovery_email ON api_key_recovery_codes(email,created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_public_rate_limits ON public_rate_limit_events(subject_hash,action,created_at)")
+        _migrate_multi_product(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
+def _default_product_id() -> str:
+    return default_product().id
+
+
+def _migrate_multi_product(conn: sqlite3.Connection) -> None:
+    """Schema v3, additive only. Existing rows belong to the original product."""
+    default_id = _default_product_id()  # validated by the registry: [a-z0-9-] only
+    key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
+    if "scopes" not in key_cols:
+        # NULL = derive scopes from the customer's products (what every existing key gets).
+        conn.execute("ALTER TABLE api_keys ADD COLUMN scopes TEXT")
+    usage_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_usage)").fetchall()}
+    if "product_id" not in usage_cols:
+        conn.execute(f"ALTER TABLE api_usage ADD COLUMN product_id TEXT NOT NULL DEFAULT '{default_id}'")
+    event_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_request_events)").fetchall()}
+    if "product_id" not in event_cols:
+        conn.execute(f"ALTER TABLE api_request_events ADD COLUMN product_id TEXT NOT NULL DEFAULT '{default_id}'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_key_product_date ON api_usage(api_key_id, product_id, used_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS product_entitlements (
+        api_key_id INTEGER NOT NULL, product_id TEXT NOT NULL, plan TEXT NOT NULL,
+        monthly_limit INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+        subscription_item_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(api_key_id, product_id), FOREIGN KEY(api_key_id) REFERENCES api_keys(id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS waitlist (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, product_id TEXT NOT NULL,
+        email TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(product_id, email))""")
 
 
 def hash_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
 
 
-def create_api_key(label: str, monthly_limit: int | None = None) -> tuple[str, dict[str, Any]]:
+def _validate_scopes(scopes: list[str] | None) -> str | None:
+    if scopes is None:
+        return None
+    known = {s for p in all_products() for s in p.scopes}
+    unknown = sorted(set(scopes) - known)
+    if unknown:
+        raise ValueError(f"Unknown scopes: {', '.join(unknown)}")
+    return json.dumps(sorted(set(scopes)))
+
+
+def create_api_key(label: str, monthly_limit: int | None = None,
+                   scopes: list[str] | None = None) -> tuple[str, dict[str, Any]]:
     raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
     limit = monthly_limit or DEFAULT_MONTHLY_LIMIT
     if limit < 1:
         raise ValueError("monthly_limit must be positive")
     created_at = datetime.now(timezone.utc).isoformat()
+    scopes_json = _validate_scopes(scopes)
     with _connect() as conn:
         cursor = conn.execute(
-            "INSERT INTO api_keys(label, key_hash, monthly_limit, created_at) VALUES (?, ?, ?, ?)",
-            (label, hash_key(raw_key), limit, created_at))
+            "INSERT INTO api_keys(label, key_hash, monthly_limit, created_at, scopes) VALUES (?, ?, ?, ?, ?)",
+            (label, hash_key(raw_key), limit, created_at, scopes_json))
         key_id = cursor.lastrowid
-    return raw_key, {"id": key_id, "label": label, "monthly_limit": limit, "created_at": created_at}
+    return raw_key, {"id": key_id, "label": label, "monthly_limit": limit, "created_at": created_at,
+                     "scopes": json.loads(scopes_json) if scopes_json else None}
 
 
 def _api_key_fernet() -> Fernet:
@@ -325,7 +371,7 @@ def get_key_record(api_key: str) -> dict[str, Any] | None:
     with _connect() as conn:
         row = conn.execute(
             """SELECT id,label,monthly_limit,active,plan,stripe_customer_id,subscription_id,
-               subscription_status,past_due_since,access_hold_reason,revoked_at
+               subscription_status,past_due_since,access_hold_reason,revoked_at,scopes
                FROM api_keys WHERE key_hash=?""",
             (hash_key(api_key),)).fetchone()
     return dict(row) if row else None
@@ -344,19 +390,132 @@ def _usage_window(conn: sqlite3.Connection, key_id: int, now: datetime) -> tuple
     return start.isoformat(), next_month.isoformat()
 
 
-def key_usage(key_id: int, monthly_limit: int) -> dict[str, int]:
+def key_usage(key_id: int, monthly_limit: int, product_id: str | None = None) -> dict[str, int]:
+    """Usage in the current billing window for one product (default: the original product)."""
+    product = get_product(product_id) if product_id else default_product()
+    pid = product.id if product else str(product_id)
     now = datetime.now(timezone.utc)
     with _connect() as conn:
         start, end = _usage_window(conn, key_id, now)
         row = conn.execute(
-            "SELECT COUNT(*) AS used FROM api_usage WHERE api_key_id=? AND used_at>=? AND used_at<?",
-            (key_id, start, end),
+            "SELECT COUNT(*) AS used FROM api_usage WHERE api_key_id=? AND product_id=? AND used_at>=? AND used_at<?",
+            (key_id, pid, start, end),
         ).fetchone()
     used = int(row["used"])
-    return {"used": used, "monthly_limit": monthly_limit, "remaining": max(0, monthly_limit-used), "unit": "pages"}
+    unit = product.usage_unit if product else "requests"
+    return {"used": used, "monthly_limit": monthly_limit, "remaining": max(0, monthly_limit-used), "unit": unit}
 
 
-def reserve_request_event(key_id: int, requests_per_minute: int) -> None:
+def usage_window(key_id: int) -> tuple[str, str]:
+    with _connect() as conn:
+        return _usage_window(conn, key_id, datetime.now(timezone.utc))
+
+
+def usage_history(key_id: int, months: int = 6) -> list[dict[str, Any]]:
+    """Units per product per calendar month (UTC), newest first."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT substr(used_at,1,7) AS month, product_id, COUNT(*) AS used FROM api_usage
+               WHERE api_key_id=? GROUP BY month, product_id ORDER BY month DESC, product_id""",
+            (key_id,),
+        ).fetchall()
+    months_seen: list[str] = []
+    out = []
+    for row in rows:
+        if row["month"] not in months_seen:
+            months_seen.append(row["month"])
+        if len(months_seen) > months:
+            break
+        out.append({"month": row["month"], "product_id": row["product_id"], "used": int(row["used"])})
+    return out
+
+
+def requests_by_product(key_id: int) -> dict[str, int]:
+    """API calls per product in the last hour (rate-limit window kept by the database)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT product_id, COUNT(*) AS n FROM api_request_events WHERE api_key_id=? GROUP BY product_id",
+            (key_id,),
+        ).fetchall()
+    return {row["product_id"]: int(row["n"]) for row in rows}
+
+
+# --------------------------------------------------------------------------- products and scopes
+
+def entitlements(key_id: int) -> dict[str, dict[str, Any]]:
+    """Products this customer has (beyond the original product, which every key has)."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT product_id,plan,monthly_limit,status,subscription_item_id FROM product_entitlements
+               WHERE api_key_id=?""", (key_id,)).fetchall()
+    return {row["product_id"]: dict(row) for row in rows}
+
+
+def set_entitlement(key_id: int, product_id: str, plan: str, monthly_limit: int,
+                    status: str = "active", subscription_item_id: str | None = None) -> None:
+    if not get_product(product_id):
+        raise ValueError(f"Unknown product {product_id!r}")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO product_entitlements(api_key_id,product_id,plan,monthly_limit,status,
+               subscription_item_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(api_key_id,product_id) DO UPDATE SET plan=excluded.plan,
+               monthly_limit=excluded.monthly_limit,status=excluded.status,
+               subscription_item_id=COALESCE(excluded.subscription_item_id,subscription_item_id),
+               updated_at=excluded.updated_at""",
+            (key_id, product_id, plan, monthly_limit, status, subscription_item_id, now, now))
+
+
+def end_entitlements_except(key_id: int, keep: set[str]) -> None:
+    """Mark products no longer on the subscription as ended (rows kept for history)."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        for row in conn.execute("SELECT product_id FROM product_entitlements WHERE api_key_id=?",
+                                (key_id,)).fetchall():
+            if row["product_id"] not in keep:
+                conn.execute("UPDATE product_entitlements SET status='ended',updated_at=? "
+                             "WHERE api_key_id=? AND product_id=?", (now, key_id, row["product_id"]))
+
+
+def customer_products(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """product_id -> {plan, monthly_limit, status} for every product this key's customer has.
+
+    Every existing key is a customer of the original product (its plan and limit live on
+    api_keys, unchanged), so nothing about existing customers changes.
+    """
+    out = {_default_product_id(): {"plan": record.get("plan"), "monthly_limit": int(record["monthly_limit"]),
+                                   "status": "active", "subscription_item_id": None}}
+    for pid, ent in entitlements(int(record["id"])).items():
+        if ent["status"] == "active":
+            out[pid] = ent
+    return out
+
+
+def key_scopes(record: dict[str, Any]) -> set[str]:
+    """Scopes a key may use.
+
+    - scopes column set (e.g. a restricted key made by an administrator): exactly those.
+    - NULL (every key that existed before scopes, and checkout keys): all scopes of the
+      products the customer has that are live or beta. A key gains a product's scopes
+      automatically when the customer adds that product.
+    """
+    raw = record.get("scopes")
+    if raw:
+        return set(json.loads(raw))
+    owned = customer_products(record)
+    return {s for p in all_products() if p.id in owned and p.api_enabled for s in p.scopes}
+
+
+def add_to_waitlist(product_id: str, email: str) -> bool:
+    """Returns True when newly added, False if already on the list."""
+    with _connect() as conn:
+        cursor = conn.execute("INSERT OR IGNORE INTO waitlist(product_id,email,created_at) VALUES (?,?,?)",
+                              (product_id, email.lower(), datetime.now(timezone.utc).isoformat()))
+        return cursor.rowcount == 1
+
+
+def reserve_request_event(key_id: int, requests_per_minute: int, product_id: str | None = None) -> None:
     """Count every authenticated API attempt independently of billable page units."""
     now = datetime.now(timezone.utc)
     cutoff = (now - timedelta(seconds=60)).isoformat()
@@ -369,8 +528,8 @@ def reserve_request_event(key_id: int, requests_per_minute: int) -> None:
         if int(recent) >= requests_per_minute:
             raise UsageLimitExceeded("Per-minute API rate limit reached. Please retry shortly.", rate_limited=True)
         conn.execute(
-            "INSERT INTO api_request_events(api_key_id,created_at) VALUES (?,?)",
-            (key_id, now.isoformat()),
+            "INSERT INTO api_request_events(api_key_id,created_at,product_id) VALUES (?,?,?)",
+            (key_id, now.isoformat(), product_id or _default_product_id()),
         )
         # Only the last minute matters for throttling; keep an hour, drop the rest
         # so this table does not grow forever.
@@ -387,12 +546,14 @@ def reserve_usage(
     units: int = 1,
     *,
     count_request: bool = True,
+    product_id: str | None = None,
 ) -> str:
     """Reserve billable page units atomically; returns a token that can be released on failure."""
     if units < 1:
         raise ValueError("Usage units must be at least one.")
+    pid = product_id or _default_product_id()
     if count_request:
-        reserve_request_event(key_id, requests_per_minute)
+        reserve_request_event(key_id, requests_per_minute, pid)
     now = datetime.now(timezone.utc)
     now_text = now.isoformat()
     reservation_id = uuid.uuid4().hex
@@ -400,14 +561,15 @@ def reserve_usage(
         conn.execute("BEGIN IMMEDIATE")
         start, end = _usage_window(conn, key_id, now)
         used = int(conn.execute(
-            "SELECT COUNT(*) AS n FROM api_usage WHERE api_key_id=? AND used_at>=? AND used_at<?",
-            (key_id, start, end),
+            "SELECT COUNT(*) AS n FROM api_usage WHERE api_key_id=? AND product_id=? AND used_at>=? AND used_at<?",
+            (key_id, pid, start, end),
         ).fetchone()["n"])
         if used + units > monthly_limit:
-            raise UsageLimitExceeded("Monthly page usage limit reached.")
+            unit = (get_product(pid).usage_unit if get_product(pid) else "usage").rstrip("s")
+            raise UsageLimitExceeded(f"Monthly {unit} usage limit reached.")
         conn.executemany(
-            "INSERT INTO api_usage(api_key_id,used_at,reservation_id) VALUES (?,?,?)",
-            [(key_id, now_text, reservation_id) for _ in range(units)],
+            "INSERT INTO api_usage(api_key_id,used_at,reservation_id,product_id) VALUES (?,?,?,?)",
+            [(key_id, now_text, reservation_id, pid) for _ in range(units)],
         )
     return reservation_id
 
@@ -502,6 +664,7 @@ def delete_customer_local_data(key_id: int) -> int:
         conn.execute(f"DELETE FROM api_usage WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM api_request_events WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM checkout_claims WHERE api_key_id IN ({placeholders})", key_ids)
+        conn.execute(f"DELETE FROM product_entitlements WHERE api_key_id IN ({placeholders})", key_ids)
         cursor = conn.execute(f"DELETE FROM api_keys WHERE id IN ({placeholders})", key_ids)
         return int(cursor.rowcount)
 

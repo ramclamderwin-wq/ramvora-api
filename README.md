@@ -5,9 +5,24 @@
   </picture>
 </p>
 
-<p align="center"><strong>RAMVORA Invoice Intelligence API</strong><br><em>Built for what's next.</em></p>
+<p align="center"><strong>RAMVORA: APIs that read business documents</strong><br><em>Built for what's next.</em></p>
 
-# RAMVORA Invoice Intelligence API
+# RAMVORA
+
+> **Platform (2026-11-29):** RAMVORA is a multi-product platform. Products are defined in one
+> registry, [`app/products/products.yaml`](app/products/products.yaml); the website, dashboard,
+> docs, scopes, usage and billing are generated from it. First product: **RAMVORA Invoices**
+> (below). Next: RAMVORA Price Watch (coming soon). To add a product, follow
+> [`docs/ADDING_A_PRODUCT.md`](docs/ADDING_A_PRODUCT.md).
+>
+> | Page | Path |
+> |---|---|
+> | Home (product grid) | `/` (browsers; scripts calling `/` still get JSON) |
+> | Product pages | `/products/{id}` |
+> | Pricing | `/pricing` |
+> | Docs (shared + per product) | `/docs`, `/docs/{docs_slug}` |
+> | Interactive API reference | `/docs/reference` (moved from `/docs`) |
+> | Dashboard | `/dashboard` |
 
 > **Direction (2026-11-25):** the initial market is customs brokers and importers processing commercial invoices. See [`docs/customs/`](docs/customs/README.md) for the product specification, validation programme and roadmap. This API remains the extraction engine.
 
@@ -55,6 +70,15 @@ uvicorn app.main:app --reload
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/health` | Health check |
+| GET | `/v1/products` | Public product catalogue (from the registry) |
+| GET | `/v1/account` | Your products, scopes, usage per product, products you can add |
+| POST | `/v1/billing/add-product` | Add a product to your subscription (one bill) |
+| POST | `/v1/waitlist` | Join a coming-soon product's waitlist |
+| POST | `/v1/invoices/extract-text` | Extract from JSON text (new path; old paths below still work) |
+| POST | `/v1/invoices/extract-file` | Extract from PDF or image upload |
+| POST | `/v1/invoices/commercial-invoice/extract-text`, `.../extract-file` | **Beta.** Line items |
+| GET | `/v1/invoices/usage` | Invoices usage this period |
+| GET | `/v1/price-watch/*` | Coming soon: 501 after key and scope checks |
 | POST | `/v1/extract-text` | Extract from JSON text |
 | POST | `/v1/extract-file` | Extract from PDF or image upload |
 | POST | `/v1/extract-pdf` | Backward-compatible PDF upload route |

@@ -38,9 +38,15 @@ from app.admin import router as admin_router
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
 from app.photo import best_reading, is_believable
+from app.products import default_product, get_product, visible_products
+from app.platform import ApiError, install_error_handlers, mount_products, quota_for
+from app.security import (
+    add_to_waitlist, customer_products, key_scopes, requests_by_product, usage_history, usage_window,
+)
+from app.billing import add_product_to_subscription
 
-APP_NAME = "RAMVORA Invoice Intelligence API"
-APP_VERSION = "0.5.0"
+APP_NAME = "RAMVORA API"
+APP_VERSION = "0.6.0"
 APP_TAGLINE = "Built for what's next."
 logger = logging.getLogger("invoice_api")
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
@@ -49,6 +55,11 @@ MAX_WEBHOOK_BODY_BYTES = int(os.getenv("MAX_WEBHOOK_BODY_BYTES", str(1024 * 1024
 # characters) is capped too, so oversized bodies are never buffered in memory.
 MAX_JSON_BODY_BYTES = int(os.getenv("MAX_JSON_BODY_BYTES", str(1024 * 1024)))
 _UPLOAD_PATHS = {"/v1/extract-file", "/v1/extract-pdf"}
+
+
+def _is_upload_path(path: str) -> bool:
+    """File-upload routes get the large body limit: legacy paths and any product's */extract-file."""
+    return path in _UPLOAD_PATHS or (path.startswith("/v1/") and path.endswith("/extract-file"))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
@@ -92,12 +103,29 @@ async def lifespan(application: FastAPI):
             task.cancel()
 
 
+ACCOUNT_TAG = "Account & billing"
+
+
+def _openapi_tags() -> list[dict[str, str]]:
+    tags = [{"name": ACCOUNT_TAG, "description": "One account, one API key system and one bill for every RAMVORA product."}]
+    for product in visible_products():
+        suffix = " (beta)" if product.status == "beta" else " (coming soon)" if product.status == "coming_soon" else ""
+        tags.append({"name": product.name + suffix, "description": f"{product.tagline} Prefix: `{product.api_prefix}`."})
+    return tags
+
+
 app = FastAPI(
     title=APP_NAME,
     lifespan=lifespan,
-    description="RAMVORA Invoice Intelligence API extracts structured invoice and line-item data from text, PDFs, scanned PDFs and invoice photos. Verify every result against the original. Built for what's next.",
+    description=("RAMVORA: APIs that read business documents for you. One account and one API key work "
+                 "across every product; endpoints are grouped by product below. Verify every result "
+                 "against the original document. Built for what's next."),
     version=APP_VERSION,
+    docs_url="/docs/reference",
+    redoc_url="/docs/redoc",
+    openapi_tags=_openapi_tags(),
 )
+install_error_handlers(app)
 class UploadBodySizeLimitMiddleware:
     """Reject oversized upload bodies before multipart parsing can spool them."""
     def __init__(self, application, max_bytes: int):
@@ -112,7 +140,7 @@ class UploadBodySizeLimitMiddleware:
 
         if path == "/v1/billing/webhook":
             body_limit = MAX_WEBHOOK_BODY_BYTES
-        elif path in _UPLOAD_PATHS:
+        elif _is_upload_path(path or ""):
             body_limit = self.max_bytes
         else:
             body_limit = MAX_JSON_BODY_BYTES
@@ -178,12 +206,23 @@ app.add_middleware(
 )
 
 
-class TextRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=200_000)
+_SIGNUP_PLANS = "|".join(re.escape(p.id) for p in default_product().plans)
 
 
 class CheckoutRequest(BaseModel):
-    plan: str = Field(pattern=r"^(starter|professional|business)$")
+    plan: str = Field(pattern=rf"^({_SIGNUP_PLANS})$")
+    email: str = Field(min_length=5, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    # Optional; new accounts start with the sign-up product. Others are added from the dashboard.
+    product: str | None = Field(default=None, max_length=40)
+
+
+class AddProductRequest(BaseModel):
+    product: str = Field(min_length=2, max_length=40)
+    plan: str = Field(min_length=2, max_length=40)
+
+
+class WaitlistRequest(BaseModel):
+    product: str = Field(min_length=2, max_length=40)
     email: str = Field(min_length=5, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -265,8 +304,13 @@ def _throttle_public_request(request: Request, action: str, default_limit: int, 
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
-@app.post("/v1/billing/checkout")
+@app.post("/v1/billing/checkout", tags=[ACCOUNT_TAG])
 def billing_checkout(body: CheckoutRequest, http_request: Request) -> dict[str, str]:
+    """Start a subscription (new account). Returns a Stripe Checkout URL."""
+    if body.product and body.product != default_product().id:
+        raise ApiError(422, "invalid_request",
+                       f"New accounts start with {default_product().name}. Add other products from your dashboard.",
+                       body.product)
     _throttle_public_request(http_request, "checkout", 5, 3600)
     try:
         url = create_checkout_session(body.plan, body.email)
@@ -279,7 +323,7 @@ def billing_checkout(body: CheckoutRequest, http_request: Request) -> dict[str, 
     return {"checkout_url": url}
 
 
-@app.post("/v1/keys/rotate")
+@app.post("/v1/keys/rotate", tags=[ACCOUNT_TAG])
 def api_key_rotate(key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, str]:
     try:
         raw_key = rotate_api_key(key_record["id"])
@@ -288,13 +332,13 @@ def api_key_rotate(key_record: dict[str, Any] = Depends(require_api_key)) -> dic
     return {"api_key": raw_key, "warning": "Your previous key is now invalid. Save this replacement securely."}
 
 
-@app.post("/v1/keys/revoke")
+@app.post("/v1/keys/revoke", tags=[ACCOUNT_TAG])
 def api_key_revoke(key_record: dict[str, Any] = Depends(require_billing_key)) -> dict[str, str]:
     revoke_api_key(key_record["id"])
     return {"status": "revoked"}
 
 
-@app.post("/v1/billing/recovery/request")
+@app.post("/v1/billing/recovery/request", tags=[ACCOUNT_TAG])
 def billing_recovery_request(body: RecoveryRequest, response: Response, http_request: Request) -> dict[str, str]:
     _throttle_public_request(http_request, "recovery_request", 5, 3600)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
@@ -311,7 +355,7 @@ def billing_recovery_request(body: RecoveryRequest, response: Response, http_req
     return {"message": "If an eligible subscription exists for that email, a verification code has been sent."}
 
 
-@app.post("/v1/billing/recovery/confirm")
+@app.post("/v1/billing/recovery/confirm", tags=[ACCOUNT_TAG])
 def billing_recovery_confirm(body: RecoveryConfirmRequest, response: Response, http_request: Request) -> dict[str, str]:
     _throttle_public_request(http_request, "recovery_confirm", 10, 600)
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
@@ -328,7 +372,7 @@ def billing_recovery_confirm(body: RecoveryConfirmRequest, response: Response, h
     return {"message": "Your API key has been rotated and sent to your verified email address."}
 
 
-@app.delete("/v1/account")
+@app.delete("/v1/account", tags=[ACCOUNT_TAG])
 def delete_account(key_record: dict[str, Any] = Depends(require_deletion_key)) -> dict[str, Any]:
     customer_id = key_record.get("stripe_customer_id")
     if customer_id:
@@ -348,7 +392,7 @@ def delete_account(key_record: dict[str, Any] = Depends(require_deletion_key)) -
     }
 
 
-@app.post("/v1/billing/portal")
+@app.post("/v1/billing/portal", tags=[ACCOUNT_TAG])
 def billing_portal(
     key_record: dict[str, Any] = Depends(require_billing_key),
 ) -> dict[str, str]:
@@ -364,7 +408,7 @@ def billing_portal(
     return {"portal_url": url}
 
 
-@app.post("/v1/billing/webhook")
+@app.post("/v1/billing/webhook", include_in_schema=False)
 async def billing_webhook(
     request: Request,
     stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
@@ -380,21 +424,23 @@ async def billing_webhook(
         raise HTTPException(status_code=500, detail="Stripe webhook processing failed.") from exc
 
 
-def _record_request(key_record: dict[str, Any]) -> None:
-    """Count an API attempt for abuse throttling, regardless of billable outcome."""
+def _record_request(key_record: dict[str, Any], product_id: str | None = None) -> None:
+    """Count an API attempt (tagged with its product) for throttling, regardless of billable outcome."""
     rpm = int(os.getenv("REQUESTS_PER_MINUTE", "60"))
     try:
-        reserve_request_event(key_record["id"], rpm)
+        reserve_request_event(key_record["id"], rpm, product_id or default_product().id)
     except UsageLimitExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
 
-def _reserve_page_usage(key_record: dict[str, Any], pages: int) -> str:
+def _reserve_page_usage(key_record: dict[str, Any], pages: int, product_id: str | None = None) -> str:
+    """Reserve billable units against this product's monthly allowance on the account."""
     rpm = int(os.getenv("REQUESTS_PER_MINUTE", "60"))
+    pid = product_id or default_product().id
     try:
         return reserve_usage(
-            key_record["id"], key_record["monthly_limit"], rpm,
-            units=pages, count_request=False,
+            key_record["id"], quota_for(key_record, pid), rpm,
+            units=pages, count_request=False, product_id=pid,
         )
     except UsageLimitExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
@@ -595,7 +641,10 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    if request.url.path == "/dashboard":
+    is_page = response.headers.get("content-type", "").startswith("text/html")
+    # Website pages get a strict policy. The interactive reference (Swagger/ReDoc)
+    # loads its scripts from a CDN, so it keeps FastAPI's defaults.
+    if is_page and request.url.path not in ("/docs/reference", "/docs/redoc"):
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
@@ -606,18 +655,7 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-@app.get("/")
-def root() -> dict[str, str]:
-    return {"name": APP_NAME, "version": APP_VERSION, "tagline": APP_TAGLINE, "dashboard": "/dashboard", "docs": "/docs", "health": "/health"}
-
-
-@app.get("/dashboard", include_in_schema=False)
-def dashboard() -> Any:
-    from fastapi.responses import FileResponse
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
-
-
-@app.get("/v1/usage")
+@app.get("/v1/usage", tags=[ACCOUNT_TAG])
 def usage(key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
     return key_usage(key_record["id"], key_record["monthly_limit"])
 
@@ -629,22 +667,14 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "service": "ramvora-api"}
 
 
-@app.post("/v1/extract-text")
-def extract_text(request: TextRequest, key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    _record_request(key_record)
-    _reserve_page_usage(key_record, 1)
-    result = extract_invoice_fields(request.text)
-    result["source"] = {"type": "text", "ocr_used": False}
-    return result
-
-
-async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extractor) -> dict[str, Any]:
+async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extractor,
+                          product_id: str | None = None) -> dict[str, Any]:
     """Shared upload pipeline: validate, bill by page, OCR/parse off the event loop, extract.
 
     Rate-limit every attempt, but only reserve billable page units after the
     upload is validated and its page count is known. Usage is released on failure.
     """
-    _record_request(key_record)
+    _record_request(key_record, product_id)
     filename = Path(file.filename or "upload").name
     suffix = Path(filename).suffix.lower()
     allowed = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
@@ -657,7 +687,7 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     page_units = await run_in_threadpool(_preflight_page_count, data, suffix)
-    reservation_id = _reserve_page_usage(key_record, page_units)
+    reservation_id = _reserve_page_usage(key_record, page_units, product_id)
     try:
         # All PDF parsing, image decoding and OCR run off the ASGI event loop.
         # Wait asynchronously for a file slot so queued uploads do not consume
@@ -676,11 +706,6 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
         raise
 
 
-@app.post("/v1/extract-file")
-async def extract_file(file: UploadFile = File(...), key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    return await _extract_upload(file, key_record, extract_invoice_fields)
-
-
 def _commercial_invoice_result(text: str) -> dict[str, Any]:
     result = extract_commercial_invoice(text)
     max_items = int(os.getenv("MAX_LINE_ITEMS", "500"))
@@ -694,28 +719,78 @@ def _commercial_invoice_result(text: str) -> dict[str, Any]:
     return result
 
 
-@app.post("/v1/commercial-invoice/extract-text", tags=["Commercial invoice (beta)"])
-def commercial_invoice_text(request: TextRequest, key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    """BETA: seller, buyer, trade terms and line items (schema commercial_invoice.v1) from text.
+# --------------------------------------------------------------------------- platform: products and account
 
-    Values are never invented; HS codes are copied only when printed; every result needs review.
-    """
-    _record_request(key_record)
-    _reserve_page_usage(key_record, 1)
-    result = _commercial_invoice_result(request.text)
-    result["source"] = {"type": "text", "ocr_used": False}
-    return result
+@app.get("/v1/products", tags=[ACCOUNT_TAG])
+def list_products() -> dict[str, Any]:
+    """Public product catalogue (from the registry). Hidden products are never listed."""
+    return {"products": [p.public_dict() for p in visible_products()]}
 
 
-@app.post("/v1/commercial-invoice/extract-file", tags=["Commercial invoice (beta)"])
-async def commercial_invoice_file(file: UploadFile = File(...), key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    """BETA: commercial_invoice.v1 extraction (including line items) from a PDF or image.
+@app.get("/v1/account", tags=[ACCOUNT_TAG])
+def account(key_record: dict[str, Any] = Depends(require_billing_key)) -> dict[str, Any]:
+    """Everything the dashboard shows: your products, plans, usage per product, scopes, products to add."""
+    owned = customer_products(key_record)
+    start, end = usage_window(int(key_record["id"]))
+    calls = requests_by_product(int(key_record["id"]))
+    products = []
+    for product in visible_products():
+        if product.id not in owned or not product.api_enabled:
+            continue
+        ent = owned[product.id]
+        used = key_usage(int(key_record["id"]), int(ent["monthly_limit"]), product.id)
+        products.append({
+            "id": product.id, "name": product.name, "status": product.status, "plan": ent.get("plan"),
+            "usage": used, "requests_last_hour": calls.get(product.id, 0),
+            "scopes": sorted(set(product.scopes) & key_scopes(key_record)),
+        })
+    available = [p.public_dict() for p in visible_products() if p.purchasable and p.id not in owned]
+    # Live or beta products without self-serve plans yet: shown in the dashboard as "request access".
+    others = [p.public_dict() for p in visible_products()
+              if p.api_enabled and not p.purchasable and p.id not in owned]
+    return {
+        "account": {"label": key_record.get("label"), "subscription_status": key_record.get("subscription_status"),
+                    "has_subscription": bool(key_record.get("subscription_id")),
+                    "billing_period": {"start": start, "end": end}},
+        "scopes": sorted(key_scopes(key_record)),
+        "products": products,
+        "available_products": available,
+        "other_products": others,
+        "usage_history": usage_history(int(key_record["id"])),
+    }
 
-    Same upload limits, page billing and OCR as /v1/extract-file.
-    """
-    return await _extract_upload(file, key_record, _commercial_invoice_result)
+
+@app.post("/v1/billing/add-product", tags=[ACCOUNT_TAG])
+def billing_add_product(body: AddProductRequest,
+                        key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, str]:
+    """Add another product to your subscription (one bill). Access starts when Stripe confirms."""
+    try:
+        return add_product_to_subscription(key_record, body.product, body.plan)
+    except ValueError as exc:
+        raise ApiError(409, "conflict", str(exc), body.product) from exc
+    except LookupError as exc:
+        raise ApiError(409, "no_subscription", str(exc), body.product) from exc
+    except RuntimeError as exc:
+        logger.error("add_product_unavailable reason=%s", exc)
+        raise ApiError(503, "unavailable", "Adding products is temporarily unavailable.", body.product) from exc
+    except Exception as exc:
+        raise ApiError(502, "upstream_error", "Unable to update the Stripe subscription.", body.product) from exc
 
 
-@app.post("/v1/extract-pdf", include_in_schema=False)
-async def extract_pdf_legacy(file: UploadFile = File(...), key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    return await extract_file(file, key_record)
+@app.post("/v1/waitlist", tags=[ACCOUNT_TAG])
+def join_waitlist(body: WaitlistRequest, http_request: Request) -> dict[str, str]:
+    """Join the waitlist for a coming-soon product. Only coming-soon products accept sign-ups."""
+    product = get_product(body.product)
+    if product is None or product.status != "coming_soon":
+        raise ApiError(404, "not_found", "That product has no waitlist.", body.product)
+    _throttle_public_request(http_request, "waitlist", 10, 3600)
+    added = add_to_waitlist(product.id, body.email)
+    return {"status": "added" if added else "already_on_list", "product": product.id,
+            "message": f"Thanks. We'll email you when {product.name} is available."}
+
+
+mount_products(app)
+
+from app.site import router as site_router  # noqa: E402  (pages read the registry)
+app.include_router(site_router)
+

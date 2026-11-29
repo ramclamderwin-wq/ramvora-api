@@ -15,11 +15,11 @@ from app.security import create_api_key, init_db
 def test_public_branding(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "b.db"))
     with TestClient(app) as client:
-        root = client.get("/").json()
-        assert root["name"] == "RAMVORA Invoice Intelligence API"
+        root = client.get("/").json()  # scripts (no text/html Accept) still get JSON
+        assert root["name"] == "RAMVORA API"  # platform name since 0.6.0
         assert root["tagline"] == "Built for what's next."
         assert client.get("/health").json() == {"status": "ok", "service": "ramvora-api"}
-        assert client.get("/openapi.json").json()["info"]["title"] == "RAMVORA Invoice Intelligence API"
+        assert client.get("/openapi.json").json()["info"]["title"] == "RAMVORA API"
         page = client.get("/dashboard").text
         assert "<title>RAMVORA" in page and "Quillvora" not in page
 

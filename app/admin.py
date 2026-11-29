@@ -39,7 +39,7 @@ router = APIRouter(prefix="/v1/admin", include_in_schema=False)
 # Columns safe to show administrators: never key_hash or encrypted keys.
 _CUSTOMER_COLUMNS = """id,label,plan,monthly_limit,active,created_at,stripe_customer_id,
     subscription_id,subscription_status,past_due_since,current_period_start,
-    current_period_end,access_hold_reason,access_hold_set_at,hold_review_cutoff,revoked_at"""
+    current_period_end,access_hold_reason,access_hold_set_at,hold_review_cutoff,revoked_at,scopes"""
 
 
 class AdminContext(BaseModel):
@@ -137,6 +137,9 @@ def _customer(key_id: int) -> dict[str, Any]:
 class CreateKeyRequest(BaseModel):
     label: str = Field(min_length=2, max_length=100)
     monthly_limit: int = Field(default=1000, ge=1, le=1_000_000)
+    # Omit for a normal key (scopes follow the account's products). A list makes a
+    # restricted key with exactly these scopes, e.g. ["invoices:read", "invoices:write"].
+    scopes: list[str] | None = Field(default=None, max_length=50)
 
 
 class HoldRequest(BaseModel):
@@ -157,8 +160,11 @@ def admin_create_api_key(body: CreateKeyRequest, request: Request,
                                   _int_env("ADMIN_CREATE_KEY_RATE_LIMIT", 10), 3600)
     except UsageLimitExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
-    raw_key, metadata = create_api_key(body.label, body.monthly_limit)
-    _audit(ctx, "create_api_key", metadata["id"], monthly_limit=body.monthly_limit)
+    try:
+        raw_key, metadata = create_api_key(body.label, body.monthly_limit, body.scopes)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _audit(ctx, "create_api_key", metadata["id"], monthly_limit=body.monthly_limit, scopes=body.scopes)
     return {"api_key": raw_key, "warning": "Copy this key now. It cannot be retrieved later.", "customer": metadata}
 
 
@@ -337,3 +343,17 @@ def run_backup_now(ctx: AdminContext = Depends(require_named_admin)) -> dict[str
         raise HTTPException(status_code=503, detail=detail) from exc
     _audit(ctx, "run_backup", None, file=result.path.name, uploaded=bool(result.uploaded_to))
     return {"status": "ok", "backup": result.as_dict()}
+
+
+@router.get("/waitlist")
+def admin_waitlist(ctx: AdminContext = Depends(require_admin),
+                   product: str | None = Query(default=None, max_length=40)) -> dict[str, Any]:
+    """Waitlist sign-ups for coming-soon products (newest first)."""
+    sql = "SELECT product_id,email,created_at FROM waitlist"
+    params: tuple = ()
+    if product:
+        sql += " WHERE product_id=?"
+        params = (product,)
+    rows = admin_query(sql + " ORDER BY id DESC LIMIT 1000", params)
+    _audit(ctx, "list_waitlist", product, count=len(rows))
+    return {"waitlist": rows, "count": len(rows)}

@@ -13,20 +13,17 @@ from app.security import (
     provision_checkout_key, record_stripe_event, get_key_record_by_customer_id,
     create_recovery_code, prepare_recovery_key, mark_recovery_email_sent,
     apply_customer_hold_event, claim_checkout_email_delivery, release_checkout_email_delivery,
+    customer_products, end_entitlements_except, set_entitlement,
 )
+from app.products import default_product, get_product, price_lookup
 from app.email_delivery import send_api_key_email, send_recovery_code_email
 
-PLAN_PRICE_ENV = {
-    "starter": "STRIPE_PRICE_STARTER",
-    "professional": "STRIPE_PRICE_PROFESSIONAL",
-    "business": "STRIPE_PRICE_BUSINESS",
-}
-PLAN_LIMIT_ENV = {
-    "starter": "PLAN_STARTER_MONTHLY_LIMIT",
-    "professional": "PLAN_PROFESSIONAL_MONTHLY_LIMIT",
-    "business": "PLAN_BUSINESS_MONTHLY_LIMIT",
-}
-DEFAULT_LIMITS = {"starter": 1000, "professional": 5000, "business": 20000}
+# The original product's plans (sign-up product) come from the registry. Names and
+# environment variables are unchanged: STRIPE_PRICE_STARTER, PLAN_STARTER_MONTHLY_LIMIT...
+_SIGNUP_PRODUCT = default_product()
+PLAN_PRICE_ENV = {plan.id: plan.stripe_price_env for plan in _SIGNUP_PRODUCT.plans}
+PLAN_LIMIT_ENV = {plan.id: plan.quota_env for plan in _SIGNUP_PRODUCT.plans if plan.quota_env}
+DEFAULT_LIMITS = {plan.id: plan.monthly_quota for plan in _SIGNUP_PRODUCT.plans}
 logger = logging.getLogger(__name__)
 
 
@@ -39,7 +36,8 @@ def _configure() -> stripe.StripeClient:
 
 
 def _monthly_limit(plan: str) -> int:
-    return int(os.getenv(PLAN_LIMIT_ENV[plan], str(DEFAULT_LIMITS[plan])))
+    env_name = PLAN_LIMIT_ENV.get(plan)
+    return int(os.getenv(env_name, str(DEFAULT_LIMITS[plan])) if env_name else DEFAULT_LIMITS[plan])
 
 
 def _within_payment_grace(record: dict[str, Any]) -> bool:
@@ -237,7 +235,7 @@ def _apply_subscription_event(event: Any, event_type: str, subscription_id: str)
     event_id = event.get("id")
     if not event_id:
         raise ValueError("Stripe webhook event is missing its event ID.")
-    return apply_stripe_subscription_event(
+    outcome = apply_stripe_subscription_event(
         str(event_id),
         int(event.get("created") or 0),
         event_type,
@@ -249,6 +247,65 @@ def _apply_subscription_event(event: Any, event_type: str, subscription_id: str)
         _stripe_period_value(current, "current_period_start"),
         _stripe_period_value(current, "current_period_end"),
     )
+    if customer_id:
+        sync_product_entitlements(str(customer_id), current, status)
+    return outcome
+
+
+def sync_product_entitlements(customer_id: str, subscription: Any, status: str) -> list[str]:
+    """Mirror additional products on the subscription into product_entitlements.
+
+    One Stripe subscription carries one item per product. The original product's
+    item is handled by the existing plan logic (unchanged); every other item whose
+    price is configured in the registry becomes an entitlement for that product.
+    Products removed from the subscription are marked ended.
+    """
+    record = get_key_record_by_customer_id(customer_id)
+    if not record:
+        return []
+    lookup = price_lookup()
+    access = "active" if status in ("active", "trialing", "past_due") else status
+    kept: set[str] = set()
+    for item in ((subscription.get("items") or {}).get("data") or []):
+        match = lookup.get(str((item.get("price") or {}).get("id")))
+        if not match or match[0].id == default_product().id:
+            continue
+        product, plan = match
+        set_entitlement(int(record["id"]), product.id, plan.id, plan.quota, access,
+                        str(item.get("id")) if item.get("id") else None)
+        kept.add(product.id)
+    end_entitlements_except(int(record["id"]), kept)
+    return sorted(kept)
+
+
+def add_product_to_subscription(key_record: dict[str, Any], product_id: str, plan_id: str) -> dict[str, str]:
+    """Add another product to the customer's existing subscription (one bill).
+
+    Stripe prorates the new item. Access starts when Stripe confirms the change
+    (customer.subscription.updated webhook), never before.
+    """
+    product = get_product(product_id)
+    if not product or not product.purchasable:
+        raise ValueError("That product is not available to add.")
+    plan = product.plan(plan_id)
+    if not plan:
+        raise ValueError("Unknown plan for that product.")
+    if product.id in customer_products(key_record):
+        raise ValueError("Your account already has that product. Use the billing portal to change plans.")
+    subscription_id = key_record.get("subscription_id")
+    if not subscription_id:
+        raise LookupError("This account has no subscription to add a product to.")
+    if not plan.stripe_price_id:
+        raise RuntimeError(f"The Stripe price for {product.id}/{plan.id} is not configured.")
+    item = _configure().v1.subscription_items.create(params={
+        "subscription": str(subscription_id),
+        "price": plan.stripe_price_id,
+        "quantity": 1,
+        "proration_behavior": "create_prorations",
+        "metadata": {"product": product.id, "plan": plan.id},
+    })
+    return {"status": "pending_confirmation", "product": product.id, "plan": plan.id,
+            "subscription_item_id": str(item.get("id") or "")}
 
 
 def _deliver_checkout_key(session: Any) -> str:

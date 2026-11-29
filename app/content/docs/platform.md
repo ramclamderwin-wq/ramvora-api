@@ -1,0 +1,105 @@
+# Getting started
+
+RAMVORA is a set of APIs that read business documents. **One account, one API key system
+and one bill** work across every product. This page applies to all products; each product
+has its own page for its endpoints.
+
+Base URL (staging): `https://ramvora-api-zxug.onrender.com`
+
+# Authentication
+
+Send your API key in the `Authorization` header on every request:
+
+```bash
+curl https://ramvora-api-zxug.onrender.com/v1/account \
+  -H "Authorization: Bearer $RAMVORA_KEY"
+```
+
+Keys start with `iia_live_` (or `iia_test_` on test billing). Requests without a valid key
+get `401 unauthorized`.
+
+# API keys and scopes
+
+Each key carries **scopes** that say which products it may use, for example
+`invoices:read` and `invoices:write`.
+
+- A key automatically includes the scopes of every product on your account. Add a product
+  and your existing key can use it straight away; there is nothing to reissue.
+- An administrator can issue a **restricted key** with only some scopes (for example a key
+  for one integration that may only read invoices).
+- Calling a product your key has no scope for returns `403 insufficient_scope`.
+
+| Action | Endpoint |
+|---|---|
+| See your products, scopes and usage | `GET /v1/account` |
+| Replace your key (old key stops working) | `POST /v1/keys/rotate` |
+| Revoke your key | `POST /v1/keys/revoke` |
+| Lost key: email a code, then confirm | `POST /v1/billing/recovery/request`, `POST /v1/billing/recovery/confirm` |
+
+We store only a hash of each key, so we can never show a lost key again: use recovery.
+
+# Errors
+
+Every product returns errors in the same shape:
+
+```json
+{
+  "error": {
+    "code": "insufficient_scope",
+    "message": "This API key does not have the 'price-watch:read' scope ...",
+    "product": "price-watch"
+  },
+  "detail": "This API key does not have the 'price-watch:read' scope ..."
+}
+```
+
+Read `error.code` in your code and show `error.message` to people. `detail` repeats the
+message for older integrations (for validation errors it lists each invalid field).
+
+| HTTP | `error.code` | Meaning |
+|---|---|---|
+| 400 | `bad_request` | The file or input is invalid or unreadable |
+| 401 | `unauthorized` | Missing, invalid, revoked or inactive key |
+| 402 | `payment_required` | Payment overdue past the grace period |
+| 403 | `insufficient_scope` | Your key has no scope for this product |
+| 403 | `access_on_hold` | Account paused pending a billing review |
+| 404 | `not_found` | No such endpoint or product |
+| 409 | `conflict` | The change conflicts with your account (for example, product already added) |
+| 413 | `payload_too_large` | File, page count or image size over the limit |
+| 415 | `unsupported_media_type` | File type not accepted |
+| 422 | `invalid_request` | A field is missing or invalid |
+| 429 | `rate_limited` | Too many requests per minute: slow down and retry |
+| 429 | `quota_exceeded` | Monthly allowance for this product used up |
+| 501 | `not_implemented` | The product is coming soon |
+| 503 | `unavailable` | Temporarily unavailable: retry later |
+
+Every response has an `X-Request-ID` header. Quote it when you contact support.
+
+# Rate limits and quotas
+
+- **Rate limit:** 60 requests per minute per key, across all products. Over the limit you
+  get `429 rate_limited`; wait a few seconds and retry.
+- **Monthly allowance:** each product on your plan has its own allowance, counted in that
+  product's unit (shown on its docs page and in your dashboard). Allowances reset each billing period; unused units do not
+  roll over and there are no surprise overage charges: requests are refused with
+  `429 quota_exceeded` until the next period or an upgrade.
+- Failed or rejected uploads are not counted.
+
+# Billing
+
+One Stripe customer and one subscription per account, with **one item per product**. Add a
+product from the dashboard (or `POST /v1/billing/add-product`); Stripe prorates the change
+and access starts as soon as Stripe confirms it. Manage cards, invoices and cancellation in
+the Stripe billing portal (`POST /v1/billing/portal`). If a renewal fails, access continues
+for 72 hours while payment is retried.
+
+# Your data
+
+Uploaded documents are processed in memory and **not stored** after the response.
+Customer documents are never used to train models and never sold. Every result is marked
+`review_required`: check it against the original before relying on it.
+
+# Interactive reference
+
+The full, always-current list of endpoints, grouped by product, is in the
+[interactive API reference](/docs/reference).
