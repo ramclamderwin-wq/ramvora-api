@@ -98,7 +98,7 @@ Known beta gaps on demo invoices: unit of measure is not captured; per-line orig
 | 43 | Public Katana invoice image (`katana_test_005.jpg`, MIT licence) via `/v1/commercial-invoice/extract-file` | PASS: seller "Kaiser, Hays and Cook" with address, invoice no. 27543706, date 2020-07-20, USD (inferred from "$", flagged), subtotal 44,364.64, tax 4,436.46, total 48,801.10; **5/5 line items** with correct qty, unit price and line total (including space-grouped "39 013,06"); `review_required: true` |
 
 ## Multi-product platform (2026-11-29, commit `c9f9e79`, v0.6.0)
-Deploy `dep-dc5rdquc6qcc73a52ho0` (also carries the photo-rescue release `62a3ef3`). Re-run of the
+Deploys `dep-dc5rdquc6qcc73a52ho0` and `dep-dc5riod6e07s73bs1cmg` (phone layout fix `f13c1f2`; also carry the photo-rescue release `62a3ef3`). Re-run of the
 Nov 26 API checks plus the platform checklist, by script, against staging. **35/35 passed.**
 
 | # | Test | Result |
@@ -111,7 +111,7 @@ Nov 26 API checks plus the platform checklist, by script, against staging. **35/
 | 49 | Usage recorded per product (`/v1/account` usage history) | PASS (`invoices`: 1) |
 | 50 | Shared error format on legacy paths (`error` object plus `detail`) | PASS |
 | 51 | OpenAPI grouped by product: Account & billing, RAMVORA Invoices, RAMVORA Price Watch (coming soon) | PASS |
-| 52 | Backups after the schema v3 upgrade | Settings unchanged (scheduled, encrypted, off-site); first post-deploy backup checked separately |
+| 52 | Backups after the schema v3 upgrade | PASS: settings unchanged; first scheduled backup after the upgrade (2026-11-29 05:34 UTC) succeeded, encrypted and uploaded to R2 |
 | 53 | Render logs since deploy | PASS (no errors or tracebacks) |
 
 Not exercised on staging (covered by automated tests instead, to avoid changing Render settings):
