@@ -83,7 +83,7 @@ a.product-card:hover{border-color:#B9C6FF;box-shadow:0 10px 30px #2f5bff14}
 .badge{font-size:11.5px;font-weight:650;letter-spacing:.04em;padding:3px 8px;border-radius:999px;background:#FFF4DE;color:var(--warn);white-space:nowrap}
 .badge.beta{background:#EAF0FF;color:var(--accent-ink)}
 .muted{color:var(--steel)}
-.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;align-items:start}.split>*,.docs>*{min-width:0}
+.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;align-items:start}.split>*,.docs>*{min-width:0}.stack{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 ul.ticks{list-style:none;padding:0;margin:12px 0 0}ul.ticks li{padding-left:26px;position:relative;margin:8px 0}
 ul.ticks li:before{content:"";position:absolute;left:4px;top:7px;width:10px;height:6px;border-left:2px solid var(--ok);border-bottom:2px solid var(--ok);transform:rotate(-45deg)}
 pre{background:var(--ink);color:#DCE3EE;font-family:var(--mono);font-size:13px;padding:16px;border-radius:10px;overflow:auto;margin:10px 0;white-space:pre}
@@ -256,8 +256,8 @@ def product_page(product_id: str):
 <a class="btn ghost" href="/docs/{esc(product.docs_slug)}">Documentation</a></div>
 </div></section>
 <main><div class="inner split">
-<div style="display:grid;gap:16px"><div class="card"><h2>What it does</h2><ul class="ticks">{features}</ul></div>{example}</div>
-<div style="display:grid;gap:16px">{action}
+<div class="stack"><div class="card"><h2>What it does</h2><ul class="ticks">{features}</ul></div>{example}</div>
+<div class="stack">{action}
 <div class="card"><h2>Part of RAMVORA</h2><p class="muted" style="margin:0">Same account, same API key and one bill as every
 other RAMVORA product. <a href="/docs">How keys and billing work</a>.</p></div></div>
 </div></main>"""

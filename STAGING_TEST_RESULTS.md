@@ -97,6 +97,27 @@ Known beta gaps on demo invoices: unit of measure is not captured; per-line orig
 | 42 | Deploy `a85b2e3` (layout-aware reader, arithmetic line items, US defaults; no external AI) | PASS: deploy `dep-dc5paj97lnhs73cr53og` live, `/health` ok |
 | 43 | Public Katana invoice image (`katana_test_005.jpg`, MIT licence) via `/v1/commercial-invoice/extract-file` | PASS: seller "Kaiser, Hays and Cook" with address, invoice no. 27543706, date 2020-07-20, USD (inferred from "$", flagged), subtotal 44,364.64, tax 4,436.46, total 48,801.10; **5/5 line items** with correct qty, unit price and line total (including space-grouped "39 013,06"); `review_required: true` |
 
+## Multi-product platform (2026-11-29, commit `c9f9e79`, v0.6.0)
+Deploy `dep-dc5rdquc6qcc73a52ho0` (also carries the photo-rescue release `62a3ef3`). Re-run of the
+Nov 26 API checks plus the platform checklist, by script, against staging. **35/35 passed.**
+
+| # | Test | Result |
+|---|---|---|
+| 44 | Nov 26 checks 1-14, 23-26, 30-31 re-run (health, root, headers, pages, 401 without key, webhook signature, admin auth and key creation, text/PDF/scan extraction, usage, monthly limit 429, bad inputs, admin hidden from OpenAPI, isolation, line items) | PASS. demo-001 DBT-2026-0412 USD 3067.00; demo-005 (scan) ECE-5531 USD 1470.00; old and new paths return identical results |
+| 45 | Existing customer key from Nov 26 on `/v1/extract-text` and `/v1/invoices/extract-text` | PASS (no change needed on the customer side; scopes `invoices:read`, `invoices:write` derived automatically) |
+| 46 | `/v1/usage` response shape unchanged | PASS |
+| 47 | Price Watch (coming soon): home grid, Products menu, product page with waitlist; not purchasable on pricing | PASS |
+| 48 | Key restricted to `invoices:*` calling `/v1/price-watch/alerts` | PASS: 403 `insufficient_scope`, product `price-watch`, clear message |
+| 49 | Usage recorded per product (`/v1/account` usage history) | PASS (`invoices`: 1) |
+| 50 | Shared error format on legacy paths (`error` object plus `detail`) | PASS |
+| 51 | OpenAPI grouped by product: Account & billing, RAMVORA Invoices, RAMVORA Price Watch (coming soon) | PASS |
+| 52 | Backups after the schema v3 upgrade | Settings unchanged (scheduled, encrypted, off-site); first post-deploy backup checked separately |
+| 53 | Render logs since deploy | PASS (no errors or tracebacks) |
+
+Not exercised on staging (covered by automated tests instead, to avoid changing Render settings):
+switching Price Watch to `hidden`/`beta` (`tests/test_platform.py`), adding a product to a live Stripe
+test subscription (no second purchasable product exists yet; covered with a mocked Stripe client).
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
