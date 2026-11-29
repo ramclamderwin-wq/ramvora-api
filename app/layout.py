@@ -37,6 +37,7 @@ class Word:
     right: float
     bottom: float
     line_key: tuple | None = None  # OCR engine's own line id (handles skewed photos)
+    conf: float = -1.0             # OCR confidence 0-100 (-1 = unknown, e.g. PDF text)
 
     @property
     def height(self) -> float:
@@ -97,7 +98,7 @@ def words_from_image(image, *, lang: str = "eng", timeout: int = 60, min_conf: f
             continue
         left, top = float(data["left"][i]), float(data["top"][i])
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        words.append(Word(text, left, top, left + float(data["width"][i]), top + float(data["height"][i]), key))
+        words.append(Word(text, left, top, left + float(data["width"][i]), top + float(data["height"][i]), key, conf))
     return words
 
 

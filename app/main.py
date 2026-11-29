@@ -37,6 +37,7 @@ from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
+from app.photo import best_reading, is_believable
 
 APP_NAME = "RAMVORA Invoice Intelligence API"
 APP_VERSION = "0.5.0"
@@ -53,6 +54,9 @@ MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "5"))
 OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "30"))
+# Extra OCR passes for hard photos (shadows, stamps, small text). Only runs when the
+# first reading does not reconcile; set to "false" to always use a single pass.
+PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
 OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng+spa")
 _FILE_PROCESSING_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_FILE_JOBS", "1")) )
 TESSERACT_CMD = os.getenv("TESSERACT_CMD")
@@ -454,8 +458,18 @@ def _ocr_image(image: Image.Image) -> str:
         raise HTTPException(status_code=413, detail="Image dimensions are too large.")
     try:
         prepared = _prepare_for_ocr(image)
-        # Layout-aware reading: word positions decide columns and table rows.
-        text = reconstruct(words_from_image(prepared, lang=OCR_LANGUAGES, timeout=OCR_TIMEOUT_SECONDS))
+
+        def read(version: Image.Image) -> tuple[str, float]:
+            # Layout-aware reading: word positions decide columns and table rows.
+            words = words_from_image(version, lang=OCR_LANGUAGES, timeout=OCR_TIMEOUT_SECONDS)
+            confs = [w.conf for w in words if w.conf >= 0]
+            return reconstruct(words), (sum(confs) / len(confs) if confs else 0.0)
+
+        text, conf = read(prepared)
+        if PHOTO_RESCUE and not is_believable(text):
+            # Hard photo (shadows, stamps, small text): try cleaned-up versions and keep
+            # the most self-consistent reading. Clean documents never reach this.
+            text, _version = best_reading(image, text, read, conf)
         if text.strip():
             return text
         return pytesseract.image_to_string(

@@ -101,7 +101,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # This prevents "Total Tax" and "Tax ID" from being mistaken for
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
-        rf"^\s*(?:{labels})\b\s*(?:\([^\n)]*%\))?\s*(?:[:#\-]\s*|\s+)"
+        rf"^\s*(?:{labels})\b\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
         rf"(?=(?:BZ\$|USD|BZD|EUR|GBP|CAD|AUD|NZD|MXN|JPY|CHF|INR|SGD|HKD|"
         rf"BRL|COP|GTQ|HNL|CRC|PAB|DOP|JMD|TTD)\s*[(+-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
@@ -113,6 +113,14 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
             continue
         value_part = match.group(1)
         amounts = _amounts_in_line(value_part)
+        # "TOTAL (2 items) 20,000": a bare 1-2 digit count before a real money amount
+        # (one with a separator) is a quantity, not the value.
+        while len(amounts) >= 2 and re.fullmatch(r"[(\[]?\d{1,2}[)\]]?", amounts[0]) and \
+                re.search(r"\d[.,]\d", amounts[1]):
+            amounts = amounts[1:]
+        # "TOTAL (Qty 2.00) 60,000": a number right after a quantity word is a count.
+        if len(amounts) >= 2 and re.match(r"^\W*(?:qty|quantity|items?|pcs|units?)\b", value_part, re.I):
+            amounts = amounts[1:]
         if amounts:
             # The first token belongs to the labelled field. Later tokens
             # may be "Paid", "Balance", or another amount on the same line.
@@ -121,6 +129,33 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
             amounts = _amounts_in_line(lines[index + 1])
             if amounts:
                 return _normalise_amount(amounts[0])
+    return None
+
+
+# Lenient labels for photographed receipts, where OCR garbles letters
+# ("SUBTTL", "SUB [UT", "Tota!", "otal") and leaves junk words before the amount.
+# Used only when the strict labels above found nothing; results are flagged.
+_LOOSE_SUBTOTAL = re.compile(r"^\W{0,3}sub\s*[-\[(]?\s*(?:t\w{0,5}|\[\w{1,3})\b", re.I)
+_LOOSE_TOTAL = re.compile(r"^\W{0,3}(?:grand\s+)?(?:[t7][o0]ta[l1i!|]|[o0]tal)(?=\W|\s|$)", re.I)
+_NOT_A_MONEY_TOTAL = re.compile(r"\b(?:items?|qty|quantity|pcs|disc\w*|tax|vat|weight|count|tms|itens)\b", re.I)
+
+
+def _loose_amount(text: str, label: re.Pattern, *, skip: re.Pattern | None = None,
+                  largest: bool = False) -> str | None:
+    for line in text.splitlines():
+        match = label.match(line)
+        if not match:
+            continue
+        rest = line[match.end():]
+        if skip is not None and skip.search(rest[:20]):
+            continue
+        rest = re.sub(r"(\d)[.,] (\d{3})\b", r"\1.\2", rest)  # OCR "28. 182" -> "28.182"
+        amounts = [a for a in _amounts_in_line(rest) if sum(ch.isdigit() for ch in a) >= 2]
+        values = [v for v in (_normalise_amount(a) for a in amounts) if v is not None]
+        if values:
+            # Receipts right-align the money column: the last amount is the value. On a
+            # total line, stray counts ("TOTAL qty 2.00 60,000") are smaller, so take the largest.
+            return max(values, key=lambda v: Decimal(v)) if largest else values[-1]
     return None
 
 
@@ -265,7 +300,30 @@ _PARTY_LABEL = re.compile(
 )
 
 
+_LEGAL_SUFFIXES = {"llc": "LLC", "ltd": "Ltd", "inc": "Inc", "sl": "SL", "sa": "SA", "srl": "SRL",
+                   "gmbh": "GmbH", "bv": "BV", "plc": "PLC", "llp": "LLP", "lp": "LP", "ag": "AG",
+                   "sas": "SAS", "spa": "SpA", "corp": "Corp", "co": "Co", "pte": "Pte", "pty": "Pty"}
+
+
+def _fix_legal_suffix(name: str | None) -> str | None:
+    """OCR often garbles letter case in company endings ("Olive Oil sL"). Restore the
+    standard form for a known ending when its case is mixed in a way no company uses."""
+    if not name:
+        return name
+    parts = name.rsplit(" ", 1)
+    if len(parts) == 2:
+        core = parts[1].rstrip(".,")
+        canon = _LEGAL_SUFFIXES.get(core.lower())
+        if canon and core not in (canon, canon.upper(), canon.lower(), canon.title()):
+            return f"{parts[0]} {canon}{parts[1][len(core):]}"
+    return name
+
+
 def _supplier(lines: list[str]) -> str | None:
+    return _fix_legal_suffix(_supplier_raw(lines))
+
+
+def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
     for line in lines[:15]:
         labelled = _SUPPLIER_LABEL.match(line)
@@ -295,7 +353,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
 
     invoice_number = _first_match([
-        r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
+        r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura)\s*[:;?#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
     ], text)
     invoice_date, date_label_found, date_inferred = _invoice_date(text)
     supplier = _supplier(lines)
@@ -328,13 +386,29 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             subtotal = subtotal or net
             tax = tax or vat
 
+    loose_fields: set[str] = set()
+    if subtotal is None:
+        subtotal = _loose_amount(text, _LOOSE_SUBTOTAL)
+        if subtotal is not None:
+            loose_fields.add("subtotal")
+    if total is None:
+        total = _loose_amount(text, _LOOSE_TOTAL, skip=_NOT_A_MONEY_TOTAL, largest=True)
+        if total is not None:
+            loose_fields.add("total")
+
     currency = None
     currency_inferred = False
     # Prefer an explicit code/symbol attached to a monetary amount over
     # incidental prose such as "Prices in USD" on a BZ$ invoice.
     amount_lines = [line for line in lines if _amounts_in_line(line)]
     amount_context = "\n".join(amount_lines)
-    if re.search(r"\bBZ\$", amount_context, re.I):
+    labelled_currency = re.search(
+        r"^\s*(?:currency|moneda|devise|w[aä]hrung)\s*[:;?#\-.]?\s*(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b",
+        text, re.I | re.M)
+    if labelled_currency:
+        # A printed "Currency: CAD" line beats symbols, which OCR can invent ("1L" -> "1£").
+        currency = labelled_currency.group(1).upper()
+    elif re.search(r"\bBZ\$", amount_context, re.I):
         currency = "BZD"
     else:
         attached = re.search(
@@ -396,6 +470,16 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         review_fields.add("currency")
     if date_inferred:
         review_fields.add("invoice_date")
+    if invoice_number and re.search(r"^[A-Za-z]{1,2}[01][-/._]|[A-Za-z][01][A-Za-z]|^[A-Za-z]{0,2}[IO]\d", invoice_number):
+        # Letters next to 1/0 (or I/O next to digits) are the classic OCR confusions:
+        # "CI-2025" vs "C1-2025". Never guessed; highlighted for the reviewer.
+        review_fields.add("invoice_number")
+        warnings.append(f"Invoice number {invoice_number} mixes letters with 1/0 or I/O, which OCR can "
+                        "confuse; confirm each character.")
+    if loose_fields:
+        review_fields |= loose_fields
+        warnings.append("Read from an unclear label (" + ", ".join(sorted(loose_fields))
+                        + "), typical of photographed receipts; confirm against the original.")
     if subtotal is not None and total is not None:
         # Run the check even when no tax line was found (common on commercial
         # invoices: FOB + freight + insurance). A missing tax counts as zero, so an
