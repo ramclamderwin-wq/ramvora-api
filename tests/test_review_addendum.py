@@ -75,3 +75,70 @@ def test_swiss_amounts_in_line_items():
             "Copper wire 10m        3 pcs   1'250.00   3'750.00\nSubtotal: 7'717.86")
     items = extract_commercial_invoice(text)["line_items"]
     assert [(i["quantity"], i["unit_price"], i["line_total"]) for i in items] == [("26", "152.61", "3967.86"), ("3", "1250.00", "3750.00")]
+
+
+# ---------------------------------------------------------------- A: slow uploads
+
+import asyncio
+import io
+import time
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+
+def _png(w=600, h=400):
+    buf = io.BytesIO(); Image.new("L", (w, h), 255).save(buf, "PNG"); return buf.getvalue()
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "a.db"))
+    from app.main import app
+    from app.security import create_api_key
+    with TestClient(app) as c:
+        key, meta = create_api_key("slow-test", 50)
+        yield c, {"Authorization": f"Bearer {key}"}, meta["id"]
+
+
+def test_one_wall_clock_budget_covers_every_ocr_pass(api, monkeypatch):
+    """Each Tesseract call 'takes' 3 s; with a 2 s budget the upload must stop at about 2 s
+    (on 218d7bf it ran a full per-call timeout for every pass)."""
+    import app.main as main
+    client, headers, _ = api
+    calls = []
+
+    def slow_words(image, *, lang="eng", timeout=60, min_conf=0.0):
+        calls.append(timeout)
+        time.sleep(min(timeout, 3))
+        if timeout < 3:
+            raise RuntimeError("Tesseract process timeout")
+        return []
+    monkeypatch.setattr(main, "words_from_image", slow_words)
+    monkeypatch.setattr(main, "_require_tesseract", lambda: None)
+    monkeypatch.setattr(main, "OCR_REQUEST_BUDGET_SECONDS", 2.0)
+    t0 = time.perf_counter()
+    r = client.post("/v1/extract-file", headers=headers, files={"file": ("a.png", _png(), "image/png")})
+    took = time.perf_counter() - t0
+    assert r.status_code == 408 and "No pages were charged" in r.json()["error"]["message"]
+    assert took < 3.5 and all(t <= 2.0 for t in calls)
+    assert client.get("/v1/usage", headers=headers).json()["used"] == 0
+
+
+def test_one_account_cannot_hold_more_than_one_file_slot(api, monkeypatch):
+    import app.main as main
+    client, headers, key_id = api
+    monkeypatch.setitem(main._FILE_JOBS_BY_KEY, key_id, 1)   # a file from this key is already running
+    r = client.post("/v1/extract-file", headers=headers, files={"file": ("a.png", _png(), "image/png")})
+    assert r.status_code == 429 and "one at a time" in r.json()["error"]["message"]
+    assert client.get("/v1/usage", headers=headers).json()["used"] == 0
+
+
+def test_busy_server_answers_503_with_retry_after(api, monkeypatch):
+    import app.main as main
+    client, headers, _ = api
+    monkeypatch.setattr(main, "_FILE_PROCESSING_SEMAPHORE", asyncio.Semaphore(0))   # every slot taken
+    monkeypatch.setattr(main, "FILE_QUEUE_WAIT_SECONDS", 0.2)
+    r = client.post("/v1/extract-file", headers=headers, files={"file": ("a.png", _png(), "image/png")})
+    assert r.status_code == 503 and r.headers.get("retry-after") == "15"
+    assert client.get("/v1/usage", headers=headers).json()["used"] == 0

@@ -66,11 +66,25 @@ MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "5"))
 OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "30"))
+# One wall-clock budget per upload covering EVERY OCR pass (pages, photo clean-up
+# versions, fallbacks). Each Tesseract call gets only the time that is left, and
+# Tesseract runs as a child process that pytesseract kills when its time is up.
+OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "30"))
+# Very large images are scaled down before OCR (faster, bounded memory). 12 MP keeps
+# an A4 page at about 340 dpi, more than OCR needs.
+OCR_MAX_PIXELS = int(os.getenv("OCR_MAX_PIXELS", "12000000"))
+# Fairness: how many files are processed at once, how long a file may wait for a
+# slot before the API answers 503 + Retry-After, and how many files (running or
+# waiting) one account may have at a time.
+FILE_QUEUE_WAIT_SECONDS = float(os.getenv("FILE_QUEUE_WAIT_SECONDS", "20"))
+MAX_FILE_JOBS_PER_KEY = int(os.getenv("MAX_FILE_JOBS_PER_KEY", "1"))
 # Extra OCR passes for hard photos (shadows, stamps, small text). Only runs when the
 # first reading does not reconcile; set to "false" to always use a single pass.
 PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
 OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng+spa")
-_FILE_PROCESSING_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_FILE_JOBS", "1")) )
+_FILE_PROCESSING_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_FILE_JOBS", "2")))
+_FILE_JOBS_BY_KEY: dict[int, int] = {}
+_OCR_DEADLINE = __import__("threading").local()
 TESSERACT_CMD = os.getenv("TESSERACT_CMD")
 if TESSERACT_CMD:
     pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
@@ -531,29 +545,53 @@ def _prepare_for_ocr(image: Image.Image) -> Image.Image:
     """
     return ImageOps.autocontrast(ImageOps.grayscale(image.convert("RGB")))
 
+_BUDGET_MESSAGE = ("Reading this file took longer than the {s:g}-second limit. Try a clearer scan, "
+                   "a smaller image, or fewer pages. No pages were charged.")
+
+
+def _ocr_remaining() -> float | None:
+    at = getattr(_OCR_DEADLINE, "at", None)
+    return None if at is None else at - time.monotonic()
+
+
+def _ocr_timeout() -> float:
+    """Seconds this Tesseract call may use: the per-call cap, but never past the upload's budget."""
+    remaining = _ocr_remaining()
+    if remaining is None:
+        return float(OCR_TIMEOUT_SECONDS)
+    if remaining <= 0.5:
+        raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+    return max(1.0, min(float(OCR_TIMEOUT_SECONDS), remaining))
+
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
     if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_IMAGE_PIXELS:
         raise HTTPException(status_code=413, detail="Image dimensions are too large.")
+    if image.width * image.height > OCR_MAX_PIXELS:
+        scale = (OCR_MAX_PIXELS / (image.width * image.height)) ** 0.5
+        image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
     try:
         prepared = _prepare_for_ocr(image)
 
         def read(version: Image.Image) -> tuple[str, float]:
             # Layout-aware reading: word positions decide columns and table rows.
-            words = words_from_image(version, lang=OCR_LANGUAGES, timeout=OCR_TIMEOUT_SECONDS)
+            words = words_from_image(version, lang=OCR_LANGUAGES, timeout=_ocr_timeout())
             confs = [w.conf for w in words if w.conf >= 0]
             return reconstruct(words), (sum(confs) / len(confs) if confs else 0.0)
 
         text, conf = read(prepared)
-        if PHOTO_RESCUE and not is_believable(text):
+        remaining = _ocr_remaining()
+        if PHOTO_RESCUE and not is_believable(text) and (remaining is None or remaining > 8):
             # Hard photo (shadows, stamps, small text): try cleaned-up versions and keep
-            # the most self-consistent reading. Clean documents never reach this.
+            # the most self-consistent reading, within what is left of the time budget.
+            # Clean documents never reach this.
             text, _version = best_reading(image, text, read, conf)
         if text.strip():
             return text
         return pytesseract.image_to_string(
-            prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=OCR_TIMEOUT_SECONDS
+            prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=_ocr_timeout()
         )
     except pytesseract.TesseractNotFoundError:
         _require_tesseract()
@@ -562,7 +600,7 @@ def _ocr_image(image: Image.Image) -> str:
         # pytesseract uses RuntimeError for timeouts; do not mislabel unrelated
         # image/OCR failures as a timeout.
         if "timeout" in str(exc).lower():
-            raise HTTPException(status_code=408, detail="OCR processing exceeded its time limit.") from exc
+            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS)) from exc
         logger.exception("OCR engine failed for an image.")
         raise HTTPException(status_code=500, detail="OCR processing failed.") from exc
 
@@ -630,6 +668,15 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
 
 
 def _process_file(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
+    """Read one upload within its wall-clock budget (all pages and OCR passes together)."""
+    _OCR_DEADLINE.at = time.monotonic() + OCR_REQUEST_BUDGET_SECONDS
+    try:
+        return _process_file_inner(data, suffix, filename)
+    finally:
+        _OCR_DEADLINE.at = None
+
+
+def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
     if suffix == ".pdf":
         if not data.startswith(b"%PDF"):
             raise HTTPException(status_code=400, detail="The file does not appear to be a valid PDF.")
@@ -729,10 +776,27 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
         # All PDF parsing, image decoding and OCR run off the ASGI event loop.
         # Wait asynchronously for a file slot so queued uploads do not consume
         # worker threads or starve synchronous endpoints.
-        async with _FILE_PROCESSING_SEMAPHORE:
-            text, ocr_used, page_count, source_type = await run_in_threadpool(
-                _process_file, data, suffix, filename
-            )
+        key_id = int(key_record["id"])
+        if _FILE_JOBS_BY_KEY.get(key_id, 0) >= MAX_FILE_JOBS_PER_KEY:
+            raise HTTPException(status_code=429, detail=(
+                "Another file from this account is still being processed. Send files one at a time."))
+        _FILE_JOBS_BY_KEY[key_id] = _FILE_JOBS_BY_KEY.get(key_id, 0) + 1
+        try:
+            try:
+                await asyncio.wait_for(_FILE_PROCESSING_SEMAPHORE.acquire(), timeout=FILE_QUEUE_WAIT_SECONDS)
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=503, headers={"Retry-After": "15"}, detail=(
+                    "RAMVORA is busy reading other files. Please retry in about 15 seconds. No pages were charged."))
+            try:
+                text, ocr_used, page_count, source_type = await run_in_threadpool(
+                    _process_file, data, suffix, filename
+                )
+            finally:
+                _FILE_PROCESSING_SEMAPHORE.release()
+        finally:
+            _FILE_JOBS_BY_KEY[key_id] -= 1
+            if _FILE_JOBS_BY_KEY[key_id] <= 0:
+                _FILE_JOBS_BY_KEY.pop(key_id, None)
         if not text.strip():
             raise HTTPException(status_code=422, detail="No readable text was found. Try a clearer scan or higher-resolution photo.")
         result = await run_in_threadpool(extractor, text)
