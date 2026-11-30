@@ -299,6 +299,13 @@ async def upload_invoice(file: UploadFile = File(...), me: WebSession = Depends(
         raise
     pages = int((result.get("source") or {}).get("pages") or 1)
     invoice_store.complete_document(doc_id, result, filename, pages)
+    try:
+        await file.seek(0)
+        kept = invoice_store.save_original(doc_id, await file.read(), filename)
+        if kept == "disk_full":
+            logger.error("original_not_kept reason=disk_full")
+    except Exception:  # keeping the original must never fail an upload that already succeeded
+        logger.exception("original_not_kept reason=error")
     return invoice_store.get_document(int(me.account["id"]), doc_id)
 
 
@@ -319,6 +326,74 @@ def get_invoice(doc_id: str, me: WebSession = Depends(current)) -> dict[str, Any
     if not doc:
         raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
     return doc
+
+
+PREVIEW_MAX_SIDE = 2000
+
+
+def _original_or_404(me: "WebSession", doc_id: str) -> tuple[bytes, str, str]:
+    found = invoice_store.load_original(int(me.account["id"]), doc_id)
+    if not found:
+        raise ApiError(404, "not_found", "The original file for this invoice is not available.")
+    return found
+
+
+@router.get("/invoices/{doc_id}/original")
+def download_original(doc_id: str, me: WebSession = Depends(current)) -> Response:
+    """The exact file that was uploaded (decrypted for its owner only), as a download."""
+    data, content_type, filename = _original_or_404(me, doc_id)
+    safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in filename)[:150] or "invoice"
+    return Response(data, media_type=content_type, headers={
+        "Content-Disposition": f'attachment; filename="{safe}"', "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/invoices/{doc_id}/preview")
+def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSession = Depends(current)) -> Response:
+    """A PNG picture of one page of the original, for showing next to the result."""
+    import io as _io
+    from PIL import Image, ImageOps
+    data, content_type, _ = _original_or_404(me, doc_id)
+    page_count = 1
+    try:
+        if content_type == "application/pdf":
+            import pypdfium2 as pdfium
+            from app.main import _PDFIUM_LOCK
+            with _PDFIUM_LOCK:
+                document = pdfium.PdfDocument(data)
+                try:
+                    page_count = len(document)
+                    if page > page_count:
+                        raise ApiError(404, "not_found", "That page does not exist.")
+                    pdf_page = document[page - 1]
+                    try:
+                        width = pdf_page.get_size()[0] or 612
+                        bitmap = pdf_page.render(scale=min(3.0, PREVIEW_MAX_SIDE / width))
+                        try:
+                            view = bitmap.to_pil()
+                            image = view.convert("RGB")
+                            view.close()
+                        finally:
+                            bitmap.close()
+                    finally:
+                        pdf_page.close()
+                finally:
+                    document.close()
+        else:
+            if page != 1:
+                raise ApiError(404, "not_found", "That page does not exist.")
+            image = ImageOps.exif_transpose(Image.open(_io.BytesIO(data)))
+            image = image.convert("RGB")
+        image.thumbnail((PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE))
+        out = _io.BytesIO()
+        image.save(out, "PNG", optimize=True)
+    except ApiError:
+        raise
+    except Exception as exc:
+        logger.exception("preview_failed")
+        raise ApiError(422, "unreadable", "A preview of this file could not be made. Download the original instead.") from exc
+    return Response(out.getvalue(), media_type="image/png", headers={
+        "Cache-Control": "private, max-age=300", "X-Page-Count": str(page_count), "X-Content-Type-Options": "nosniff"})
 
 
 def _file_response(body: str, filename: str, media: str) -> PlainTextResponse:

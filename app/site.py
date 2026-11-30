@@ -228,7 +228,7 @@ with anything uncertain flagged for a person to check. Free to start: 20 pages a
 <div class="grid" style="margin-top:34px">
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">One key for everything</h3><p class="muted" style="margin:0">Your API key works across every product on your account. Add a product and the same key can use it.</p></div>
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Nothing invented</h3><p class="muted" style="margin:0">Every value comes from the document. Anything guessed, missing or inconsistent is flagged for review.</p></div>
-<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Files are processed in memory and not stored. Never used for training, never sold.</p></div>
+<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Invoices you upload in the app are saved encrypted for 90 days so you can look at them again, then deleted. API files are never stored. Never used for training, never sold.</p></div>
 </div></div></main>"""
     return page("RAMVORA: APIs that read business documents", body, active="home",
                 description="RAMVORA APIs turn invoices and other business documents into clean, structured data.")

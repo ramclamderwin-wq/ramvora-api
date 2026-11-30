@@ -95,7 +95,7 @@ for 72 hours while payment is retried.
 
 # Your data
 
-Uploaded documents are processed in memory and **not stored** after the response.
+Documents sent to the API are processed in memory and **not stored** after the response. Invoices uploaded in the web app are kept encrypted with their result for 90 days so the customer can view them again.
 Customer documents are never used to train models and never sold. Every result is marked
 `review_required`: check it against the original before relying on it.
 

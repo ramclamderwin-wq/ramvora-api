@@ -133,10 +133,10 @@ them ("**Customer Data**").
 
 7.2 **Processing.** We process Customer Data only to provide, secure and support the Service and
 as described in the Privacy Policy and, where it applies, the Data Processing Addendum ("DPA").
-Uploaded files are processed in memory and the **original files are never stored**. Results from the
-API are not kept. Results from the RAMVORA web app are saved, encrypted, for up to 90 days so you can
-review and export them, and you can delete them at any time. Files are not stored after the request
-completes.
+Files and results sent through the API are processed in memory and **not stored**. Files uploaded
+in the RAMVORA web app, and their results, are **saved, encrypted, for up to 90 days** so you can look
+at them again, review and export them; you can delete them at any time, and they are deleted with
+your account.
 
 7.3 **No training on your data.** We do not use Customer Data to train machine-learning models,
 and we do not sell it.

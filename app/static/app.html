@@ -96,6 +96,8 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
  .side.open{transform:none;box-shadow:0 0 0 100vmax #0b122066}.menu-btn{display:inline-flex}.g2,.g3{grid-template-columns:1fr}.content{padding:18px 16px 48px}.top{padding:12px 16px}}
 @media (max-width:520px){.g4,.plans,.filters{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.original-wrap{background:#F4F6F9;border:1px solid #E3E7EE;border-radius:12px;padding:10px;max-height:820px;overflow:auto;text-align:center}
+.original{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(11,18,32,.12)}
 </style></head>
 <body>
 <div class="shell">
@@ -264,7 +266,7 @@ VIEWS.upload = async () => [
   h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted."), dropzone(false)),
   h("div", {class: "grid g3"},
     h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
-    h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your original file is read in memory and never stored. Only the extracted result is saved, encrypted, for " + ME.storage.retention_days + " days.")),
+    h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your invoice and its result are saved encrypted for " + ME.storage.retention_days + " days so you can look at them again, then deleted automatically. Delete them sooner at any time.")),
     h("div", {class: "card"}, h("h2", {}, "Always review"), h("p", {class: "muted"}, "RAMVORA never invents values. Check flagged fields against the original before you rely on them."))),
 ];
 
@@ -355,6 +357,7 @@ VIEWS.invoice = async id => {
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
         h("button", {class: "btn danger small", onclick: del}, "Delete"))),
     flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
+    originalCard(d),
     h("div", {class: "card grid", style: "gap:14px"}, h("h2", {}, "Invoice details"), h("div", {class: "fields"}, fields)),
     warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
     h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Line items"), itemTable,
@@ -364,9 +367,34 @@ VIEWS.invoice = async id => {
       h("dt", {}, "Read with"), h("dd", {}, (r.source && r.source.ocr_used) ? "Image reading (OCR)" : "Text in the PDF"),
       h("dt", {}, "Processed"), h("dd", {}, day(d.completed_at || d.created_at)),
       h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
-      h("dt", {}, "Original file"), h("dd", {}, "Not stored"))),
+      h("dt", {}, "Original file"), h("dd", {}, d.original ? "Kept, encrypted (" + size(d.original.bytes) + "). Deleted together with this result." : "Not kept"))),
   ];
 };
+
+function size(n) { n = Number(n || 0); return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+
+// The uploaded invoice, shown next to its result so fields can be checked against it.
+function originalCard(d) {
+  if (!d.original) return h("div", {class: "card"}, h("h2", {}, "Original invoice"),
+    h("p", {class: "muted"}, "The original file was not kept for this result (it was processed before originals were saved, or storage was full)."));
+  const isPdf = d.original.type === "application/pdf";
+  const pages = isPdf ? Math.max(1, Number(d.pages) || 1) : 1;
+  let page = 1;
+  const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
+  const img = h("img", {class: "original", src: src(), alt: "Original invoice, page 1", loading: "lazy"});
+  const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
+  const label = h("span", {class: "muted small"}, `Page 1 of ${pages}`);
+  const go = step => { page = Math.min(pages, Math.max(1, page + step)); img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}`; };
+  return h("div", {class: "card grid", style: "gap:12px"},
+    h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Original invoice"),
+      h("div", {class: "row"}, open,
+        h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/original`).catch(e => toast(e.message))}, "Download original"))),
+    h("div", {class: "original-wrap"}, img),
+    pages > 1 ? h("div", {class: "row", style: "justify-content:center"},
+      h("button", {class: "btn light small", onclick: () => go(-1)}, "← Previous"), label,
+      h("button", {class: "btn light small", onclick: () => go(1)}, "Next →")) : null,
+    h("p", {class: "muted small"}, "Only you can see this file. It is stored encrypted and deleted with this result on " + day(d.expires_at) + "."));
+}
 
 VIEWS.account = async () => {
   const name = h("input", {value: ME.user.name || "", maxlength: "100", autocomplete: "name"});
@@ -382,7 +410,7 @@ VIEWS.account = async () => {
         h("label", {class: "f"}, "Current password", cur), h("label", {class: "f"}, "New password (at least 10 characters)", nw),
         h("div", {}, h("button", {class: "btn", onclick: async () => { try { const d = await api("/web/api/password/change", {method: "POST", json: {current_password: cur.value, new_password: nw.value}}); CSRF = d.csrf; cur.value = nw.value = ""; toast("Password changed. Other devices were signed out."); } catch (e) { toast(e.message); } }}, "Change password")))),
     h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your data"),
-      h("p", {class: "muted"}, "Original invoice files are read in memory and never stored. Only the extracted results are saved, encrypted, so you can find them later. Every result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
+      h("p", {class: "muted"}, "Your invoices and their extracted results are saved encrypted so you can look at them again. Only your account can see them. Every invoice and result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
       h("div", {}, h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Delete ALL saved invoice results now? This can't be undone.")) return; const d = await api("/web/api/invoices/delete", {method: "POST", json: {all: true}}); toast(d.deleted + " results deleted."); }}, "Delete all saved results"))),
     h("div", {class: "card grid", style: "gap:12px;border-color:#F3C4BE"}, h("h2", {}, "Delete account"),
       h("p", {class: "muted"}, "Cancels any subscription and permanently deletes your account, API key, usage and saved results. Stripe keeps payment records as the law requires."),

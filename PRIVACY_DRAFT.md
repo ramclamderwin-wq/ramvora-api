@@ -34,13 +34,13 @@ customer's behalf.
 
 ## 2. Documents you upload
 
-Uploaded files and text are processed **in memory** to produce the result. **Original files are never
-stored**: they are discarded when processing finishes.
-
-- **Through the API:** extracted results are returned to you and are not kept.
-- **Through the RAMVORA web app:** the extracted result (not the file) is **saved, encrypted**, so you
-  can find, review and export it later. Each saved result is **deleted automatically 90 days** after
-  processing, and you can delete any result, or all of them, at any time from your account.
+- **Through the API:** files and text are processed in memory. Neither the file nor the result is kept.
+- **Through the RAMVORA web app:** the **original file and the extracted result are saved, encrypted**,
+  so you can look at your invoice again next to its result, and find, review and export it later. Both
+  are visible only to your account and are **deleted automatically 90 days** after processing. You can
+  delete any invoice, or all of them, at any time from your account; deleting a result also deletes
+  its original file, and deleting your account deletes all of them.
+  Original files are not included in server backups, so a deleted file cannot come back from one.
 Application logs record request metadata (time, path, status code), **not** document contents, API
 keys or payment details.
 
@@ -81,7 +81,8 @@ It would be enabled only after customer notice and any required consent, and add
 
 | Data | Retention |
 |---|---|
-| Uploaded documents (original files) | Never stored (processed in memory) |
+| Uploaded documents (original files), API | Not stored (processed in memory) |
+| Uploaded documents (original files), web app | Saved encrypted; deleted with their result after 90 days, or earlier by you |
 | Extracted results, API | Not stored |
 | Extracted results, web app | Saved encrypted; deleted automatically after 90 days, or earlier by you |
 | Web app sign-in sessions | Up to 30 days; deleted when you sign out or change your password |

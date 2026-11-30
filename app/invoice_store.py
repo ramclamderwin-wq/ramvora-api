@@ -1,7 +1,11 @@
 """Saved invoice results for the web app (approved policy, 2026-11-30).
 
-- Only the extracted RESULT is saved. The uploaded file is never written to disk: it
-  is processed in memory and discarded when the request ends.
+- The extracted RESULT is saved, and (owner decision, 2026-11-30) the ORIGINAL uploaded
+  file too, so customers can look at it again next to the result. Originals are
+  encrypted with their own key (HKDF label "ramvora:originals:v1"), stored as files
+  under ORIGINALS_DIR (next to the database by default), and deleted together with
+  their result: by the customer, with the account, or at the retention date. API
+  uploads (/v1/...) are never saved; only uploads made in the web app are.
 - Every saved result is encrypted (Fernet: AES-128-CBC + HMAC) with
   RESULTS_ENCRYPTION_KEY, a key kept apart from the database. Search fields are
   encrypted too; searching decrypts only the signed-in account's own records.
@@ -17,6 +21,7 @@ import csv
 import io
 import json
 import os
+import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -67,6 +72,17 @@ def _fernet() -> Fernet:
     if len(base) >= 32:
         return Fernet(_derive(base, b"ramvora:saved-results:v1"))
     raise StorageNotConfigured("Saving results is not configured (RESULTS_ENCRYPTION_KEY or API_KEY_ENCRYPTION_KEY).")
+
+
+def _originals_fernet() -> Fernet:
+    """Key for original files, independent of the results key (same secret, different HKDF label)."""
+    own = os.getenv("RESULTS_ENCRYPTION_KEY", "").strip()
+    if own:
+        return Fernet(_derive(own, b"ramvora:originals:custom:v1"))
+    base = os.getenv("API_KEY_ENCRYPTION_KEY", "").strip()
+    if base:
+        return Fernet(_derive(base, b"ramvora:originals:v1"))
+    raise StorageNotConfigured("Original files cannot be stored encrypted.")
 
 
 def storage_ready() -> bool:
@@ -148,6 +164,8 @@ def _row_view(row) -> dict[str, Any]:
         "id": row["id"], "status": row["status"], "source": row["source"], "pages": row["pages"],
         "review_count": row["review_count"], "created_at": row["created_at"],
         "completed_at": row["completed_at"], "expires_at": row["expires_at"], "error": row["error"],
+        "original": ({"type": row["original_type"], "bytes": row["original_bytes"]}
+                     if "original_type" in row.keys() and row["original_type"] else None),
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},
@@ -210,19 +228,119 @@ def get_documents(account_id: int, ids: Iterable[str]) -> list[dict[str, Any]]:
     return out
 
 
+# --------------------------------------------------------------------------- original files
+
+ORIGINAL_TYPES = {
+    ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp",
+}
+
+
+def keep_originals() -> bool:
+    return os.getenv("KEEP_ORIGINAL_FILES", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def originals_dir() -> str:
+    from app.security import _db_path
+    return os.getenv("ORIGINALS_DIR") or os.path.join(os.path.dirname(os.path.abspath(_db_path())), "originals")
+
+
+def _original_path(doc_id: str) -> str:
+    if not doc_id or not all(c in "0123456789abcdef" for c in doc_id):
+        raise ValueError("bad document id")
+    return os.path.join(originals_dir(), doc_id + ".bin")
+
+
+def save_original(doc_id: str, data: bytes, filename: str) -> str | None:
+    """Encrypt and store the uploaded file. Returns None (and never fails the upload) when it
+    is switched off, the type is unknown, or the disk is too full (ORIGINALS_MIN_FREE_MB)."""
+    if not keep_originals() or not data:
+        return None
+    content_type = ORIGINAL_TYPES.get(os.path.splitext(filename)[1].lower())
+    if not content_type:
+        return None
+    folder = originals_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    token = _originals_fernet().encrypt(data)
+    min_free = int(os.getenv("ORIGINALS_MIN_FREE_MB", "200")) * 1024 * 1024
+    if shutil.disk_usage(folder).free - len(token) < min_free:
+        return "disk_full"
+    path = _original_path(doc_id)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(token)
+    os.replace(tmp, path)
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET original_type=?, original_bytes=? WHERE id=?",
+                     (content_type, len(data), doc_id))
+    return "saved"
+
+
+def load_original(account_id: int, doc_id: str) -> tuple[bytes, str, str] | None:
+    """(data, content_type, filename) for this account's document, or None."""
+    with _connect() as conn:
+        row = conn.execute("SELECT original_type, summary_enc FROM invoice_documents "
+                           "WHERE id=? AND account_id=? AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row or not row["original_type"]:
+        return None
+    try:
+        with open(_original_path(doc_id), "rb") as fh:
+            data = _originals_fernet().decrypt(fh.read())
+    except (OSError, ValueError, InvalidToken):
+        return None
+    filename = (_dec(row["summary_enc"]) or {}).get("filename") or "invoice"
+    return data, row["original_type"], filename
+
+
+def remove_original_files(doc_ids: Iterable[str]) -> int:
+    removed = 0
+    for doc_id in doc_ids:
+        try:
+            os.remove(_original_path(doc_id))
+            removed += 1
+        except (OSError, ValueError):
+            pass
+    return removed
+
+
+def sweep_orphan_originals() -> int:
+    """Delete stored originals whose result no longer exists (crash, account deletion, expiry)."""
+    folder = originals_dir()
+    if not os.path.isdir(folder):
+        return 0
+    with _connect() as conn:
+        live = {r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE original_type IS NOT NULL")}
+    stale = []
+    for name in os.listdir(folder):
+        doc_id = name.split(".", 1)[0]
+        if doc_id not in live:
+            stale.append(doc_id)
+            if name.endswith(".tmp"):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+    return remove_original_files(stale)
+
+
 # --------------------------------------------------------------------------- delete and retention
 
 def delete_documents(account_id: int, ids: Iterable[str] | None = None) -> int:
     """Delete some (ids) or all (ids=None) of this account's saved results."""
     with _connect() as conn:
         if ids is None:
+            gone = [r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE account_id=?", (account_id,))]
             cur = conn.execute("DELETE FROM invoice_documents WHERE account_id=?", (account_id,))
         else:
             ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
             if not ids:
                 return 0
             marks = ",".join("?" for _ in ids)
+            gone = [r["id"] for r in conn.execute(
+                f"SELECT id FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))]
             cur = conn.execute(f"DELETE FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))
+    remove_original_files(gone)
     return int(cur.rowcount)
 
 
@@ -230,6 +348,7 @@ def purge_expired() -> dict[str, int]:
     """Delete results past their retention date, plus expired sessions and email links."""
     now = _now().isoformat()
     with _connect() as conn:
+        expired = [r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE expires_at<=?", (now,))]
         docs = conn.execute("DELETE FROM invoice_documents WHERE expires_at<=?", (now,)).rowcount
         sessions = conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,)).rowcount
         tokens = conn.execute("DELETE FROM email_tokens WHERE expires_at<=?", (now,)).rowcount
@@ -240,7 +359,8 @@ def purge_expired() -> dict[str, int]:
         stale = (_now() - timedelta(minutes=15)).isoformat()
         conn.execute("UPDATE invoice_documents SET status='failed', error='Processing did not finish.' "
                      "WHERE status='processing' AND created_at<?", (stale,))
-    return {"results": int(docs), "sessions": int(sessions), "email_links": int(tokens)}
+    originals = remove_original_files(expired) + sweep_orphan_originals()
+    return {"results": int(docs), "sessions": int(sessions), "email_links": int(tokens), "original_files": originals}
 
 
 # --------------------------------------------------------------------------- export

@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 4  # v3: multi-product; v4: web accounts, sessions, saved invoice results
+SCHEMA_VERSION = 5  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
@@ -202,6 +202,10 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_invoice_docs_account ON invoice_documents(account_id, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_invoice_docs_expiry ON invoice_documents(expires_at)")
+    doc_cols = {row["name"] for row in conn.execute("PRAGMA table_info(invoice_documents)").fetchall()}
+    if "original_type" not in doc_cols:
+        conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_type TEXT")
+        conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_bytes INTEGER")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account
@@ -710,6 +714,8 @@ def delete_customer_local_data(key_id: int) -> int:
         conn.execute(f"DELETE FROM api_request_events WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM checkout_claims WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM product_entitlements WHERE api_key_id IN ({placeholders})", key_ids)
+        doc_ids = [r["id"] for r in conn.execute(
+            f"SELECT id FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids).fetchall()]
         conn.execute(f"DELETE FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids)
         user_ids = [int(r["id"]) for r in conn.execute(
             f"SELECT id FROM users WHERE account_id IN ({placeholders})", key_ids).fetchall()]
@@ -719,7 +725,10 @@ def delete_customer_local_data(key_id: int) -> int:
             conn.execute(f"DELETE FROM email_tokens WHERE user_id IN ({uph})", user_ids)
             conn.execute(f"DELETE FROM users WHERE id IN ({uph})", user_ids)
         cursor = conn.execute(f"DELETE FROM api_keys WHERE id IN ({placeholders})", key_ids)
-        return int(cursor.rowcount)
+        deleted = int(cursor.rowcount)
+    from app.invoice_store import remove_original_files  # local import: invoice_store imports this module
+    remove_original_files(doc_ids)
+    return deleted
 
 
 def suspend_customer_access(customer_id: str, reason: str) -> int:

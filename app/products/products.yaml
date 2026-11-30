@@ -33,7 +33,7 @@
     - Text PDFs, scanned PDFs, PNG/JPG/WEBP/TIFF photos and pasted text
     - Header fields plus line items (quantity, unit price, line total)
     - Every guess flagged for human review; nothing is invented
-    - Files processed in memory and never stored
+    - API files processed in memory and never stored; app uploads kept encrypted for 90 days
   example_request: |
     curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-text \
       -H "Authorization: Bearer $RAMVORA_KEY" \

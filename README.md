@@ -38,7 +38,7 @@ A global invoice extraction API from RAMVORA, built for businesses and developer
 - Detect explicit currency codes and symbols including BZD; ambiguous dollar symbols remain unknown.
 - Return warnings when required fields are missing, the date is ambiguous, the document looks like a credit note, or subtotal − discount + shipping + tax does not match the total.
 - Enforce upload-size and PDF-page limits.
-- Process uploads in memory; the API does not save invoice files to disk.
+- Process API uploads in memory; the API does not save invoice files. Uploads made in the web app are kept encrypted with their result for 90 days (`KEEP_ORIGINAL_FILES`, `ORIGINALS_DIR`, `ORIGINALS_MIN_FREE_MB`).
 
 ## Run locally (macOS)
 
