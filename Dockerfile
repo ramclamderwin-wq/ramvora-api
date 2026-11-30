@@ -16,6 +16,9 @@ COPY scripts/copy_pdfium_licenses.py /tmp/copy_pdfium_licenses.py
 RUN python /tmp/copy_pdfium_licenses.py && rm /tmp/copy_pdfium_licenses.py
 
 COPY app ./app
+# Build identifier for /health (Render passes RENDER_GIT_COMMIT as a build argument).
+ARG RENDER_GIT_COMMIT=""
+RUN printf '{"commit": "%s", "built_at": "%s"}\n' "$RENDER_GIT_COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /app/BUILD_INFO.json
 COPY THIRD_PARTY_NOTICES.md .
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN useradd --create-home --uid 10001 appuser \

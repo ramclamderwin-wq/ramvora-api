@@ -18,7 +18,8 @@ def test_public_branding(tmp_path, monkeypatch):
         root = client.get("/").json()  # scripts (no text/html Accept) still get JSON
         assert root["name"] == "RAMVORA API"  # platform name since 0.6.0
         assert root["tagline"] == "Built for what's next."
-        assert client.get("/health").json() == {"status": "ok", "service": "ramvora-api"}
+        body = client.get("/health").json()
+        assert (body["status"], body["service"]) == ("ok", "ramvora-api")
         assert client.get("/openapi.json").json()["info"]["title"] == "RAMVORA API"
         page = client.get("/dashboard").text
         assert "<title>RAMVORA" in page and "Quillvora" not in page

@@ -5,6 +5,8 @@ import asyncio
 import os
 import base64
 import hashlib
+import json
+from functools import lru_cache
 import re
 import shutil
 import warnings
@@ -75,6 +77,7 @@ OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "30")
 # Very large images are scaled down before OCR (faster, bounded memory). 12 MP keeps
 # an A4 page at about 340 dpi, more than OCR needs.
 OCR_MAX_PIXELS = int(os.getenv("OCR_MAX_PIXELS", "12000000"))
+OCR_MIN_TEXT_HEIGHT_PX = int(os.getenv("OCR_MIN_TEXT_HEIGHT_PX", "10"))
 # Fairness: how many files are processed at once, how long a file may wait for a
 # slot before the API answers 503 + Retry-After, and how many files (running or
 # waiting) one account may have at a time.
@@ -551,6 +554,27 @@ _BUDGET_MESSAGE = ("Reading this file took longer than the {s:g}-second limit. T
                    "a smaller image, or fewer pages. No pages were charged.")
 
 
+class _OcrInfo:
+    """What happened while reading one upload (kept per worker thread, reset per upload)."""
+
+    def __init__(self) -> None:
+        self.budget_hit = False      # the time budget ran out or cut a reading pass short
+        self.scale = 1.0             # smallest downscale factor applied to an image
+        self.small_text = False      # median OCR word height below the legibility threshold
+
+
+def _ocr_info() -> _OcrInfo:
+    info = getattr(_OCR_DEADLINE, "info", None)
+    if info is None:
+        info = _OCR_DEADLINE.info = _OcrInfo()
+    return info
+
+
+def _budget_exhausted() -> HTTPException:
+    _ocr_info().budget_hit = True
+    return HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+
+
 def _ocr_remaining() -> float | None:
     at = getattr(_OCR_DEADLINE, "at", None)
     return None if at is None else at - time.monotonic()
@@ -562,7 +586,7 @@ def _ocr_timeout() -> float:
     if remaining is None:
         return float(OCR_TIMEOUT_SECONDS)
     if remaining <= 0.5:
-        raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+        raise _budget_exhausted()
     return max(1.0, min(float(OCR_TIMEOUT_SECONDS), remaining))
 
 
@@ -571,25 +595,44 @@ def _ocr_image(image: Image.Image) -> str:
     image = ImageOps.exif_transpose(image)
     if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_IMAGE_PIXELS:
         raise HTTPException(status_code=413, detail="Image dimensions are too large.")
+    info = _ocr_info()
     if image.width * image.height > OCR_MAX_PIXELS:
         scale = (OCR_MAX_PIXELS / (image.width * image.height)) ** 0.5
+        info.scale = min(info.scale, scale)
         image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
     try:
         prepared = _prepare_for_ocr(image)
+        first_pass = True
 
         def read(version: Image.Image) -> tuple[str, float]:
             # Layout-aware reading: word positions decide columns and table rows.
-            words = words_from_image(version, lang=OCR_LANGUAGES, timeout=_ocr_timeout())
+            nonlocal first_pass
+            logger.info("ocr_pass remaining_budget_s=%s", None if _ocr_remaining() is None else round(_ocr_remaining(), 1))
+            try:
+                words = words_from_image(version, lang=OCR_LANGUAGES, timeout=_ocr_timeout())
+            except RuntimeError as exc:
+                if "timeout" in str(exc).lower():
+                    info.budget_hit = True   # recorded even if a rescue pass swallows the error
+                raise
+            if first_pass:
+                first_pass = False
+                heights = sorted(w.height for w in words if w.text.strip())
+                if heights and heights[len(heights) // 2] < OCR_MIN_TEXT_HEIGHT_PX:
+                    info.small_text = True
             confs = [w.conf for w in words if w.conf >= 0]
             return reconstruct(words), (sum(confs) / len(confs) if confs else 0.0)
 
         text, conf = read(prepared)
         remaining = _ocr_remaining()
-        if PHOTO_RESCUE and not is_believable(text) and (remaining is None or remaining > 8):
-            # Hard photo (shadows, stamps, small text): try cleaned-up versions and keep
-            # the most self-consistent reading, within what is left of the time budget.
-            # Clean documents never reach this.
-            text, _version = best_reading(image, text, read, conf)
+        if PHOTO_RESCUE and not is_believable(text):
+            if remaining is None or remaining > 8:
+                # Hard photo (shadows, stamps, small text): try cleaned-up versions and keep
+                # the most self-consistent reading, within what is left of the time budget.
+                # Clean documents never reach this.
+                text, _version = best_reading(image, text, read, conf)
+            else:
+                # The reading is doubtful and there is no time left to improve it.
+                info.budget_hit = True
         if text.strip():
             return text
         return pytesseract.image_to_string(
@@ -602,7 +645,7 @@ def _ocr_image(image: Image.Image) -> str:
         # pytesseract uses RuntimeError for timeouts; do not mislabel unrelated
         # image/OCR failures as a timeout.
         if "timeout" in str(exc).lower():
-            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS)) from exc
+            raise _budget_exhausted() from exc
         logger.exception("OCR engine failed for an image.")
         raise HTTPException(status_code=500, detail="OCR processing failed.") from exc
 
@@ -671,13 +714,40 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
         document.close()
 
 
-def _process_file(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
+def _process_file_with_info(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str, _OcrInfo]:
     """Read one upload within its wall-clock budget (all pages and OCR passes together)."""
     _OCR_DEADLINE.at = time.monotonic() + OCR_REQUEST_BUDGET_SECONDS
+    info = _OCR_DEADLINE.info = _OcrInfo()
     try:
-        return _process_file_inner(data, suffix, filename)
+        return (*_process_file_inner(data, suffix, filename), info)
     finally:
         _OCR_DEADLINE.at = None
+        _OCR_DEADLINE.info = None
+
+
+def _process_file(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
+    """Same as the API's reader, without the reading details (used by scripts and benchmarks)."""
+    return _process_file_with_info(data, suffix, filename)[:4]
+
+
+PARTIAL_WARNING = ("Reading stopped at the time limit; the result may be incomplete. "
+                   "No pages were charged for this file.")
+
+
+def _fields_found(result: dict[str, Any]) -> int:
+    meta = result.get("extraction_metadata") or {}
+    if isinstance(meta.get("fields_found"), int):
+        found = meta["fields_found"]
+    else:
+        found = sum(v is not None for v in (result.get("fields") or {}).values())
+    return found + len(result.get("line_items") or [])
+
+
+def _add_warning(result: dict[str, Any], message: str, field: str = "document") -> None:
+    if isinstance(result.get("warnings"), list):
+        result["warnings"].append(message)
+    if isinstance(result.get("issues"), list):
+        result["issues"].append({"severity": "warning", "field": field, "message": message})
 
 
 def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
@@ -760,13 +830,26 @@ def usage(key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, An
 
 
 @app.get("/health")
-async def health() -> dict[str, str]:
+async def health() -> dict[str, Any]:
     """Ready only when the database accepts writes and the OCR engine is installed."""
     if not database_health_check():
         raise HTTPException(status_code=503, detail="Database is unavailable.")
     if not shutil.which(pytesseract.pytesseract.tesseract_cmd):
         raise HTTPException(status_code=503, detail="OCR engine is unavailable.")
-    return {"status": "ok", "service": "ramvora-api"}
+    return {"status": "ok", "service": "ramvora-api", **_build_info()}
+
+
+@lru_cache(maxsize=1)
+def _build_info() -> dict[str, str | None]:
+    """Which code is running: the git commit (from Render or the image) and the image build time."""
+    info: dict[str, Any] = {}
+    try:
+        info = json.loads((Path(__file__).resolve().parent.parent / "BUILD_INFO.json").read_text())
+    except (OSError, ValueError):
+        pass
+    commit = (os.getenv("RENDER_GIT_COMMIT") or info.get("commit") or "").strip() or None
+    return {"version": app.version, "commit": commit[:12] if commit else None,
+            "built_at": info.get("built_at") or None}
 
 
 async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extractor,
@@ -806,8 +889,8 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
                 raise HTTPException(status_code=503, headers={"Retry-After": "15"}, detail=(
                     "RAMVORA is busy reading other files. Please retry in about 15 seconds. No pages were charged."))
             try:
-                text, ocr_used, page_count, source_type = await run_in_threadpool(
-                    _process_file, data, suffix, filename
+                text, ocr_used, page_count, source_type, info = await run_in_threadpool(
+                    _process_file_with_info, data, suffix, filename
                 )
             finally:
                 _FILE_PROCESSING_SEMAPHORE.release()
@@ -816,9 +899,37 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             if _FILE_JOBS_BY_KEY[key_id] <= 0:
                 _FILE_JOBS_BY_KEY.pop(key_id, None)
         if not text.strip():
+            if info.budget_hit:
+                raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
             raise HTTPException(status_code=422, detail="No readable text was found. Try a clearer scan or higher-resolution photo.")
         result = await run_in_threadpool(extractor, text)
-        result["source"] = {"type": source_type, "filename": filename, "ocr_used": ocr_used, "pages": page_count}
+        found = _fields_found(result)
+        # Never "200 with nothing": an OCR reading with no invoice details is refused, not billed.
+        if ocr_used and not found:
+            if info.budget_hit:
+                raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+            detail = ("Text was read, but no invoice details (supplier, number, date or amounts) were found. "
+                      "Try a clearer scan or higher-resolution photo. No pages were charged.")
+            if info.scale < 1 or info.small_text:
+                detail = ("The text in this image is too small to read reliably"
+                          + (f" after it was reduced to {round(info.scale * 100)}% to fit the processing limit" if info.scale < 1 else "")
+                          + ". Send a tighter crop or a scan of one page at 200-300 dpi. No pages were charged.")
+            raise HTTPException(status_code=422, detail=detail)
+        if ocr_used and (info.scale < 0.8 or info.small_text):
+            _add_warning(result, "The text in this image is very small"
+                         + (f" (the image was reduced to {round(info.scale * 100)}% to fit the processing limit)" if info.scale < 0.8 else "")
+                         + "; some details may be missing or misread. Check them against the original.")
+        charged = page_count
+        if info.budget_hit:
+            # Kept on purpose because some details were found, but marked and not billed.
+            _add_warning(result, PARTIAL_WARNING)
+            result.setdefault("extraction_metadata", {})["status"] = "partial"
+            if "review_required" in result:
+                result["review_required"] = True
+            release_usage_reservation(key_record["id"], reservation_id)
+            charged = 0
+        result["source"] = {"type": source_type, "filename": filename, "ocr_used": ocr_used,
+                            "pages": page_count, "pages_charged": charged}
         return result
     except Exception:
         release_usage_reservation(key_record["id"], reservation_id)

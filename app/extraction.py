@@ -10,16 +10,22 @@ _CURRENCY_CODES = {
     "USD", "BZD", "EUR", "GBP", "CAD", "AUD", "NZD", "MXN", "JPY",
     "CHF", "INR", "SGD", "HKD", "BRL", "COP", "GTQ", "HNL", "CRC",
     "PAB", "DOP", "JMD", "TTD",
+    # Three-decimal currencies (1 dinar = 1,000 fils/millimes): amounts keep 3 decimals.
+    "KWD", "BHD", "OMR", "JOD", "TND",
 }
+# Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
+# DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
+TAX_LABELS = (r"(?:sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
+              r"mwst\.?|ust\.?|mehrwertsteuer|umsatzsteuer|tva|tps|tvq|tvh|btw|[cis]gst)")
+THREE_DECIMAL_CURRENCIES = {"KWD", "BHD", "OMR", "JOD", "TND"}
+_CODES = "|".join(sorted(_CURRENCY_CODES - {"BZD"})) + "|BZD"
 _CURRENCY_SYMBOLS = {"BZ$": "BZD", "$": None, "€": "EUR", "£": "GBP"}
 # Numeric tokens are intentionally strict: malformed OCR such as 1O5.00
 # must fail as a whole rather than silently becoming 1.00.
 _AMOUNT_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|USD\s*|BZD\s*|EUR\s*|GBP\s*|"
-    r"CAD\s*|AUD\s*|NZD\s*|MXN\s*|JPY\s*|CHF\s*|INR\s*|SGD\s*|HKD\s*|"
-    r"BRL\s*|COP\s*|GTQ\s*|HNL\s*|CRC\s*|PAB\s*|DOP\s*|JMD\s*|TTD\s*|[$€£]\s*)?"
+    r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|(?:" + _CODES + r")\s*|[$€£]\s*)?"
     # Groups: 1,234 / 1.234 / 1 234 / 1'234 (Swiss) / 1,23,456 (Indian lakh)
-    r"\(?-?(?:\d{1,3}(?:[,. '\u2019]\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:[,.]\d{1,2})?\)?"
+    r"\(?-?(?:\d{1,3}(?:[,. '\u2019]\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:[,.]\d{1,2})?-?\)?"
     r"(?![A-Za-z0-9%])(?!(?:[.,]\d))",
     re.IGNORECASE,
 )
@@ -48,27 +54,38 @@ def _normalise_amount(value: str | None) -> str | None:
     original = value.strip()
     negative = original.startswith("(") and original.endswith(")")
     value = original.strip("()").strip()
-    value = re.sub(r"^(?:BZ\$|USD|BZD|EUR|GBP|CAD|AUD|NZD|MXN|JPY|CHF|INR|SGD|HKD|BRL|COP|GTQ|HNL|CRC|PAB|DOP|JMD|TTD|[$€£])\s*", "", value, flags=re.I)
+    # SAP and many ERPs print credits with a trailing minus: "50.00-" is -50.00.
+    if value.endswith("-") and not value.startswith("-"):
+        negative = True
+        value = value[:-1].rstrip()
+    prefix = re.match(r"^(?:BZ\$|(?:" + _CODES + r")|[$€£])", value, flags=re.I)
+    three_dp_currency = bool(prefix) and prefix.group(0).upper() in THREE_DECIMAL_CURRENCIES
+    value = re.sub(r"^(?:BZ\$|(?:" + _CODES + r")|[$€£])\s*", "", value, flags=re.I)
     value = value.replace(" ", "").replace("'", "").replace("\u2019", "")
     if not re.fullmatch(r"-?\d[\d.,]*", value):
         return None
 
+    places = Decimal("0.01")
     if "," in value and "." in value:
-        if value.rfind(",") > value.rfind("."):
-            value = value.replace(".", "").replace(",", ".")
-        else:
-            value = value.replace(",", "")
+        decimal_sep = "," if value.rfind(",") > value.rfind(".") else "."
+        if len(value.rsplit(decimal_sep, 1)[-1]) == 3:
+            places = Decimal("0.001")   # 12,345.678: three decimals are never rounded away
+        value = value.replace("." if decimal_sep == "," else ",", "").replace(",", ".")
     elif "," in value:
         tail = value.rsplit(",", 1)[-1]
         if len(tail) in (1, 2):
             value = value.replace(",", ".")
+        elif len(tail) == 3 and three_dp_currency and value.count(",") == 1:
+            value = value.replace(",", "."); places = Decimal("0.001")
         elif len(tail) == 3:
             value = value.replace(",", "")
         else:
             return None
     elif "." in value:
         tail = value.rsplit(".", 1)[-1]
-        if len(tail) == 3:
+        if len(tail) == 3 and three_dp_currency and value.count(".") == 1:
+            places = Decimal("0.001")       # KWD 1.250 is one dinar 250 fils
+        elif len(tail) == 3:
             value = value.replace(".", "")
         elif len(tail) not in (1, 2):
             return None
@@ -77,7 +94,7 @@ def _normalise_amount(value: str | None) -> str | None:
         amount = Decimal(value)
         if negative:
             amount = -abs(amount)
-        return str(amount.quantize(Decimal("0.01")))
+        return str(amount.quantize(places))
     except (InvalidOperation, ValueError):
         return None
 
@@ -104,9 +121,8 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # This prevents "Total Tax" and "Tax ID" from being mistaken for
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
-        rf"^\s*(?:{labels})\b\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
-        rf"(?=(?:BZ\$|USD|BZD|EUR|GBP|CAD|AUD|NZD|MXN|JPY|CHF|INR|SGD|HKD|"
-        rf"BRL|COP|GTQ|HNL|CRC|PAB|DOP|JMD|TTD)\s*[(+-]?\d|[(€£$-]|\d)"
+        rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
+        rf"(?=(?:BZ\$|{_CODES})\s*[(+-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
     lines = text.splitlines()
@@ -166,7 +182,7 @@ _SPACED_INT = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d]|[.,]\d)")
 _SPACED_LABELS = {
     "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva)\b)", re.I),
     "subtotal": re.compile(r"^\s*sub\s*total\b", re.I),
-    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|iva)\b", re.I),
+    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|hst|pst|iva|mwst|ust|tva|tps|tvq|btw)(?![A-Za-z])", re.I),
 }
 
 
@@ -441,8 +457,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     subtotal = _label_amount(text, r"(?:sub\s*total|subtotal|sous\s*total|subtotal)")
     # Prefer a plain tax line; fall back to "Total Tax"/"Total VAT" only when no
     # plain line exists. (The total label never matches "Total Tax".)
-    tax = _label_amount(text, r"(?:sales\s+tax|tax|gst|vat|iva|impuestos|impuesto)") or _label_amount(
-        text, r"(?:total\s+(?:tax|vat|gst|iva)|(?:tax|vat|gst)\s+total)"
+    tax = _label_amount(text, TAX_LABELS) or _label_amount(
+        text, r"(?:total\s+(?:tax|vat|gst|iva|tva|mwst|ust|btw)|(?:tax|vat|gst)\s+total)"
     )
     discount = _label_amount(text, r"(?:less\s+discount|discount|descuento|rebate)")
     shipping = _label_amount(
@@ -526,6 +542,13 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         "shipping": shipping,
         "total": total,
     }
+    if currency in THREE_DECIMAL_CURRENCIES:
+        # In dinar currencies "12.345" is twelve dinars 345 fils, not twelve thousand.
+        for name in _amount_shape_fields(text)[1]:
+            value = fields.get(name)
+            if value is not None and len(value.rsplit(".", 1)[-1]) == 2:
+                fields[name] = str((Decimal(value) / 1000).quantize(Decimal("0.001")))
+        subtotal, tax, total = fields["subtotal"], fields["tax"], fields["total"]
     warnings: list[str] = []
     if not supplier:
         warnings.append("Supplier name was not confidently identified.")
@@ -564,7 +587,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         warnings.append("An amount may be cut off (" + ", ".join(cut) + "): it contains a character that isn't "
                         "part of a normal number, so only part of it may have been read. Check it against the invoice.")
     ambiguous = [name for name in sorted(ambiguous_fields) if fields.get(name) is not None]
-    if ambiguous:
+    if ambiguous and currency not in THREE_DECIMAL_CURRENCIES:
         warnings.append("Check the decimal or thousands separator (" + ", ".join(ambiguous) + "): a value like "
                         "'1.250' was read as one thousand two hundred fifty.")
     spaced = [name for name in spaced_fields if fields.get(name) is not None]

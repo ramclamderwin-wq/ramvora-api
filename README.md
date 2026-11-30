@@ -135,6 +135,13 @@ measure, unit price, line total, origin and `hs_code_as_printed` only when print
 - `MAX_CONCURRENT_FILE_JOBS`: files processed at the same time (default 2).
 - `FILE_QUEUE_WAIT_SECONDS`: how long an upload waits for a free slot before `503` with `Retry-After: 15` (default 20).
 - `MAX_FILE_JOBS_PER_KEY`: files one account can process at the same time (default 1; more gets `429`).
+- `OCR_MIN_TEXT_HEIGHT_PX`: median OCR word height below which a "text is very small" warning is added (default 10).
+
+What a scanned upload can return (never "200 with nothing"):
+- `200`: fields found; `source.pages_charged` says what was billed. If the time budget cut the reading short but some details were found, `extraction_metadata.status` is `partial`, a "Reading stopped at the time limit" warning is added and **no pages are charged**.
+- `408`: the time budget ran out before any invoice details were read; not charged.
+- `422`: no readable text, or text with no invoice details (with a "too small to read" explanation when the image had to be reduced); not charged.
+- Amounts: a trailing minus (`50.00-`) is negative; KWD, BHD, OMR, JOD and TND keep three decimals.
 
 Scanned PDFs: at most `MAX_OCR_PAGES` (5) pages that need OCR per file, within the overall `MAX_PDF_PAGES` (20) limit; a file over either limit is refused with `413` and is not charged.
 - `OCR_LANGUAGES`: Tesseract language codes (default `eng+spa`).
