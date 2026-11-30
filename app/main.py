@@ -90,6 +90,9 @@ OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng+spa")
 _FILE_PROCESSING_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_FILE_JOBS", "2")))
 _FILE_JOBS_BY_KEY: dict[int, int] = {}
 _OCR_DEADLINE = __import__("threading").local()
+# PDFium is not thread-safe: two threads inside it at once corrupt its heap and kill the
+# whole process. Every PDFium call goes through this lock; OCR (Tesseract) runs outside it.
+_PDFIUM_LOCK = __import__("threading").Lock()
 TESSERACT_CMD = os.getenv("TESSERACT_CMD")
 if TESSERACT_CMD:
     pytesseract.pytesseract.tesseract_cmd = TESSERACT_CMD
@@ -504,14 +507,15 @@ def _preflight_page_count(data: bytes, suffix: str) -> int:
     if suffix == ".pdf":
         if not data.startswith(b"%PDF"):
             raise HTTPException(status_code=400, detail="The file does not appear to be a valid PDF.")
-        try:
-            document = pdfium.PdfDocument(data)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
-        try:
-            page_count = len(document)
-        finally:
-            document.close()
+        with _PDFIUM_LOCK:
+            try:
+                document = pdfium.PdfDocument(data)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
+            try:
+                page_count = len(document)
+            finally:
+                document.close()
         if page_count < 1:
             raise HTTPException(status_code=400, detail="The uploaded PDF contains no pages.")
         if page_count > MAX_PDF_PAGES:
@@ -651,67 +655,80 @@ def _ocr_image(image: Image.Image) -> str:
 
 
 def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
+    """Text layer per page; image-only pages are rendered (inside the PDFium lock) and OCR'd outside it."""
+    pages: list[str | Image.Image] = []
     try:
-        document = pdfium.PdfDocument(data)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
-    try:
-        page_count = len(document)
-        if page_count > MAX_PDF_PAGES:
-            raise HTTPException(status_code=413, detail=f"PDF exceeds the {MAX_PDF_PAGES}-page limit.")
+        with _PDFIUM_LOCK:
+            try:
+                document = pdfium.PdfDocument(data)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
+            try:
+                page_count = len(document)
+                if page_count > MAX_PDF_PAGES:
+                    raise HTTPException(status_code=413, detail=f"PDF exceeds the {MAX_PDF_PAGES}-page limit.")
+                ocr_pages = 0
+                for page_index in range(page_count):
+                    page = document[page_index]
+                    try:
+                        text_page = page.get_textpage()
+                        try:
+                            page_text = text_page.get_text_bounded().strip()
+                            if len(page_text) >= 20:
+                                layout_text = reconstruct(words_from_pdf_page(text_page, page.get_size()[1]))
+                                page_text = layout_text.strip() or page_text
+                        finally:
+                            text_page.close()
+                        if len(page_text) >= 20:
+                            pages.append(page_text)
+                            continue
+                        ocr_pages += 1
+                        if ocr_pages > MAX_OCR_PAGES:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
+                                        f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
+                                        f"{MAX_PDF_PAGES} pages. Split the file and try again. No pages were charged."),
+                            )
+                        width, height = page.get_size()
+                        estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
+                        if estimated_pixels > MAX_PDF_PAGE_PIXELS:
+                            raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
+                        _require_tesseract()
+                        bitmap = page.render(scale=2)
+                        try:
+                            if bitmap.width * bitmap.height > MAX_PDF_PAGE_PIXELS:
+                                raise HTTPException(status_code=413, detail="A PDF page exceeds the OCR pixel limit.")
+                            view = bitmap.to_pil()
+                            try:
+                                # Own copy in grayscale: independent of PDFium's buffer, a third of the memory.
+                                pages.append(view.convert("L"))
+                            finally:
+                                view.close()
+                        finally:
+                            # The rendered bitmap owns the backing buffer; close it
+                            # only after the PIL view has been released.
+                            if hasattr(bitmap, "warn_on_close"):
+                                bitmap.warn_on_close = False
+                            bitmap.close()
+                    finally:
+                        page.close()
+            finally:
+                document.close()
+        # PDFium is closed and unlocked; OCR the image-only pages.
         chunks: list[str] = []
         used_ocr = False
-        ocr_pages = 0
-        for page_index in range(page_count):
-            page = document[page_index]
-            try:
-                text_page = page.get_textpage()
-                try:
-                    page_text = text_page.get_text_bounded().strip()
-                    if len(page_text) >= 20:
-                        layout_text = reconstruct(words_from_pdf_page(text_page, page.get_size()[1]))
-                        page_text = layout_text.strip() or page_text
-                finally:
-                    text_page.close()
-                if len(page_text) < 20:
-                    ocr_pages += 1
-                    if ocr_pages > MAX_OCR_PAGES:
-                        raise HTTPException(
-                            status_code=413,
-                            detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
-                                    f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
-                                    f"{MAX_PDF_PAGES} pages. Split the file and try again. No pages were charged."),
-                        )
-                    width, height = page.get_size()
-                    estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
-                    if estimated_pixels > MAX_PDF_PAGE_PIXELS:
-                        raise HTTPException(
-                            status_code=413,
-                            detail="A PDF page is too large to rasterise safely.",
-                        )
-                    _require_tesseract()
-                    bitmap = page.render(scale=2)
-                    try:
-                        if bitmap.width * bitmap.height > MAX_PDF_PAGE_PIXELS:
-                            raise HTTPException(status_code=413, detail="A PDF page exceeds the OCR pixel limit.")
-                        page_image = bitmap.to_pil()
-                        try:
-                            page_text = _ocr_image(page_image)
-                        finally:
-                            page_image.close()
-                    finally:
-                        # The rendered bitmap owns the backing buffer; close it
-                        # only after the PIL view has been released.
-                        if hasattr(bitmap, "warn_on_close"):
-                            bitmap.warn_on_close = False
-                        bitmap.close()
-                    used_ocr = True
-                chunks.append(page_text)
-            finally:
-                page.close()
+        for item in pages:
+            if isinstance(item, str):
+                chunks.append(item)
+            else:
+                chunks.append(_ocr_image(item))
+                used_ocr = True
         return "\n".join(chunks), used_ocr, page_count
     finally:
-        document.close()
+        for item in pages:
+            if not isinstance(item, str):
+                item.close()
 
 
 def _process_file_with_info(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str, _OcrInfo]:
