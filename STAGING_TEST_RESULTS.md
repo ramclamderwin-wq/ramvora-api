@@ -151,6 +151,16 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 74 | Script policy: pages send `script-src 'self' 'sha256-...'` (no `'unsafe-inline'`); HSTS `max-age=31536000; includeSubDomains` | PASS (/pricing, /signup, /app, /dashboard) |
 | 75 | Web app in Chromium under the new policy: confirm email, sign in, upload, result in history | PASS: 0 policy violations, 0 console errors |
 
+### Review addendum 2 (30 Nov 2026, deploy of `22d95e4`)
+
+| # | Test | Result |
+| --- | --- | --- |
+| 76 | `/health` shows which build runs | PASS: `version 0.6.0, commit 22d95e49806e, built_at 2026-11-30T03:24:13Z` |
+| 77 | Reviewer's dense 5000x5000 image alone (A2) | PASS: 408 after 31.8 s, "No pages were charged", usage 0 (before the fix: 200 after ~30 s, 0 fields, 1 page billed) |
+| 78 | Normal scanned invoice (control) | PASS: ECE-5531, USD 1,470.00, `pages_charged` 1, usage +1 |
+| 79 | `Total: 50.00-` / `Total: KWD 12,345.678` | PASS: -50.00 / 12345.678 KWD (were 50.00 / 12345.68 with no currency) |
+| 80 | Swiss invoice with `MwSt CHF 91.41` | PASS: tax 91.41, subtotal + tax = total, no arithmetic warning (tax was empty) |
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
