@@ -58,7 +58,8 @@ services:
         value: /var/data/backups
       - key: BACKUP_ENCRYPTION_KEY
         sync: false
-      # Web app: encrypts saved invoice results (Fernet key, kept apart from the database).
+      # Web app: optional own key for saved invoice results. If unset, a separate key is
+      # derived from API_KEY_ENCRYPTION_KEY (HKDF, unique label). Never stored in the database.
       - key: RESULTS_ENCRYPTION_KEY
         sync: false
       # Public address used in confirmation and password-reset emails.

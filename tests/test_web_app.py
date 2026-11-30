@@ -199,9 +199,27 @@ def test_retention_purge_removes_expired_results(env):
     assert c.get(f"/web/api/invoices/{doc['id']}").status_code == 404
 
 
+def test_results_key_is_derived_from_the_existing_secret_when_not_set(monkeypatch):
+    from app import invoice_store
+    base = Fernet.generate_key().decode()
+    monkeypatch.delenv("RESULTS_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setenv("API_KEY_ENCRYPTION_KEY", base)
+    token = invoice_store._enc({"a": 1})
+    assert invoice_store._dec(token) == {"a": 1}
+    try:  # the API-key secret itself cannot open saved results: keys are independent
+        Fernet(base.encode()).decrypt(token.encode())
+        opened = True
+    except Exception:
+        opened = False
+    assert opened is False
+    monkeypatch.setenv("RESULTS_ENCRYPTION_KEY", "x" * 40)   # any strong secret works as an override
+    assert invoice_store._dec(invoice_store._enc({"b": 2})) == {"b": 2}
+
+
 def test_uploads_refused_without_encryption_key(env, monkeypatch):
     c = register(env)
     monkeypatch.delenv("RESULTS_ENCRYPTION_KEY")
+    monkeypatch.delenv("API_KEY_ENCRYPTION_KEY", raising=False)
     r = upload(c)
     assert r.status_code == 503
     with _connect() as conn:

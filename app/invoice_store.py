@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import base64
 import csv
 import io
 import json
@@ -39,14 +40,33 @@ def retention_days() -> int:
         return RETENTION_DAYS_DEFAULT
 
 
+def _derive(secret: str, label: bytes) -> bytes:
+    """A separate 256-bit key for saved results, derived with HKDF-SHA256 (domain-separated)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=label).derive(secret.encode("utf-8"))
+    return base64.urlsafe_b64encode(raw)
+
+
 def _fernet() -> Fernet:
-    key = os.getenv("RESULTS_ENCRYPTION_KEY", "").strip()
-    if not key:
-        raise StorageNotConfigured("Saving results is not configured (RESULTS_ENCRYPTION_KEY).")
-    try:
-        return Fernet(key.encode("ascii"))
-    except (ValueError, TypeError) as exc:
-        raise StorageNotConfigured("RESULTS_ENCRYPTION_KEY is not a valid key.") from exc
+    """Key for saved results.
+
+    RESULTS_ENCRYPTION_KEY if set (any strong secret; a Fernet key is used as-is).
+    Otherwise derived from API_KEY_ENCRYPTION_KEY with HKDF and a label unique to saved
+    results, so the two keys are independent and no extra secret has to be handled.
+    """
+    own = os.getenv("RESULTS_ENCRYPTION_KEY", "").strip()
+    if own:
+        try:
+            return Fernet(own.encode("ascii"))
+        except (ValueError, TypeError):
+            if len(own) < 32:
+                raise StorageNotConfigured("RESULTS_ENCRYPTION_KEY must be at least 32 characters.")
+            return Fernet(_derive(own, b"ramvora:saved-results:custom:v1"))
+    base = os.getenv("API_KEY_ENCRYPTION_KEY", "").strip()
+    if len(base) >= 32:
+        return Fernet(_derive(base, b"ramvora:saved-results:v1"))
+    raise StorageNotConfigured("Saving results is not configured (RESULTS_ENCRYPTION_KEY or API_KEY_ENCRYPTION_KEY).")
 
 
 def storage_ready() -> bool:
