@@ -18,7 +18,8 @@ _AMOUNT_TOKEN = re.compile(
     r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|USD\s*|BZD\s*|EUR\s*|GBP\s*|"
     r"CAD\s*|AUD\s*|NZD\s*|MXN\s*|JPY\s*|CHF\s*|INR\s*|SGD\s*|HKD\s*|"
     r"BRL\s*|COP\s*|GTQ\s*|HNL\s*|CRC\s*|PAB\s*|DOP\s*|JMD\s*|TTD\s*|[$€£]\s*)?"
-    r"\(?-?(?:\d{1,3}(?:[,. ]\d{3})+|\d+)(?:[,.]\d{1,2})?\)?"
+    # Groups: 1,234 / 1.234 / 1 234 / 1'234 (Swiss) / 1,23,456 (Indian lakh)
+    r"\(?-?(?:\d{1,3}(?:[,. '\u2019]\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:[,.]\d{1,2})?\)?"
     r"(?![A-Za-z0-9%])(?!(?:[.,]\d))",
     re.IGNORECASE,
 )
@@ -34,6 +35,8 @@ _DATE_TOKEN = re.compile(
 
 def _clean_text(value: str) -> str:
     value = value.replace("\x00", " ").replace("\u00a0", " ")
+    # Thin, narrow no-break and figure spaces are thousands separators in many locales.
+    value = re.sub(r"[\u2009\u202f\u2007]", " ", value)
     value = re.sub(r"[ \t]+", " ", value)
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip()
@@ -46,7 +49,7 @@ def _normalise_amount(value: str | None) -> str | None:
     negative = original.startswith("(") and original.endswith(")")
     value = original.strip("()").strip()
     value = re.sub(r"^(?:BZ\$|USD|BZD|EUR|GBP|CAD|AUD|NZD|MXN|JPY|CHF|INR|SGD|HKD|BRL|COP|GTQ|HNL|CRC|PAB|DOP|JMD|TTD|[$€£])\s*", "", value, flags=re.I)
-    value = value.replace(" ", "").replace("'", "")
+    value = value.replace(" ", "").replace("'", "").replace("\u2019", "")
     if not re.fullmatch(r"-?\d[\d.,]*", value):
         return None
 
@@ -165,6 +168,36 @@ _SPACED_LABELS = {
     "subtotal": re.compile(r"^\s*sub\s*total\b", re.I),
     "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|iva)\b", re.I),
 }
+
+
+_TRUNC_AFTER = re.compile(r"^[#_'\u2019\u00b7.,\-][0-9]")
+_TRUNC_BEFORE = re.compile(r"[0-9][#_'\u2019\u00b7]$")
+_LONE_GROUP = re.compile(r"^(?:[A-Z]{3}\s*|[$€£]\s*)?\d{1,3}[.,]\d{3}$", re.I)
+
+
+def _amount_shape_fields(text: str) -> tuple[set[str], set[str]]:
+    """(cut_off, ambiguous) field names, from the labelled total/subtotal/tax lines.
+
+    cut_off: the matched number touches more digits through a character we can't read
+    as part of a number ("1#234.50", "12'34.50"), so the value may be truncated.
+    ambiguous: one separator followed by exactly three digits ("1.250"), which is a
+    thousands group in most invoices but a decimal in some.
+    """
+    cut, ambiguous = set(), set()
+    for line in text.splitlines():
+        for name, label in _SPACED_LABELS.items():
+            m = label.match(line)
+            if not m:
+                continue
+            rest = line[m.end():]
+            for tok in _AMOUNT_TOKEN.finditer(rest):
+                if not any(ch.isdigit() for ch in tok.group(0)):
+                    continue
+                if _TRUNC_AFTER.match(rest[tok.end():tok.end() + 2]) or _TRUNC_BEFORE.search(rest[max(0, tok.start() - 2):tok.start()]):
+                    cut.add(name)
+                if _LONE_GROUP.match(tok.group(0).strip()):
+                    ambiguous.add(name)
+    return cut, ambiguous
 
 
 def _spaced_amount_fields(text: str) -> set[str]:
@@ -358,6 +391,16 @@ _ADDRESS_LINE = re.compile(
     r"p\.?\s*o\.?\s*box\b)", re.I)
 
 
+# Lines that are field labels or amounts ("Total: 10.00", "Balance due 55.00", "USD 1,200.00"),
+# never a supplier name.
+_NOT_A_NAME = re.compile(
+    r"^\s*(?:total|sub\s*total|subtotal|tax|vat|gst|iva|date|due|amount|balance|ship|bill|invoice|paid|payment|"
+    r"qty|quantity|price|discount|shipping|freight|terms|po\b|order)\b"
+    r"|^[^:\n]{1,30}:\s*\S"
+    r"|(?:[$€£]|\b[A-Z]{3}\b)\s*\d"
+    r"|\d[.,]\d{2}\b", re.I)
+
+
 def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
     for line in lines[:15]:
@@ -374,7 +417,7 @@ def _supplier_raw(lines: list[str]) -> str | None:
         r"invoice number|invoice no|invoice #|page \d+)\b", re.I
     )
     for line in lines[:10]:
-        if _PARTY_LABEL.match(line) or _ADDRESS_LINE.match(line):
+        if _PARTY_LABEL.match(line) or _ADDRESS_LINE.match(line) or _NOT_A_NAME.search(line):
             continue
         candidate = line.strip(" |\t")
         if len(candidate) >= 2 and not ignored.search(candidate):
@@ -514,6 +557,16 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         review_fields.add("invoice_number")
         warnings.append(f"Invoice number {invoice_number} mixes letters with 1/0 or I/O, which OCR can "
                         "confuse; confirm each character.")
+    cut_fields, ambiguous_fields = _amount_shape_fields(text)
+    cut = [name for name in sorted(cut_fields) if fields.get(name) is not None]
+    if cut:
+        review_fields |= set(cut)
+        warnings.append("An amount may be cut off (" + ", ".join(cut) + "): it contains a character that isn't "
+                        "part of a normal number, so only part of it may have been read. Check it against the invoice.")
+    ambiguous = [name for name in sorted(ambiguous_fields) if fields.get(name) is not None]
+    if ambiguous:
+        warnings.append("Check the decimal or thousands separator (" + ", ".join(ambiguous) + "): a value like "
+                        "'1.250' was read as one thousand two hundred fifty.")
     spaced = [name for name in spaced_fields if fields.get(name) is not None]
     if spaced:
         review_fields |= set(spaced)

@@ -47,10 +47,30 @@ INCOTERMS = ["FOB Shenzhen", "CIF Belize City", "EXW Valencia", "DAP Miami", "FC
 TWO = Decimal("0.01")
 
 
-def money(value: Decimal, comma: bool) -> str:
+def money(value: Decimal, comma) -> str:
+    """Format an amount. ``comma`` is True/False (EU/US) or a style name:
+    'us' 1,234.56 · 'eu' 1.234,56 · 'swiss' 1'234.56 · 'indian' 1,23,456.78 · 'space' 1 234,56."""
+    style = {True: "eu", False: "us"}.get(comma, comma)
     text = f"{value.quantize(TWO, ROUND_HALF_UP):,.2f}"
-    if comma:  # 1,234.56 -> 1.234,56
-        text = text.replace(",", "X").replace(".", ",").replace("X", ".")
+    if style == "eu":
+        return text.replace(",", "X").replace(".", ",").replace("X", ".")
+    if style == "swiss":
+        return text.replace(",", "'")
+    if style == "space":
+        return text.replace(",", " ").replace(".", ",")
+    if style == "indian":
+        whole, frac = f"{value.quantize(TWO, ROUND_HALF_UP):.2f}".split(".")
+        sign = "-" if whole.startswith("-") else ""
+        whole = whole.lstrip("-")
+        if len(whole) > 3:
+            head, tail = whole[:-3], whole[-3:]
+            groups = []
+            while len(head) > 2:
+                groups.insert(0, head[-2:]); head = head[:-2]
+            if head:
+                groups.insert(0, head)
+            whole = ",".join(groups + [tail])
+        return f"{sign}{whole}.{frac}"
     return text
 
 
@@ -65,9 +85,17 @@ class Case:
     meta: dict = field(default_factory=dict)
 
 
+EXTENDED_FORMATS = False   # set by --extended-formats
+
+
 def make_case(i: int, rng: random.Random, image_share: float) -> Case:
     spanish = rng.random() < 0.2
     comma = rng.random() < 0.2
+    if EXTENDED_FORMATS:
+        # Separate generator: the base sequence (and the baseline results) is unchanged.
+        style_rng = random.Random(i * 7919)
+        if style_rng.random() < 0.35:
+            comma = style_rng.choice(["swiss", "indian", "space"])
     currency, currency_line = rng.choice(CURRENCIES)
     supplier, buyer = rng.choice(SUPPLIERS), rng.choice(BUYERS)
     number = f"{rng.choice(['INV', 'CI', 'F', 'EXP'])}-{rng.randint(2025, 2026)}-{rng.randint(100, 9999)}"
@@ -229,7 +257,11 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--image-share", type=float, default=0.35)
     ap.add_argument("--out")
+    ap.add_argument("--extended-formats", action="store_true",
+                    help="also use Swiss 1'234.56, Indian 1,23,456.78 and space-grouped 1 234,56 amounts")
     args = ap.parse_args(argv)
+    global EXTENDED_FORMATS
+    EXTENDED_FORMATS = args.extended_formats
     text = report(run(args.count, args.seed, args.image_share))
     if args.out:
         open(args.out, "w", encoding="utf-8").write(text)

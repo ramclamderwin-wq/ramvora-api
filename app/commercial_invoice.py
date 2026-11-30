@@ -52,7 +52,7 @@ _END_OF_TABLE = re.compile(
 )
 _HS_TOKEN = re.compile(r"^\d{4}(?:\.?\d{2}){1,3}$")
 _ISO2 = re.compile(r"^[A-Z]{2}$")
-_NUMBER = re.compile(r"^\(?-?\d[\d,.]*\)?$")
+_NUMBER = re.compile(r"^\(?-?\d[\d,.'\u2019]*\)?$")
 _CURRENCY_CODES = "USD|BZD|EUR|GBP|CAD|AUD|NZD|MXN|JPY|CHF|INR|SGD|HKD|BRL|COP|GTQ|HNL|CRC|PAB|DOP|JMD|TTD|CNY|RMB"
 
 
