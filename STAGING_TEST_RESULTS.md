@@ -118,6 +118,26 @@ Not exercised on staging (covered by automated tests instead, to avoid changing 
 switching Price Watch to `hidden`/`beta` (`tests/test_platform.py`), adding a product to a live Stripe
 test subscription (no second purchasable product exists yet; covered with a mocked Stripe client).
 
+## Standalone web app (2026-11-30, commits `8da2afd`, `21ac3da`, `218d7bf`)
+End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.dev`), Stripe test mode.
+
+| # | Test | Result |
+|---|---|---|
+| 54 | Sign up; confirmation email sent from no-reply@ramvora.io; sign-in refused until confirmed | PASS |
+| 55 | Confirm email (link single-use); session cookie Secure + HttpOnly + SameSite=Lax | PASS |
+| 56 | Sign out / sign in; Free plan 20 pages; reset date shown | PASS |
+| 57 | Choose a plan: Stripe test Checkout session created for the signed-in account | PASS (session `cs_test_...`) |
+| 58 | Upload text PDF and scanned image; results with line items and review flags | PASS (DBT-2026-0412 USD 3,067.00; ECE-5531 USD 1,470.00) |
+| 59 | History, search, retention date (90 days) | PASS |
+| 60 | Download single result (CSV, JSON); export multiple (CSV, JSON, line-items CSV) | PASS |
+| 61 | Usage shown; API key created from the account; web + API usage combined (2 + 1 = 3) | PASS |
+| 62 | Reach the limit: 17-page PDF billed 17 pages; 20/20 used; web upload and API both refused with upgrade message; refused upload not saved | PASS |
+| 63 | Delete a saved result | PASS |
+| 64 | Password reset by email: link works once, old password refused, new password works | PASS |
+| 65 | Two accounts: second account gets 404 for the first account's result (read, download, export), delete affects 0, request without CSRF header refused (403) | PASS |
+| 66 | Review fixes live: '100 200' totals flagged; /health requires database and OCR engine | PASS |
+| 67 | Pay with test card, upgrade/downgrade, declined card, cancel back to Free | PENDING: the owner will complete the Stripe test payment later (this environment cannot open Stripe's payment pages) |
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
