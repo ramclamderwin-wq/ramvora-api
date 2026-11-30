@@ -696,8 +696,11 @@ def usage(key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, An
 
 @app.get("/health")
 async def health() -> dict[str, str]:
+    """Ready only when the database accepts writes and the OCR engine is installed."""
     if not database_health_check():
         raise HTTPException(status_code=503, detail="Database is unavailable.")
+    if not shutil.which(pytesseract.pytesseract.tesseract_cmd):
+        raise HTTPException(status_code=503, detail="OCR engine is unavailable.")
     return {"status": "ok", "service": "ramvora-api"}
 
 

@@ -379,3 +379,38 @@ def test_pages_load_and_security_headers(env):
 def test_web_routes_are_not_in_the_public_api_reference(env):
     paths = env.client.get("/openapi.json").json()["paths"]
     assert not any(p.startswith("/web/") for p in paths)
+
+
+def test_independent_review_extraction_probes_now_answer_or_warn():
+    """Section 3 probes of the 29 Nov independent review: right value, or an explicit flag."""
+    from app.extraction import extract_invoice_fields as e
+    r = e("Acme Supplies LLC\nInvoice No: A-1\nWidget 2 Total 20.00\nWidget 3 Total 30.00\nTotal Due: 50.00")
+    assert r["fields"]["total"] == "50.00"
+    r = e("Acme Supplies LLC\nInvoice No: A-2\nSubtotal\nTax\nTotal\n100.00\n8.00\n108.00")
+    assert r["fields"]["total"] is None and "total" in r["fields_needing_review"]
+    assert e("Acme LLC\nInvoice No: A-3\nTotal 108 00")["fields"]["total"] == "108.00"
+    r = e("Acme LLC\nInvoice No: A-4\nTotal: 100 200 units")
+    assert "total" in r["fields_needing_review"] and any("spaces inside" in w for w in r["warnings"])
+    assert e("Acme LLC\nInvoice No: A-5\nTotal: EUR 1.250")["fields"]["total"] == "1250.00"
+    assert e("Acme LLC\nInvoice No: A-6\nDue Date: 2026-04-30\nInvoice Date: 2026-03-31\nTotal: USD 1.00")["fields"]["invoice_date"] == "2026-03-31"
+    assert e("Bill To: Harborview Bistro\nAcme Supplies LLC\nInvoice No: A-7\nTotal: 1.00")["fields"]["supplier_name"] == "Acme Supplies LLC"
+    assert e("123 Main Street\nAcme Supplies LLC\nInvoice No: A-8\nTotal: 1.00")["fields"]["supplier_name"] == "Acme Supplies LLC"
+    r = e("Distribuidora del Caribe S.A.\nFactura No: F-889\nFecha: 12/03/2026\nIVA: 62.50\nTotal: 562.50")
+    assert (r["fields"]["invoice_number"], r["fields"]["invoice_date"], r["fields"]["tax"]) == ("F-889", "2026-03-12", "62.50")
+    assert "invoice_date" in r["fields_needing_review"]
+    r = e("Acme LLC\nInvoice No: A-9\nDate: 03/04/2026\nTotal: USD 1.00")
+    assert "invoice_date" in r["fields_needing_review"]
+    r = e("Acme Supplies LLC\nCredit Note No: CN-12\nDate: 2026-03-15\nTotal: -50.00")
+    assert r["fields"]["invoice_number"] == "CN-12" and r["extraction_metadata"]["document_type"] == "credit_note"
+
+
+def test_database_uses_wal_and_old_usage_rows_are_purged(env):
+    from app.invoice_store import purge_expired
+    with _connect() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        key, meta = create_api_key("old", 10)
+        conn.execute("INSERT INTO api_usage(api_key_id,used_at,product_id) VALUES (?,?, 'invoices')",
+                     (meta["id"], (datetime.now(timezone.utc) - timedelta(days=500)).isoformat()))
+    purge_expired()
+    with _connect() as conn:
+        assert conn.execute("SELECT COUNT(*) n FROM api_usage").fetchone()["n"] == 0

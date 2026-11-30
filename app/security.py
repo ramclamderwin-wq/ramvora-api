@@ -62,6 +62,12 @@ def _connect() -> sqlite3.Connection:
 
 def init_db() -> None:
     with _connect() as conn:
+        # Write-ahead logging: readers no longer block the writer (persistent setting).
+        # Backups use SQLite's online backup API, which is WAL-safe.
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.Error:
+            pass
         conn.execute("""CREATE TABLE IF NOT EXISTS api_keys (
             id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL,
             key_hash TEXT NOT NULL UNIQUE, monthly_limit INTEGER NOT NULL,

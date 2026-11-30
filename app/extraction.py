@@ -159,11 +159,32 @@ def _loose_amount(text: str, label: re.Pattern, *, skip: re.Pattern | None = Non
     return None
 
 
+_SPACED_INT = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d]|[.,]\d)")
+_SPACED_LABELS = {
+    "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva)\b)", re.I),
+    "subtotal": re.compile(r"^\s*sub\s*total\b", re.I),
+    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|iva)\b", re.I),
+}
+
+
+def _spaced_amount_fields(text: str) -> set[str]:
+    """Fields whose labelled line holds a space-grouped number without decimals ("100 200").
+
+    Such text is either a thousands group or two separate numbers; it is never guessed silently.
+    """
+    out = set()
+    for line in text.splitlines():
+        for name, label in _SPACED_LABELS.items():
+            if label.match(line) and _SPACED_INT.search(line[label.match(line).end():]):
+                out.add(name)
+    return out
+
+
 def _normalise_date(raw: str | None) -> str | None:
     return _normalise_date_with_inference(raw)[0]
 
 
-def _normalise_date_with_inference(raw: str | None) -> tuple[str | None, bool]:
+def _normalise_date_with_inference(raw: str | None, order: str | None = None) -> tuple[str | None, bool]:
     """Return (iso_date, inferred). ``inferred`` is True when an ambiguous numeric
     date such as 05/11/2021 was resolved using AMBIGUOUS_DATE_ORDER (default MDY,
     the US convention; set it to DMY, or empty to leave such dates unresolved)."""
@@ -171,7 +192,7 @@ def _normalise_date_with_inference(raw: str | None) -> tuple[str | None, bool]:
     if iso or not raw:
         return iso, False
     numeric = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", raw.strip())
-    order = os.getenv("AMBIGUOUS_DATE_ORDER", "MDY").strip().upper()
+    order = (order or os.getenv("AMBIGUOUS_DATE_ORDER", "MDY")).strip().upper()
     if not numeric or order not in ("MDY", "DMY"):
         return None, False
     first, second, year = map(int, numeric.groups())
@@ -271,15 +292,22 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
         if re.match(r"^\s*(?:invoice\s+date|date\s+of\s+invoice|date\s+of\s+issue|issue\s+date|date\s+issued|issued\s+on|fecha\s+de\s+factura|fecha\s+de\s+emisi[oó]n)\b", line, re.I):
             match = _DATE_TOKEN.search(line)
             if match:
-                iso, inferred = _normalise_date_with_inference(match.group(1))
+                iso, inferred = _normalise_date_with_inference(match.group(1), _date_order(line))
                 return iso, True, inferred
     for line in lines:
         if re.match(r"^\s*(?:date|fecha)\s*[:#\-]", line, re.I) and not re.search(r"due|vencimiento", line, re.I):
             match = _DATE_TOKEN.search(line)
             if match:
-                iso, inferred = _normalise_date_with_inference(match.group(1))
+                iso, inferred = _normalise_date_with_inference(match.group(1), _date_order(line))
                 return iso, True, inferred
     return None, False, False
+
+
+def _date_order(label_line: str) -> str | None:
+    """Spanish-labelled dates (Fecha...) are day-first; otherwise the configured default."""
+    if os.getenv("AMBIGUOUS_DATE_ORDER", "MDY").strip() == "":
+        return ""
+    return "DMY" if re.match(r"^\s*fecha\b", label_line, re.I) else None
 
 
 def _first_match(patterns: list[str], text: str) -> str | None:
@@ -323,6 +351,13 @@ def _supplier(lines: list[str]) -> str | None:
     return _fix_legal_suffix(_supplier_raw(lines))
 
 
+# "123 Main Street", "45 Harbor Way, Suite 200": an address line, never a company name.
+_ADDRESS_LINE = re.compile(
+    r"^\s*(?:\d+[A-Za-z]?\s+[\w .'-]*\b(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|"
+    r"court|ct|place|pl|highway|hwy|parkway|pkwy|plaza|suite|ste|floor|fl|circle|cir|terrace|ter)\b\.?|"
+    r"p\.?\s*o\.?\s*box\b)", re.I)
+
+
 def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
     for line in lines[:15]:
@@ -339,7 +374,7 @@ def _supplier_raw(lines: list[str]) -> str | None:
         r"invoice number|invoice no|invoice #|page \d+)\b", re.I
     )
     for line in lines[:10]:
-        if _PARTY_LABEL.match(line):
+        if _PARTY_LABEL.match(line) or _ADDRESS_LINE.match(line):
             continue
         candidate = line.strip(" |\t")
         if len(candidate) >= 2 and not ignored.search(candidate):
@@ -353,7 +388,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
 
     invoice_number = _first_match([
-        r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura)\s*[:;?#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
+        r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura"
+        r"|credit\s*(?:note|memo)\s*(?:number|no\.?|#)|nota\s+de\s+cr[eé]dito\s*(?:no\.?|#|n[uú]mero)?)"
+        r"\s*[:;?#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
     ], text)
     invoice_date, date_label_found, date_inferred = _invoice_date(text)
     supplier = _supplier(lines)
@@ -387,6 +424,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             tax = tax or vat
 
     loose_fields: set[str] = set()
+    spaced_fields = _spaced_amount_fields(text)
     if subtotal is None:
         subtotal = _loose_amount(text, _LOOSE_SUBTOTAL)
         if subtotal is not None:
@@ -476,6 +514,11 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         review_fields.add("invoice_number")
         warnings.append(f"Invoice number {invoice_number} mixes letters with 1/0 or I/O, which OCR can "
                         "confuse; confirm each character.")
+    spaced = [name for name in spaced_fields if fields.get(name) is not None]
+    if spaced:
+        review_fields |= set(spaced)
+        warnings.append("An amount had spaces inside it (" + ", ".join(sorted(spaced))
+                        + "), for example '100 200'; it may be two numbers. Check it against the invoice.")
     if loose_fields:
         review_fields |= loose_fields
         warnings.append("Read from an unclear label (" + ", ".join(sorted(loose_fields))

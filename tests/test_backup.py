@@ -70,7 +70,8 @@ def test_forced_restore_preserves_previous_database(env):
     result = backup.run_backup()
     create_api_key("added-after-backup@example.com", 10)
     backup.restore_backup(result.path, env["db"], force=True)
-    preserved = list(env["db"].parent.glob("invoice_api.db.pre-restore-*"))
+    preserved = [p for p in env["db"].parent.glob("invoice_api.db.pre-restore-*")
+                 if not p.name.endswith(("-wal", "-shm"))]   # WAL companions travel with the copy
     assert len(preserved) == 1
     with sqlite3.connect(env["db"]) as conn:
         assert conn.execute("SELECT COUNT(*) FROM api_keys").fetchone()[0] == 1

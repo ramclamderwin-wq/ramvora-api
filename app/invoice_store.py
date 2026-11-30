@@ -233,6 +233,9 @@ def purge_expired() -> dict[str, int]:
         docs = conn.execute("DELETE FROM invoice_documents WHERE expires_at<=?", (now,)).rowcount
         sessions = conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,)).rowcount
         tokens = conn.execute("DELETE FROM email_tokens WHERE expires_at<=?", (now,)).rowcount
+        # Raw usage rows are only needed for the current period and recent history:
+        # keep 400 days so the table cannot grow forever.
+        conn.execute("DELETE FROM api_usage WHERE used_at<?", ((_now() - timedelta(days=400)).isoformat(),))
         # A crash mid-processing must not leave a record stuck at 'processing' forever.
         stale = (_now() - timedelta(minutes=15)).isoformat()
         conn.execute("UPDATE invoice_documents SET status='failed', error='Processing did not finish.' "
