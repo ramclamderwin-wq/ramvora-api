@@ -138,6 +138,19 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 66 | Review fixes live: '100 200' totals flagged; /health requires database and OCR engine | PASS |
 | 67 | Pay with test card, upgrade/downgrade, declined card, cancel back to Free | PENDING: the owner will complete the Stripe test payment later (this environment cannot open Stripe's payment pages) |
 
+### Review addendum (30 Nov 2026, deploy of `bb3485b`)
+
+| # | Test | Result |
+| --- | --- | --- |
+| 68 | Slow upload does not stall others (reviewer's script): dense 5000x5000 image from account 1, then a normal invoice from account 2 | PASS: account 2 got 200 in 1.8 s; account 1 got 408 in 31.6 s, 0 pages charged (before the fix: both ~110 s) |
+| 69 | Same account sends a second file while its first is still running | PASS: 429 in 0.6 s ("Send files one at a time") |
+| 70 | Swiss amount `CHF 1'234.50` | PASS: total 1234.50 (was 234.50) |
+| 71 | Text starting with an amount line (`Total: USD 1,234.50`) | PASS: supplier left empty and flagged, not set to the amount line |
+| 72 | `EUR 1.250` | PASS: read as 1250.00 with a "check the decimal or thousands separator" warning |
+| 73 | Cut-off amount `USD 1#234.50` | PASS: total flagged for review with an "amount may be cut off" warning |
+| 74 | Script policy: pages send `script-src 'self' 'sha256-...'` (no `'unsafe-inline'`); HSTS `max-age=31536000; includeSubDomains` | PASS (/pricing, /signup, /app, /dashboard) |
+| 75 | Web app in Chromium under the new policy: confirm email, sign in, upload, result in history | PASS: 0 policy violations, 0 console errors |
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
@@ -148,5 +161,6 @@ so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN wit
   through the tools used), and no off-site copy exists yet. Restore is covered by automated tests.
 
 ## Not yet tested on staging
-- Failed renewal / past-due grace (needs a Stripe test clock). Covered by unit tests.
+- Failed renewal / past-due grace (needs a Stripe test clock). Covered by unit tests, including
+  `tests/test_webhook_signed.py`, which verifies genuinely signed events with the real Stripe SDK.
 - `ADMIN_ALLOWED_IPS` not set yet (admin API is key-protected and rate-limited).
