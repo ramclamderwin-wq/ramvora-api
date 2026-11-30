@@ -129,7 +129,14 @@ measure, unit price, line total, origin and `hs_code_as_printed` only when print
 - `MAX_IMAGE_PIXELS`: maximum image pixels (default 25 million).
 - `MAX_PDF_PAGE_PIXELS`: maximum rasterized pixels per scanned PDF page (default 16 million).
 - `MAX_OCR_PAGES`: maximum pages requiring OCR in one PDF (default 5).
-- `OCR_TIMEOUT_SECONDS`: timeout per OCR page/image (default 30 seconds).
+- `OCR_TIMEOUT_SECONDS`: upper limit for any single Tesseract call (default 30 seconds).
+- `OCR_REQUEST_BUDGET_SECONDS`: one time budget for the whole upload, shared by every OCR pass and page (default 30). When it runs out the Tesseract process is stopped and the request ends with `408`; no pages are charged.
+- `OCR_MAX_PIXELS`: images larger than this are scaled down before OCR (default 12 million).
+- `MAX_CONCURRENT_FILE_JOBS`: files processed at the same time (default 2).
+- `FILE_QUEUE_WAIT_SECONDS`: how long an upload waits for a free slot before `503` with `Retry-After: 15` (default 20).
+- `MAX_FILE_JOBS_PER_KEY`: files one account can process at the same time (default 1; more gets `429`).
+
+Scanned PDFs: at most `MAX_OCR_PAGES` (5) pages that need OCR per file, within the overall `MAX_PDF_PAGES` (20) limit; a file over either limit is refused with `413` and is not charged.
 - `OCR_LANGUAGES`: Tesseract language codes (default `eng+spa`).
 - `MAX_CONCURRENT_FILE_JOBS`: concurrent file decode/OCR jobs (default 1).
 - `TESSERACT_CMD`: optional absolute path to the Tesseract executable.

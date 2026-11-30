@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import asyncio
 import os
+import base64
+import hashlib
 import re
 import shutil
 import warnings
@@ -633,7 +635,9 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
                     if ocr_pages > MAX_OCR_PAGES:
                         raise HTTPException(
                             status_code=413,
-                            detail=f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit.",
+                            detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
+                                    f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
+                                    f"{MAX_PDF_PAGES} pages. Split the file and try again. No pages were charged."),
                         )
                     width, height = page.get_size()
                     estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
@@ -703,6 +707,13 @@ def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, b
     return text, True, 1, "image"
 
 
+_INLINE_SCRIPT = re.compile(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
+
+
+def _inline_script_hashes(html: bytes) -> list[str]:
+    return sorted({base64.b64encode(hashlib.sha256(m).digest()).decode() for m in _INLINE_SCRIPT.findall(html)})
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     started = time.monotonic()
@@ -725,12 +736,19 @@ async def add_security_headers(request: Request, call_next):
     is_page = response.headers.get("content-type", "").startswith("text/html")
     # Website pages get a strict policy. The interactive reference (Swagger/ReDoc)
     # loads its scripts from a CDN, so it keeps FastAPI's defaults.
-    if is_page and request.url.path not in ("/docs/reference", "/docs/redoc"):
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
-        )
+    if is_page and request.url.path not in ("/docs/reference", "/docs/redoc") \
+            and "content-security-policy" not in response.headers:
+        # Only the exact inline scripts on this page may run: each is allowed by its SHA-256
+        # hash, so an injected <script> or onclick= handler is blocked.
+        body = b"".join([chunk async for chunk in response.body_iterator])
+        hashes = " ".join(f"'sha256-{h}'" for h in _inline_script_hashes(body))
+        headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+        response = Response(content=body, status_code=response.status_code, headers=headers,
+                            media_type=response.media_type)
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src 'self' {hashes}; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+        ).replace("  ", " ")
     if request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response

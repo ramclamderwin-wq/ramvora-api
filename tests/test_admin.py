@@ -53,6 +53,17 @@ def test_wrong_key_is_rejected_audited_and_locked_out(client, monkeypatch):
     assert ADMIN_KEY not in logged and "x" * 40 not in logged
 
 
+def test_lockout_is_per_client_ip(client, monkeypatch):
+    """Addendum D: one address guessing keys must not lock the owner out from another address."""
+    monkeypatch.setenv("ADMIN_AUTH_FAILURE_LIMIT", "3")
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    attacker = {"X-Admin-Key": "x" * 40, "X-Forwarded-For": "198.51.100.7"}
+    for _ in range(3):
+        assert client.get("/v1/admin/customers", headers=attacker).status_code == 401
+    assert client.get("/v1/admin/customers", headers={**HEADERS, "X-Forwarded-For": "198.51.100.7"}).status_code == 429
+    assert client.get("/v1/admin/customers", headers={**HEADERS, "X-Forwarded-For": "203.0.113.9"}).status_code == 200
+
+
 def test_ip_allowlist_hides_admin_surface(client, monkeypatch):
     monkeypatch.setenv("ADMIN_ALLOWED_IPS", "203.0.113.0/24")
     blocked = client.get("/v1/admin/customers", headers={**HEADERS, "X-Forwarded-For": "198.51.100.7"})

@@ -142,3 +142,54 @@ def test_busy_server_answers_503_with_retry_after(api, monkeypatch):
     r = client.post("/v1/extract-file", headers=headers, files={"file": ("a.png", _png(), "image/png")})
     assert r.status_code == 503 and r.headers.get("retry-after") == "15"
     assert client.get("/v1/usage", headers=headers).json()["used"] == 0
+
+
+# ---------------------------------------------------------------- D: CSP and HSTS
+
+import base64
+import hashlib
+import re as _re
+
+PAGES = ["/", "/pricing", "/signup", "/login", "/app", "/dashboard"]
+
+
+@pytest.mark.parametrize("path", PAGES)
+def test_pages_allow_only_their_own_inline_scripts(api, path):
+    client, _, _ = api
+    r = client.get(path, headers={"Accept": "text/html"})
+    if r.status_code != 200 or not r.headers["content-type"].startswith("text/html"):
+        pytest.skip(f"{path} -> {r.status_code}")
+    csp = r.headers["content-security-policy"]
+    script_src = _re.search(r"script-src ([^;]+)", csp).group(1)
+    assert "unsafe-inline" not in script_src
+    bodies = _re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", r.text, _re.S)
+    assert bodies, "page should have an inline script"
+    for b in bodies:
+        h = base64.b64encode(hashlib.sha256(b.encode()).digest()).decode()
+        assert f"'sha256-{h}'" in script_src
+    assert int(r.headers["content-length"]) == len(r.content)
+
+
+def test_hsts_only_over_https(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "h.db"))
+    from app.main import app
+    with TestClient(app, base_url="https://testserver") as c:
+        assert c.get("/health").headers["strict-transport-security"] == "max-age=31536000; includeSubDomains"
+    with TestClient(app, base_url="http://testserver") as c:
+        assert "strict-transport-security" not in c.get("/health").headers
+
+
+def test_scanned_pdf_over_five_ocr_pages_is_refused_and_not_charged(api, monkeypatch):
+    """Addendum D: confirm the 5-scanned-page limit (blank pages have no text layer, so each needs OCR)."""
+    import app.main as main
+    from reportlab.pdfgen import canvas
+    client, headers, _ = api
+    monkeypatch.setattr(main, "_require_tesseract", lambda: None)
+    monkeypatch.setattr(main, "words_from_image", lambda *a, **k: [])
+    buf = io.BytesIO(); c = canvas.Canvas(buf, pagesize=(200, 200))
+    for _ in range(6):
+        c.showPage()
+    c.save()
+    r = client.post("/v1/extract-file", headers=headers, files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")})
+    assert r.status_code == 413 and "5-page OCR limit" in r.text and "No pages were charged" in r.text
+    assert client.get("/v1/usage", headers=headers).json()["used"] == 0

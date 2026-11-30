@@ -15,6 +15,21 @@ Stripe billing events, find stuck key emails and read the audit trail. It is
 | `ADMIN_CREATE_KEY_RATE_LIMIT` | Manual key creations per client per hour (default 10). |
 | `TRUSTED_PROXY_HOPS` | Proxies in front of the app (Render: `2`, verified on staging). Used to find the real client IP for allowlists, rate limits and audit. |
 
+### If you are locked out
+
+The lockout counts failed key attempts **per client IP address** (the real address
+found with `TRUSTED_PROXY_HOPS`), over a rolling hour. Someone guessing keys from
+another address cannot lock you out, and a lockout at one address does not affect
+any other address. While an address is locked, even the correct key gets `429`.
+
+To recover:
+
+1. Wait: the address unlocks by itself once its oldest failed attempts are more
+   than one hour old (at most one hour after the last failure).
+2. Or use a different network (another IP address); it is not affected.
+3. If you suspect someone else was guessing, check `GET /v1/admin/audit-log` for
+   `authentication failed` rows, and rotate `API_ADMIN_KEY` in Render.
+
 Every admin request, including failed logins, is written to `admin_audit_log`
 with the actor name, action, target, a hashed client identifier and the result.
 Keys are never logged. Changes (`hold`, `clear-hold`, creating keys) require an

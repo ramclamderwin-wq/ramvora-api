@@ -228,7 +228,7 @@ function dropzone(compact) {
     ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
     ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
     svg("upload"), h("strong", {}, "Drop invoices here or click to choose"),
-    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 15 MB · up to 20 pages per PDF"));
+    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 15 MB · up to 20 pages per PDF (up to 5 of them scanned)"));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
   return h("div", {class: "grid", style: "gap:12px"}, zone, input, queue);
 }
