@@ -51,7 +51,7 @@ def test_coming_soon_product_is_listed_with_waitlist_but_not_purchasable(client)
     page = client.get("/products/price-watch").text
     assert 'data-waitlist="price-watch"' in page and 'data-checkout="price-watch"' not in page
     pricing = client.get("/pricing").text
-    assert 'data-checkout="invoices"' in pricing                           # live product purchasable
+    assert 'href="/signup?plan=starter"' in pricing                        # live product purchasable (via an account)
     assert 'data-checkout="price-watch"' not in pricing                    # coming soon: not purchasable
     assert "not yet available to buy" in pricing.lower()
     catalog = {p["id"]: p for p in client.get("/v1/products").json()["products"]}
@@ -266,7 +266,7 @@ def extra_product(tmp_path, monkeypatch):
 def test_new_registry_entry_appears_on_every_page_without_code_changes(client, extra_product):
     for path in ("/", "/pricing", "/docs", "/products/invoices"):
         assert "RAMVORA Receipts" in client.get(path, headers=HTML).text, path
-    assert 'data-checkout="receipts"' in client.get("/products/receipts").text
+    assert 'href="/signup?plan=solo"' in client.get("/products/receipts").text
     assert client.get("/docs/receipts").status_code == 200
     key = legacy_key()
     account = client.get("/v1/account", headers=auth(key)).json()

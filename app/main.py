@@ -59,7 +59,8 @@ _UPLOAD_PATHS = {"/v1/extract-file", "/v1/extract-pdf"}
 
 def _is_upload_path(path: str) -> bool:
     """File-upload routes get the large body limit: legacy paths and any product's */extract-file."""
-    return path in _UPLOAD_PATHS or (path.startswith("/v1/") and path.endswith("/extract-file"))
+    return (path in _UPLOAD_PATHS or path == "/web/api/invoices"
+            or (path.startswith("/v1/") and path.endswith("/extract-file")))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
@@ -90,16 +91,30 @@ async def _backup_scheduler() -> None:
         await asyncio.sleep(interval)
 
 
+async def _retention_scheduler() -> None:
+    """Delete saved results past their 90-day retention (and expired sessions/links) every hour."""
+    from app.invoice_store import purge_expired
+    while True:
+        try:
+            counts = await run_in_threadpool(purge_expired)
+            if any(counts.values()):
+                logger.info("retention_purge results=%s sessions=%s email_links=%s",
+                            counts["results"], counts["sessions"], counts["email_links"])
+        except Exception:
+            logger.exception("retention_purge_failed")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     init_db()
-    task = None
+    tasks = [asyncio.create_task(_retention_scheduler())]
     if os.getenv("BACKUP_ENABLED", "").lower() in {"1", "true", "yes"}:
-        task = asyncio.create_task(_backup_scheduler())
+        tasks.append(asyncio.create_task(_backup_scheduler()))
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
 
 
@@ -206,7 +221,7 @@ app.add_middleware(
 )
 
 
-_SIGNUP_PLANS = "|".join(re.escape(p.id) for p in default_product().plans)
+_SIGNUP_PLANS = "|".join(re.escape(p.id) for p in default_product().paid_plans)
 
 
 class CheckoutRequest(BaseModel):
@@ -262,6 +277,21 @@ def _active_key_record(authorization: str | None, request: Request | None = None
 
 def require_api_key(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     record = _active_key_record(authorization, request)
+    _enforce_payment_grace(record)
+    return record
+
+
+def enforce_account_access(record: dict[str, Any]) -> dict[str, Any]:
+    """The same account checks the API applies, for web app requests (no API key involved)."""
+    if record.get("access_hold_reason"):
+        raise HTTPException(status_code=403, detail=HOLD_DETAIL)
+    if not record.get("active"):
+        raise HTTPException(status_code=402, detail="This account is not active. Choose a plan to continue.")
+    _enforce_payment_grace(record)
+    return record
+
+
+def _enforce_payment_grace(record: dict[str, Any]) -> None:
     if record.get("subscription_status") == "past_due":
         started = record.get("past_due_since")
         grace_hours = int(os.getenv("PAYMENT_GRACE_HOURS", "72"))
@@ -278,7 +308,6 @@ def require_api_key(request: Request, authorization: str | None = Header(default
         if datetime.now(timezone.utc) - past_due_at > timedelta(hours=grace_hours):
             expire_past_due_access(record["id"])
             raise HTTPException(status_code=402, detail="Payment is overdue. Update your payment method to restore API access.")
-    return record
 
 
 def require_deletion_key(authorization: str | None = Header(default=None)) -> dict[str, Any]:
@@ -334,6 +363,11 @@ def api_key_rotate(key_record: dict[str, Any] = Depends(require_api_key)) -> dic
 
 @app.post("/v1/keys/revoke", tags=[ACCOUNT_TAG])
 def api_key_revoke(key_record: dict[str, Any] = Depends(require_billing_key)) -> dict[str, str]:
+    from app.security import account_has_web_user, disable_account_api_key
+    if account_has_web_user(int(key_record["id"])):
+        # A web account keeps working; only its developer key stops.
+        disable_account_api_key(int(key_record["id"]))
+        return {"status": "revoked"}
     revoke_api_key(key_record["id"])
     return {"status": "revoked"}
 
@@ -791,6 +825,8 @@ def join_waitlist(body: WaitlistRequest, http_request: Request) -> dict[str, str
 
 mount_products(app)
 
+from app.web import router as web_router  # noqa: E402  (standalone web app, session sign-in)
+app.include_router(web_router)
 from app.site import router as site_router  # noqa: E402  (pages read the registry)
 app.include_router(site_router)
 

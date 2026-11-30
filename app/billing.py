@@ -14,6 +14,7 @@ from app.security import (
     create_recovery_code, prepare_recovery_key, mark_recovery_email_sent,
     apply_customer_hold_event, claim_checkout_email_delivery, release_checkout_email_delivery,
     customer_products, end_entitlements_except, set_entitlement,
+    attach_subscription_to_account,
 )
 from app.products import default_product, get_product, price_lookup
 from app.email_delivery import send_api_key_email, send_recovery_code_email
@@ -21,7 +22,7 @@ from app.email_delivery import send_api_key_email, send_recovery_code_email
 # The original product's plans (sign-up product) come from the registry. Names and
 # environment variables are unchanged: STRIPE_PRICE_STARTER, PLAN_STARTER_MONTHLY_LIMIT...
 _SIGNUP_PRODUCT = default_product()
-PLAN_PRICE_ENV = {plan.id: plan.stripe_price_env for plan in _SIGNUP_PRODUCT.plans}
+PLAN_PRICE_ENV = {plan.id: plan.stripe_price_env for plan in _SIGNUP_PRODUCT.paid_plans}
 PLAN_LIMIT_ENV = {plan.id: plan.quota_env for plan in _SIGNUP_PRODUCT.plans if plan.quota_env}
 DEFAULT_LIMITS = {plan.id: plan.monthly_quota for plan in _SIGNUP_PRODUCT.plans}
 logger = logging.getLogger(__name__)
@@ -107,12 +108,12 @@ def cancel_customer_subscriptions(customer_id: str) -> None:
             client.v1.subscriptions.cancel(subscription_id)
 
 
-def create_portal_session(key_record: dict[str, Any]) -> str:
+def create_portal_session(key_record: dict[str, Any], return_url: str | None = None) -> str:
     client = _configure()
     customer_id = key_record.get("stripe_customer_id")
     if not customer_id:
         raise ValueError("No Stripe customer is associated with this API key.")
-    return_url = os.getenv("CUSTOMER_PORTAL_RETURN_URL")
+    return_url = return_url or os.getenv("CUSTOMER_PORTAL_RETURN_URL")
     if not return_url:
         raise RuntimeError("Customer portal return URL is not configured.")
     return str(
@@ -314,6 +315,8 @@ def _deliver_checkout_key(session: Any) -> str:
     if session.get("payment_status") not in {"paid", "no_payment_required"}:
         return "payment_pending"
     metadata = session.get("metadata") or {}
+    if metadata.get("account_id"):
+        return _link_account_checkout(session, metadata)
     session_id = str(session.get("id") or "")
     subscription_id = session.get("subscription")
     customer_id = session.get("customer")
@@ -444,3 +447,115 @@ def handle_webhook(payload: bytes, signature: str | None) -> dict[str, str]:
             str(event.get("id") or ""), int(event.get("created") or 0), event_type
         )
     return {"received": "true", "event_type": event_type, "outcome": outcome}
+
+
+# --------------------------------------------------------------------------- web accounts (one subscription, website + API)
+
+def _link_account_checkout(session: Any, metadata: dict[str, Any]) -> str:
+    """A signed-in customer paid from the web app: attach the plan to their existing account.
+
+    No new API key is created and nothing is emailed: the customer already has the
+    dashboard, and their developer key (if any) keeps working with the new allowance.
+    """
+    try:
+        account_id = int(metadata["account_id"])
+    except (TypeError, ValueError):
+        raise ValueError("Checkout session has an invalid account reference.")
+    subscription_id, customer_id = session.get("subscription"), session.get("customer")
+    if not subscription_id or not customer_id:
+        raise ValueError("Completed Checkout session is missing customer or subscription details.")
+    current = _configure().v1.subscriptions.retrieve(str(subscription_id))
+    if str(current.get("status", "incomplete")) not in {"active", "trialing"}:
+        raise RuntimeError("The Stripe subscription is not active yet; linking will retry.")
+    plan = _subscription_plan(current) or metadata.get("plan")
+    if plan not in PLAN_PRICE_ENV:
+        raise ValueError("Unable to map the completed Checkout subscription to a configured plan.")
+    outcome = attach_subscription_to_account(
+        account_id, plan, str(customer_id), str(subscription_id), _monthly_limit(plan),
+        _stripe_period_value(current, "current_period_start"), _stripe_period_value(current, "current_period_end"))
+    return "email_delivered" if outcome.startswith("linked") or outcome == "already_linked" else outcome
+
+
+def _plan_price(plan_id: str) -> str:
+    env_name = PLAN_PRICE_ENV.get(plan_id)
+    if not env_name:
+        raise ValueError("That plan cannot be bought online.")
+    price_id = os.getenv(env_name)
+    if not price_id:
+        raise RuntimeError(f"The Stripe price for {plan_id} is not configured.")
+    return price_id
+
+
+def create_account_checkout(account: dict[str, Any], email: str, plan_id: str, base_url: str) -> str:
+    """Stripe Checkout for a signed-in customer; the webhook links it to this account."""
+    if account.get("subscription_id") and account.get("subscription_status") in {"active", "trialing", "past_due"}:
+        raise LookupError("You already have a subscription. Change plans instead.")
+    price_id = _plan_price(plan_id)
+    client = _configure()
+    meta = {"plan": plan_id, "account_id": str(account["id"]), "source": "web"}
+    params: dict[str, Any] = {
+        "mode": "subscription",
+        "line_items": [{"price": price_id, "quantity": 1}],
+        "client_reference_id": str(account["id"]),
+        "success_url": base_url.rstrip("/") + "/app?checkout=success#overview",
+        "cancel_url": base_url.rstrip("/") + "/app?checkout=cancelled#billing",
+        "metadata": meta,
+        "subscription_data": {"metadata": meta},
+    }
+    if account.get("stripe_customer_id"):
+        params["customer"] = account["stripe_customer_id"]
+    else:
+        params["customer_email"] = email
+    return str(client.v1.checkout.sessions.create(params=params).url)
+
+
+def change_account_plan(account: dict[str, Any], plan_id: str) -> dict[str, str]:
+    """Upgrade or downgrade an existing paid subscription (prorated by Stripe).
+
+    The new allowance applies when Stripe confirms the change through the webhook.
+    Moving to the Free plan means cancelling, which is done in the billing portal.
+    """
+    product = default_product()
+    plan = product.plan(plan_id)
+    if plan is None:
+        raise ValueError("Unknown plan.")
+    if plan.is_free:
+        return {"action": "portal", "message": "To move to the Free plan, cancel your subscription in the billing portal."}
+    if account.get("plan") == plan_id:
+        raise ValueError("You are already on that plan.")
+    subscription_id = account.get("subscription_id")
+    if not subscription_id or account.get("subscription_status") not in {"active", "trialing", "past_due"}:
+        return {"action": "checkout"}
+    new_price = _plan_price(plan_id)
+    client = _configure()
+    sub = client.v1.subscriptions.retrieve(str(subscription_id))
+    signup_prices = {os.getenv(env) for env in PLAN_PRICE_ENV.values() if os.getenv(env)}
+    item = next((i for i in ((sub.get("items") or {}).get("data") or [])
+                 if str((i.get("price") or {}).get("id")) in signup_prices), None)
+    if item is None:
+        raise RuntimeError("Could not find the current plan on the Stripe subscription.")
+    client.v1.subscriptions.update(str(subscription_id), params={
+        "items": [{"id": item["id"], "price": new_price}],
+        "proration_behavior": "create_prorations",
+        "metadata": {"plan": plan_id, "account_id": str(account["id"]), "source": "web"},
+    })
+    return {"action": "updated", "plan": plan_id,
+            "message": "Plan change requested. Your new allowance appears as soon as Stripe confirms it (usually seconds)."}
+
+
+def billing_history(account: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
+    """Recent Stripe invoices for this customer (amounts in the invoice currency)."""
+    customer_id = account.get("stripe_customer_id")
+    if not customer_id:
+        return []
+    result = _configure().v1.invoices.list(params={"customer": customer_id, "limit": max(1, min(limit, 24))})
+    out = []
+    for inv in (result.get("data") or []):
+        out.append({
+            "number": inv.get("number"), "created": inv.get("created"), "status": inv.get("status"),
+            "amount_due": inv.get("amount_due"), "amount_paid": inv.get("amount_paid"),
+            "currency": (inv.get("currency") or "").upper(),
+            "hosted_invoice_url": inv.get("hosted_invoice_url"), "invoice_pdf": inv.get("invoice_pdf"),
+        })
+    return out
+

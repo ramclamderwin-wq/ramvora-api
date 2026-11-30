@@ -17,11 +17,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 3  # v3: multi-product (scopes, per-product usage, entitlements, waitlist)
+SCHEMA_VERSION = 4  # v3: multi-product; v4: web accounts, sessions, saved invoice results
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
 ACCESS_GRANTING_STATUSES = ("active", "trialing", "past_due")
+# Subscription statuses that mean a paid subscription is over.
+_ENDED_STATUSES = ("canceled", "incomplete_expired", "unpaid")
 # SQL guard: a revoked key or one under an access hold never regains access
 # from a Stripe event. Only an administrator clears a hold.
 _ACCESS_BLOCKED_SQL = "(revoked_at IS NOT NULL OR access_hold_reason IS NOT NULL)"
@@ -161,7 +163,44 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_recovery_email ON api_key_recovery_codes(email,created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_public_rate_limits ON public_rate_limit_events(subject_hash,action,created_at)")
         _migrate_multi_product(conn)
+        _migrate_web_accounts(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
+def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
+    """Schema v4, additive only: people who sign in to the web app, and their saved results.
+
+    account_id points at the existing customer record (api_keys row), which already holds
+    the plan, Stripe subscription and usage, so the web app and the API share them.
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+        name TEXT, account_id INTEGER, email_verified_at TEXT, created_at TEXT NOT NULL,
+        failed_logins INTEGER NOT NULL DEFAULT 0, locked_until TEXT, password_changed_at TEXT,
+        FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_users_account ON users(account_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, csrf_token TEXT NOT NULL,
+        created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS email_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT,
+        FOREIGN KEY(user_id) REFERENCES users(id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS invoice_documents (
+        id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, user_id INTEGER, source TEXT NOT NULL,
+        status TEXT NOT NULL, pages INTEGER NOT NULL DEFAULT 0, review_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, completed_at TEXT, expires_at TEXT NOT NULL,
+        summary_enc TEXT, result_enc TEXT, error TEXT,
+        FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_invoice_docs_account ON invoice_documents(account_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_invoice_docs_expiry ON invoice_documents(expires_at)")
+    key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
+    if "key_issued" not in key_cols:
+        # NULL = an API key was issued the old way (every existing customer); 0 = web account
+        # without a developer key yet; 1 = key created from the Developer page.
+        conn.execute("ALTER TABLE api_keys ADD COLUMN key_issued INTEGER")
 
 
 def _default_product_id() -> str:
@@ -665,6 +704,14 @@ def delete_customer_local_data(key_id: int) -> int:
         conn.execute(f"DELETE FROM api_request_events WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM checkout_claims WHERE api_key_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM product_entitlements WHERE api_key_id IN ({placeholders})", key_ids)
+        conn.execute(f"DELETE FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids)
+        user_ids = [int(r["id"]) for r in conn.execute(
+            f"SELECT id FROM users WHERE account_id IN ({placeholders})", key_ids).fetchall()]
+        if user_ids:
+            uph = ",".join("?" for _ in user_ids)
+            conn.execute(f"DELETE FROM sessions WHERE user_id IN ({uph})", user_ids)
+            conn.execute(f"DELETE FROM email_tokens WHERE user_id IN ({uph})", user_ids)
+            conn.execute(f"DELETE FROM users WHERE id IN ({uph})", user_ids)
         cursor = conn.execute(f"DELETE FROM api_keys WHERE id IN ({placeholders})", key_ids)
         return int(cursor.rowcount)
 
@@ -958,6 +1005,16 @@ def apply_stripe_subscription_event(
                      WHERE subscription_id=?""",
                      (active, status, status, past_due_since, plan, monthly_limit, customer_id,
                       current_period_start, current_period_end, subscription_id))
+        if status in _ENDED_STATUSES:
+            # Web accounts keep working on the Free plan when a paid subscription ends
+            # (API-only customers keep the original behaviour: access ends).
+            free = default_product().free_plan
+            if free:
+                conn.execute(f"""UPDATE api_keys SET plan=?, monthly_limit=?, past_due_since=NULL,
+                             current_period_start=NULL, current_period_end=NULL,
+                             active=CASE WHEN {_ACCESS_BLOCKED_SQL} THEN 0 ELSE 1 END
+                             WHERE subscription_id=? AND EXISTS (SELECT 1 FROM users u WHERE u.account_id=api_keys.id)""",
+                             (free.id, free.quota, subscription_id))
         conn.execute("""INSERT INTO stripe_subscription_state(subscription_id,last_event_created)
                      VALUES (?,?) ON CONFLICT(subscription_id) DO UPDATE SET
                      last_event_created=MAX(last_event_created,excluded.last_event_created)""",
@@ -989,7 +1046,7 @@ def rotate_api_key(key_id: int) -> str:
     """Rotate a key in place so quota history and subscription linkage are preserved."""
     raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
     with _connect() as conn:
-        cursor = conn.execute("UPDATE api_keys SET key_hash=? WHERE id=? AND active=1", (hash_key(raw_key), key_id))
+        cursor = conn.execute("UPDATE api_keys SET key_hash=?, key_issued=1 WHERE id=? AND active=1", (hash_key(raw_key), key_id))
         if cursor.rowcount != 1:
             raise ValueError("API key is inactive or no longer exists.")
     return raw_key
@@ -1032,3 +1089,67 @@ def admin_query(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
     """Read-only helper for the admin module (callers pass static SQL only)."""
     with _connect() as conn:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+
+# --------------------------------------------------------------------------- web accounts
+
+_ACCOUNT_COLUMNS = """id,label,monthly_limit,active,plan,stripe_customer_id,subscription_id,
+    subscription_status,past_due_since,access_hold_reason,revoked_at,scopes,key_issued,
+    current_period_start,current_period_end"""
+
+
+def get_account(account_id: int) -> dict[str, Any] | None:
+    """The customer record behind a web user (same columns the API key check uses)."""
+    with _connect() as conn:
+        row = conn.execute(f"SELECT {_ACCOUNT_COLUMNS} FROM api_keys WHERE id=?", (account_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def disable_account_api_key(account_id: int) -> None:
+    """Make the developer key unusable without closing the account (web accounts)."""
+    with _connect() as conn:
+        conn.execute("UPDATE api_keys SET key_hash=?, key_issued=0 WHERE id=?",
+                     (hash_key("unissued_" + secrets.token_urlsafe(32)), account_id))
+
+
+def account_has_web_user(account_id: int) -> bool:
+    with _connect() as conn:
+        return conn.execute("SELECT 1 FROM users WHERE account_id=?", (account_id,)).fetchone() is not None
+
+
+def attach_subscription_to_account(
+    account_id: int, plan: str, customer_id: str, subscription_id: str, monthly_limit: int,
+    current_period_start: str | None, current_period_end: str | None,
+) -> str:
+    """Link a completed web Checkout to the signed-in customer's existing account.
+
+    Idempotent (Stripe may resend the event). A refund or dispute already recorded for
+    this Stripe customer becomes an access hold, as for API sign-ups.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT id, subscription_id FROM api_keys WHERE id=?", (account_id,)).fetchone()
+        if not row:
+            raise ValueError("The account for this checkout no longer exists.")
+        if row["subscription_id"] == subscription_id:
+            return "already_linked"
+        hold = None
+        pending = conn.execute(
+            """SELECT outcome FROM stripe_webhook_events WHERE customer_id=? AND outcome LIKE 'pending_hold:%'
+               ORDER BY event_created DESC LIMIT 1""", (customer_id,)).fetchone()
+        if pending:
+            hold = pending["outcome"].split(":", 1)[1]
+            conn.execute("""UPDATE stripe_webhook_events SET outcome='pending_hold_applied:' || substr(outcome, 14)
+                            WHERE customer_id=? AND outcome LIKE 'pending_hold:%'""", (customer_id,))
+        conn.execute(
+            f"""UPDATE api_keys SET plan=?, monthly_limit=?, stripe_customer_id=?, subscription_id=?,
+                subscription_status='active', past_due_since=NULL, current_period_start=?, current_period_end=?,
+                access_hold_reason=COALESCE(access_hold_reason, ?),
+                access_hold_set_at=CASE WHEN ? IS NOT NULL THEN COALESCE(access_hold_set_at, ?) ELSE access_hold_set_at END,
+                active=CASE WHEN {_ACCESS_BLOCKED_SQL} OR ? IS NOT NULL THEN 0 ELSE 1 END
+                WHERE id=?""",
+            (plan, monthly_limit, customer_id, subscription_id, current_period_start, current_period_end,
+             hold, hold, now, hold, account_id))
+    return "linked_hold" if hold else "linked"
+

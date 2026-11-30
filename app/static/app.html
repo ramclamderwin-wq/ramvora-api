@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAMVORA</title>
+<meta name="description" content="RAMVORA: upload invoices, review extracted data and export results.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%20role%3D%22img%22%20aria-label%3D%22RAMVORA%22%3E%3Ctitle%3ERAMVORA%3C/title%3E%3Cdefs%3E%3CclipPath%20id%3D%22rv-mark%22%3E%3Crect%20x%3D%220%22%20y%3D%2215.5%22%20width%3D%2264%22%20height%3D%2230.5%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230B1220%22/%3E%3Cpath%20clip-path%3D%22url%28%23rv-mark%29%22%20d%3D%22M21%2C50V18H34A7%2C7%200%200%201%2034%2C32H21M30%2C32L44.6%2C50%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%225%22%20stroke-linejoin%3D%22miter%22/%3E%3Crect%20x%3D%2244%22%20y%3D%2214%22%20width%3D%226%22%20height%3D%226%22%20fill%3D%22%232F5BFF%22/%3E%3C/svg%3E">
+<style>
+:root{--ink:#0B1220;--ink-2:#111A2C;--slate:#1B2533;--steel:#5E6B7D;--steel-2:#8E9AAD;--mist:#F4F6F9;--line:#E3E7EE;--white:#fff;
+--accent:#2F5BFF;--accent-ink:#1E40D8;--accent-soft:#EAF0FF;--gold:#C8A55A;--ok:#137A4B;--ok-bg:#E6F6EE;--warn:#9A5B00;--warn-bg:#FFF4DE;--bad:#B42318;--bad-bg:#FDECEA;
+--sans:Inter,"SF Pro Display","Segoe UI Variable","Segoe UI",-apple-system,system-ui,Roboto,Arial,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;font-family:var(--sans);color:var(--slate);background:var(--mist);-webkit-font-smoothing:antialiased;line-height:1.5}
+a{color:var(--accent-ink)}button{font:inherit}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100%}
+.side{background:var(--ink);color:#C9D2DE;display:flex;flex-direction:column;gap:4px;padding:20px 14px;position:sticky;top:0;height:100vh}
+.side .brand{display:flex;align-items:center;padding:4px 10px 20px}
+.side .brand svg.wordmark{width:126px;height:18px;stroke:none}.wordmark{height:18px;width:126px;display:block}
+.side nav{display:grid;gap:2px}
+.side a{display:flex;align-items:center;gap:10px;color:#C9D2DE;text-decoration:none;font-size:14.5px;font-weight:550;padding:9px 10px;border-radius:9px}
+.side a:hover{background:#ffffff10;color:#fff}.side a[aria-current=page]{background:#2F5BFF26;color:#fff}
+.side svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.side .group{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#6F7C91;margin:16px 10px 6px}
+.side .foot{margin-top:auto;display:grid;gap:8px;padding:12px 10px 0;border-top:1px solid #ffffff14;font-size:13px}
+.side .foot .who{color:#fff;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .foot button{background:none;border:0;color:#AAB4C3;text-align:left;padding:0;cursor:pointer}.side .foot button:hover{color:#fff}
+.main{min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 28px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top h1{font-size:20px;letter-spacing:-.015em;color:var(--ink);margin:0}
+.top .right{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.menu-btn{display:none;background:none;border:1px solid var(--line);border-radius:9px;padding:7px 10px;cursor:pointer}
+.content{padding:24px 28px 56px;display:grid;gap:18px;max-width:1240px;width:100%;grid-template-columns:minmax(0,1fr)}
+.content>*,.grid>*,.card{min-width:0}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:0 1px 2px #0b12200a}
+.card h2{font-size:16px;color:var(--ink);margin:0 0 4px;letter-spacing:-.01em}
+.muted{color:var(--steel);font-size:14px}.small{font-size:12.5px}
+.grid{display:grid;gap:16px}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.metric{display:grid;gap:4px}.metric .v{font-size:28px;font-weight:750;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.metric .l{font-size:13px;color:var(--steel)}
+.meter{height:10px;border-radius:99px;background:#E8ECF3;overflow:hidden}.meter span{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .6s}
+.meter.high span{background:#D98A1C}.meter.full span{background:var(--bad)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;border-radius:10px;padding:9px 15px;border:1px solid transparent;cursor:pointer;background:var(--ink);color:#fff;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#18233A}.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent)}.btn.primary:hover{background:var(--accent-ink)}
+.btn.light{background:#fff;color:var(--ink);border-color:var(--line)}.btn.light:hover{background:var(--mist)}
+.btn.danger{background:#fff;color:var(--bad);border-color:#F3C4BE}.btn.danger:hover{background:var(--bad-bg)}
+.btn.small{padding:6px 11px;font-size:13px}
+.btn:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,select,textarea{font:inherit;font-size:14.5px;border-radius:10px;padding:9px 12px;border:1px solid #CDD4DE;background:#fff;color:var(--slate);min-width:0}
+label.f{display:grid;gap:6px;font-size:13.5px;font-weight:600;color:var(--ink)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:650;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge.bad{background:var(--bad-bg);color:var(--bad)}
+.badge.info{background:var(--accent-soft);color:var(--accent-ink)}.badge.grey{background:var(--mist);color:var(--steel)}
+.banner{border-radius:12px;padding:12px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:14px}
+.banner.warn{background:var(--warn-bg);color:#6B4100;border:1px solid #F1D9A8}.banner.ok{background:var(--ok-bg);color:var(--ok);border:1px solid #BFE6D2}
+.banner.info{background:var(--accent-soft);color:var(--accent-ink);border:1px solid #C9D6FF}.banner.bad{background:var(--bad-bg);color:var(--bad);border:1px solid #F3C4BE}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:14px;background:#fff}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);font-weight:650;background:#FAFBFC;white-space:nowrap}
+tr:last-child td{border-bottom:0}tbody tr:hover{background:#FAFBFD}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+td a.rowlink{color:var(--ink);font-weight:600;text-decoration:none}td a.rowlink:hover{text-decoration:underline}
+.drop{border:2px dashed #C3CDDC;border-radius:14px;padding:34px 20px;text-align:center;background:#FBFCFE;cursor:pointer;transition:border-color .2s,background .2s;display:grid;gap:8px;justify-items:center}
+.drop.hot{border-color:var(--accent);background:var(--accent-soft)}
+.drop svg{width:42px;height:42px;stroke:var(--accent);fill:none;stroke-width:1.6}
+.drop strong{font-size:16px;color:var(--ink)}
+.queue{display:grid;gap:8px}
+.qitem{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.qitem .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid #C9D3E3;border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.field{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fff;display:grid;gap:3px}
+.field span{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);font-weight:600}
+.field b{font-size:16px;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.field.flag{border-color:#E9B95A;background:var(--warn-bg)}.field.flag span::after{content:" · check";color:var(--warn)}
+.field.missing b{color:var(--steel-2);font-weight:500}
+ul.warn{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px}
+.filters{display:grid;grid-template-columns:2fr repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end}
+.bulk{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.plans{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.plan{border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:6px;align-content:start;background:#fff}
+.plan.cur{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:#FAFBFF}
+.plan .p{font-size:26px;font-weight:750;color:var(--ink);letter-spacing:-.02em}.plan .p small{font-size:13px;color:var(--steel);font-weight:500}
+.keybox{font-family:var(--mono);font-size:13.5px;background:var(--ink);color:#E7ECF4;border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#DCE3EE;border-radius:10px;padding:14px;overflow-x:auto;margin:0;white-space:pre}
+.empty{text-align:center;padding:36px 16px;color:var(--steel);display:grid;gap:10px;justify-items:center}
+.empty svg{width:44px;height:44px;stroke:#AAB4C3;fill:none;stroke-width:1.5}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--ink);color:#fff;padding:12px 16px;border-radius:12px;font-size:14px;box-shadow:0 10px 30px #0b122040;opacity:0;transform:translateY(8px);transition:.25s;z-index:50;max-width:min(420px,calc(100vw - 40px))}
+.toast.show{opacity:1;transform:none}
+.loading{padding:60px;text-align:center;color:var(--steel)}
+.hidden{display:none!important}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:14px}.kv dt{color:var(--steel)}.kv dd{margin:0;color:var(--ink);font-weight:550}
+@media (max-width:1060px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.plans{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:820px){.shell{grid-template-columns:1fr}.side{position:fixed;inset:0 auto 0 0;width:260px;z-index:20;transform:translateX(-100%);transition:transform .25s}
+ .side.open{transform:none;box-shadow:0 0 0 100vmax #0b122066}.menu-btn{display:inline-flex}.g2,.g3{grid-template-columns:1fr}.content{padding:18px 16px 48px}.top{padding:12px 16px}}
+@media (max-width:520px){.g4,.plans,.filters{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style></head>
+<body>
+<div class="shell">
+<aside class="side" id="side" aria-label="Main navigation">
+ <a class="brand" href="/" aria-label="RAMVORA website"><svg class="wordmark" viewBox="-4 -5 321 50" role="img" aria-label="RAMVORA"><title>RAMVORA</title><defs><clipPath id="rv-cap-dash"><rect x="-10" y="0" width="333" height="40"/></clipPath></defs><g fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="miter" stroke-miterlimit="10"><path clip-path="url(#rv-cap-dash)" d="M2.5,45V2.5H17A9.5,9.5 0 0 1 17,21.5H2.5M14,21.5L34.32432432432432,45 M43.5625,45L61.0,-1.2L78.4375,45 M90.5,45V-2L108.0,25L125.5,-2V45 M138.5625,-5L156.0,41.2L173.4375,-5 M237.5,45V2.5H252A9.5,9.5 0 0 1 252,21.5H237.5M249,21.5L269.3243243243243,45 M278.5625,45L296.0,-1.2L313.4375,45"/><path d="M204.0,1.9A18.5,18.1 0 1 0 204.01,1.9Z"/></g></svg></a>
+ <nav id="nav"></nav>
+ <div class="foot"><span class="who" id="who"></span><span class="small" id="plan-chip"></span><button id="signout" type="button">Sign out</button></div>
+</aside>
+<div class="main">
+ <header class="top"><div class="row"><button class="menu-btn" id="menu" aria-label="Open menu">&#9776;</button><h1 id="title">RAMVORA</h1></div>
+  <div class="right"><span id="top-usage" class="muted small"></span><a class="btn primary small" href="#upload">Upload invoice</a></div></header>
+ <main class="content" id="view"><div class="loading">Loading your account…</div></main>
+</div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let ME = null, CSRF = "";
+const ICON = {
+  overview: '<path d="M3 13h8V3H3zM13 21h8v-8h-8zM13 3v6h8V3zM3 21h8v-4H3z"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/>',
+  invoices: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  billing: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',
+  developer: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+};
+const NAV = [["overview", "Overview"], ["upload", "Upload invoice"], ["invoices", "Invoice history"], ["", ""], ["account", "Account"], ["billing", "Plan & billing"], ["developer", "Developer API"]];
+
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (k === "html") e.innerHTML = v; else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const svg = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = ICON[name] || ""; return s; };
+const fmt = n => Number(n || 0).toLocaleString("en-US");
+const day = iso => iso ? new Date(iso).toLocaleDateString("en-US", {year: "numeric", month: "short", day: "numeric"}) : "—";
+const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000));
+const money = (v, cur) => v == null || v === "" ? "—" : (cur ? cur + " " : "") + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3800); }
+
+async function api(path, opts = {}) {
+  const headers = {...(opts.headers || {})};
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  if ((opts.method || "GET") !== "GET") headers["X-CSRF-Token"] = CSRF;
+  const r = await fetch(path, {method: opts.method || "GET", headers, body: opts.body, credentials: "same-origin"});
+  if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in."); }
+  if (opts.raw) { if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d.error && d.error.message) || "Request failed."); } return r; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((d.error && d.error.message) || (typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again.")); e.code = d.error && d.error.code; e.status = r.status; throw e; }
+  return d;
+}
+async function download(path, opts) {
+  const r = await api(path, {...opts, raw: true});
+  const cd = r.headers.get("content-disposition") || "", name = (cd.match(/filename="([^"]+)"/) || [])[1] || "ramvora-export";
+  const url = URL.createObjectURL(await r.blob()); const a = h("a", {href: url, download: name}); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function loadMe() { ME = await api("/web/api/me"); CSRF = ME.csrf; paintChrome(); return ME; }
+
+function usageBlock(u, compact) {
+  const pct = u.monthly_limit ? Math.min(100, Math.round(100 * u.used / u.monthly_limit)) : 0;
+  return h("div", {class: "metric"},
+    h("span", {class: "l"}, "Pages processed this period"),
+    h("span", {class: "v"}, fmt(u.used), h("span", {class: "muted", style: "font-size:16px;font-weight:500"}, " / " + fmt(u.monthly_limit))),
+    h("div", {class: "meter" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "")}, h("span", {style: `width:${pct}%`})),
+    compact ? null : h("span", {class: "muted small"}, `${fmt(u.remaining)} pages left · resets ${day(u.resets_at)}`));
+}
+function limitBanner() {
+  const u = ME.usage;
+  if (u.remaining > 0) return null;
+  return h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "You've used all " + fmt(u.monthly_limit) + " pages this period. "), "New invoices can't be processed until " + day(u.resets_at) + " unless you upgrade. RAMVORA never charges for extra pages."),
+    h("a", {class: "btn primary small", href: "#billing"}, "Upgrade plan"));
+}
+function holdBanner() {
+  if (ME.account.on_hold) return h("div", {class: "banner bad"}, "Your account is paused for a billing review. Contact support@ramvora.io.");
+  if (ME.account.subscription_status === "past_due") return h("div", {class: "banner warn"}, h("span", {}, "Your last payment didn't go through. Update your card to keep your plan."), h("button", {class: "btn small", onclick: openPortal}, "Update payment"));
+  return null;
+}
+
+function paintChrome() {
+  const cur = (location.hash.slice(1).split("/")[0]) || "overview";
+  $("nav").replaceChildren(...NAV.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
+  $("who").textContent = ME.user.name || ME.user.email;
+  $("plan-chip").textContent = ME.account.plan.name + " plan";
+  $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
+}
+
+// ----------------------------------------------------------------- views
+const VIEWS = {};
+
+VIEWS.overview = async () => {
+  const [recent] = await Promise.all([api("/web/api/invoices?limit=6")]);
+  const flagged = recent.items.filter(d => d.review_count).length;
+  const qs = new URLSearchParams(location.search);
+  const banners = [];
+  if (qs.get("checkout") === "success") { banners.push(h("div", {class: "banner ok"}, "Payment received. Your new plan appears here as soon as Stripe confirms it (usually a few seconds).")); history.replaceState(null, "", "/app#overview"); setTimeout(() => route(), 5000); }
+  let planIntent = null; try { planIntent = localStorage.getItem("rv-plan"); } catch (e) {}
+  if (planIntent && ME.account.plan.id === "free") banners.push(h("div", {class: "banner info"}, h("span", {}, "You picked the ", h("strong", {}, planIntent[0].toUpperCase() + planIntent.slice(1)), " plan. Finish subscribing to unlock more pages."),
+    h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: () => changePlan(planIntent)}, "Continue to payment"), h("button", {class: "btn light small", onclick: e => { try { localStorage.removeItem("rv-plan"); } catch (_) {} e.target.closest(".banner").remove(); }}, "Not now"))));
+  return [
+    ...banners, holdBanner(), limitBanner(),
+    h("div", {class: "grid g4"},
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Current plan"), h("span", {class: "v"}, ME.account.plan.name), h("a", {href: "#billing", class: "small"}, ME.account.plan.id === "free" ? "Upgrade" : "Manage plan")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Pages remaining"), h("span", {class: "v"}, fmt(ME.usage.remaining)), h("span", {class: "muted small"}, "of " + fmt(ME.usage.monthly_limit) + " this period")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Allowance resets"), h("span", {class: "v", style: "font-size:22px"}, day(ME.usage.resets_at)), h("span", {class: "muted small"}, "Website and API share it")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Need review"), h("span", {class: "v"}, fmt(flagged)), h("span", {class: "muted small"}, "in your recent invoices"))),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card"}, h("h2", {}, "Usage this period"), h("p", {class: "muted"}, "Pages processed through the website and the API, combined."), usageBlock(ME.usage)),
+      h("div", {class: "card"}, h("h2", {}, "Upload an invoice"), h("p", {class: "muted"}, "PDF, scan or phone photo. Results in seconds."), dropzone(true))),
+    h("div", {class: "card"}, h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Recent invoices"), h("a", {href: "#invoices", class: "small"}, "View all")),
+      recent.items.length ? invoiceTable(recent.items, false) : emptyState("No invoices yet", "Upload your first invoice to see the extracted data here.")),
+  ];
+};
+
+function emptyState(title, text) {
+  return h("div", {class: "empty"}, svg("invoices"), h("strong", {style: "color:var(--ink)"}, title), h("span", {}, text), h("a", {class: "btn primary small", href: "#upload"}, "Upload invoice"));
+}
+
+function dropzone(compact) {
+  const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
+  const queue = h("div", {class: "queue"});
+  const zone = h("div", {class: "drop", tabindex: "0", role: "button", "aria-label": "Choose invoice files to upload",
+    onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
+    ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
+    ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
+    svg("upload"), h("strong", {}, "Drop invoices here or click to choose"),
+    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 15 MB · up to 20 pages per PDF"));
+  input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
+  return h("div", {class: "grid", style: "gap:12px"}, zone, input, queue);
+}
+
+async function process(files, queue) {
+  if (!files.length) return;
+  for (const file of files) {
+    const status = h("span", {class: "badge info"}, "Waiting"), sp = h("span", {class: "spin hidden"});
+    const item = h("div", {class: "qitem"}, sp, h("span", {class: "name"}, file.name), status);
+    queue.prepend(item);
+  }
+  const items = [...queue.children].slice(0, files.length).reverse();
+  for (let i = 0; i < files.length; i++) {
+    const item = items[i], status = item.querySelector(".badge"), sp = item.querySelector(".spin");
+    status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
+    const fd = new FormData(); fd.append("file", files[i]);
+    try {
+      const doc = await api("/web/api/invoices", {method: "POST", body: fd});
+      sp.classList.add("hidden");
+      status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
+      item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
+    } catch (err) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
+      if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); break; }
+    }
+  }
+  await loadMe();
+}
+
+VIEWS.upload = async () => [
+  holdBanner(), limitBanner(),
+  h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted."), dropzone(false)),
+  h("div", {class: "grid g3"},
+    h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
+    h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your original file is read in memory and never stored. Only the extracted result is saved, encrypted, for " + ME.storage.retention_days + " days.")),
+    h("div", {class: "card"}, h("h2", {}, "Always review"), h("p", {class: "muted"}, "RAMVORA never invents values. Check flagged fields against the original before you rely on them."))),
+];
+
+let FILTERS = {q: "", status: "", review: "", currency: "", date_from: "", date_to: "", offset: 0};
+VIEWS.invoices = async () => {
+  const params = new URLSearchParams({...FILTERS, limit: 25});
+  const data = await api("/web/api/invoices?" + params);
+  const sel = new Set();
+  const countLabel = h("span", {class: "muted small"}, "Select invoices to export or delete");
+  const bulkBtns = [];
+  const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
+  const mk = (label, fn, cls = "light") => { const b = h("button", {class: "btn small " + cls, disabled: true, onclick: fn}, label); bulkBtns.push(b); return b; };
+  const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
+  const del = async () => { if (!confirmBox(`Delete ${sel.size} saved result(s)? This can't be undone.`)) return; try { const d = await api("/web/api/invoices/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } };
+  const f = (name, el) => { el.value = FILTERS[name]; el.addEventListener("change", () => { FILTERS[name] = el.value; FILTERS.offset = 0; route(); }); return el; };
+  const search = h("input", {type: "search", placeholder: "Search supplier, invoice number, file name or total", "aria-label": "Search invoices", value: FILTERS.q});
+  search.addEventListener("keydown", e => { if (e.key === "Enter") { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); } });
+  const filters = h("div", {class: "filters"},
+    h("label", {class: "f"}, "Search", search),
+    h("label", {class: "f"}, "Status", f("status", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "done"}, "Done"), h("option", {value: "failed"}, "Failed")))),
+    h("label", {class: "f"}, "Review", f("review", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "flagged"}, "Needs review"), h("option", {value: "clear"}, "Nothing flagged")))),
+    h("label", {class: "f"}, "Currency", f("currency", h("select", {}, h("option", {value: ""}, "All"), ...data.currencies.map(c => h("option", {value: c}, c))))),
+    h("label", {class: "f"}, "Invoice date from", f("date_from", h("input", {type: "date"}))),
+    h("div", {class: "row"}, h("button", {class: "btn light", onclick: () => { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); }}, "Search"),
+      h("button", {class: "btn light", onclick: () => { FILTERS = {q: "", status: "", review: "", currency: "", date_from: "", date_to: "", offset: 0}; route(); }}, "Clear")));
+  const table = data.items.length ? invoiceTable(data.items, true, sel, updateSel) : (FILTERS.q || FILTERS.status || FILTERS.review || FILTERS.currency || FILTERS.date_from ? h("div", {class: "empty"}, "No invoices match these filters.") : emptyState("No invoices yet", "Upload an invoice and it appears here for " + ME.storage.retention_days + " days."));
+  const pages = Math.ceil(data.total / 25), page = Math.floor(FILTERS.offset / 25) + 1;
+  return [
+    h("div", {class: "card grid", style: "gap:14px"}, filters),
+    h("div", {class: "card grid", style: "gap:12px"},
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), mk("Delete", del, "danger"))),
+      table,
+      pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
+        h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
+  ];
+};
+
+function confirmBox(text) { return window.confirm(text); }
+
+function statusBadge(d) {
+  if (d.status === "failed") return h("span", {class: "badge bad"}, "Failed");
+  if (d.status === "processing") return h("span", {class: "badge info"}, "Processing");
+  return d.review_count ? h("span", {class: "badge warn"}, d.review_count + " to check") : h("span", {class: "badge ok"}, "Looks complete");
+}
+
+function invoiceTable(items, selectable, sel, onSel) {
+  const all = selectable ? h("input", {type: "checkbox", "aria-label": "Select all"}) : null;
+  const boxes = [];
+  if (all) all.addEventListener("change", () => { boxes.forEach(([b, id]) => { b.checked = all.checked; all.checked ? sel.add(id) : sel.delete(id); }); onSel(); });
+  const rows = items.map(d => {
+    let box = null;
+    if (selectable && d.status === "done") { box = h("input", {type: "checkbox", "aria-label": "Select " + (d.supplier_name || d.filename)}); box.addEventListener("change", () => { box.checked ? sel.add(d.id) : sel.delete(d.id); onSel(); }); boxes.push([box, d.id]); }
+    const title = d.supplier_name || d.filename || "Invoice";
+    return h("tr", {},
+      selectable ? h("td", {}, box) : null,
+      h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || "")),
+      h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
+      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {}, statusBadge(d)),
+      h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days") : null);
+  });
+  return h("div", {class: "table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
+    h("tbody", {}, rows)));
+}
+
+const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["total", "Total"]];
+VIEWS.invoice = async id => {
+  const d = await api("/web/api/invoices/" + encodeURIComponent(id));
+  const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
+  const money2 = ["subtotal", "tax", "discount", "shipping", "total"];
+  const fields = FIELD_LABELS.map(([k, label]) => {
+    const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
+    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (v == null ? " missing" : "")}, h("span", {}, label), h("b", {}, show));
+  });
+  const items = r.line_items || [];
+  const itemTable = items.length ? h("div", {class: "table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, ""))),
+    h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—"), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
+      h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
+      h("td", {}, (it.fields_needing_review || []).length ? h("span", {class: "badge warn"}, "Check") : h("span", {class: "badge ok"}, "Adds up"))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
+  const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
+  const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
+  $("title").textContent = f.supplier_name || d.filename || "Invoice";
+  return [
+    h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoice history"),
+      h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
+        items.length ? h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
+        h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
+        h("button", {class: "btn danger small", onclick: del}, "Delete"))),
+    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
+    h("div", {class: "card grid", style: "gap:14px"}, h("h2", {}, "Invoice details"), h("div", {class: "fields"}, fields)),
+    warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Line items"), itemTable,
+      r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
+    h("div", {class: "card"}, h("h2", {}, "About this result"), h("dl", {class: "kv"},
+      h("dt", {}, "File"), h("dd", {}, d.filename || "—"), h("dt", {}, "Pages"), h("dd", {}, d.pages),
+      h("dt", {}, "Read with"), h("dd", {}, (r.source && r.source.ocr_used) ? "Image reading (OCR)" : "Text in the PDF"),
+      h("dt", {}, "Processed"), h("dd", {}, day(d.completed_at || d.created_at)),
+      h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
+      h("dt", {}, "Original file"), h("dd", {}, "Not stored"))),
+  ];
+};
+
+VIEWS.account = async () => {
+  const name = h("input", {value: ME.user.name || "", maxlength: "100", autocomplete: "name"});
+  const cur = h("input", {type: "password", autocomplete: "current-password"}), nw = h("input", {type: "password", autocomplete: "new-password", minlength: "10"});
+  const pw = h("input", {type: "password", autocomplete: "current-password"}), conf = h("input", {placeholder: "Type DELETE"});
+  return [
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Profile"),
+        h("dl", {class: "kv"}, h("dt", {}, "Email"), h("dd", {}, ME.user.email, " ", h("span", {class: "badge ok"}, "Verified")), h("dt", {}, "Member since"), h("dd", {}, day(ME.user.created_at))),
+        h("label", {class: "f"}, "Name", name),
+        h("div", {}, h("button", {class: "btn", onclick: async () => { await api("/web/api/profile", {method: "POST", json: {name: name.value}}); await loadMe(); toast("Saved."); }}, "Save"))),
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Change password"),
+        h("label", {class: "f"}, "Current password", cur), h("label", {class: "f"}, "New password (at least 10 characters)", nw),
+        h("div", {}, h("button", {class: "btn", onclick: async () => { try { const d = await api("/web/api/password/change", {method: "POST", json: {current_password: cur.value, new_password: nw.value}}); CSRF = d.csrf; cur.value = nw.value = ""; toast("Password changed. Other devices were signed out."); } catch (e) { toast(e.message); } }}, "Change password")))),
+    h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your data"),
+      h("p", {class: "muted"}, "Original invoice files are read in memory and never stored. Only the extracted results are saved, encrypted, so you can find them later. Every result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
+      h("div", {}, h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Delete ALL saved invoice results now? This can't be undone.")) return; const d = await api("/web/api/invoices/delete", {method: "POST", json: {all: true}}); toast(d.deleted + " results deleted."); }}, "Delete all saved results"))),
+    h("div", {class: "card grid", style: "gap:12px;border-color:#F3C4BE"}, h("h2", {}, "Delete account"),
+      h("p", {class: "muted"}, "Cancels any subscription and permanently deletes your account, API key, usage and saved results. Stripe keeps payment records as the law requires."),
+      h("div", {class: "grid g2"}, h("label", {class: "f"}, "Your password", pw), h("label", {class: "f"}, "Type DELETE to confirm", conf)),
+      h("div", {}, h("button", {class: "btn danger", onclick: async () => { try { await api("/web/api/account/delete", {method: "POST", json: {password: pw.value, confirm: conf.value.trim()}}); location.href = "/?deleted=1"; } catch (e) { toast(e.message); } }}, "Delete my account"))),
+  ];
+};
+
+async function openPortal() { try { location.href = (await api("/web/api/billing/portal", {method: "POST"})).portal_url; } catch (e) { toast(e.message); } }
+async function changePlan(planId) {
+  try {
+    const d = ME.account.has_subscription ? await api("/web/api/billing/change-plan", {method: "POST", json: {plan: planId}}) : await api("/web/api/billing/checkout", {method: "POST", json: {plan: planId}});
+    try { localStorage.removeItem("rv-plan"); } catch (_) {}
+    if (d.checkout_url) { location.href = d.checkout_url; return; }
+    if (d.action === "portal") { toast(d.message); return openPortal(); }
+    toast(d.message || "Plan updated."); setTimeout(async () => { await loadMe(); route(); }, 4000);
+  } catch (e) { toast(e.message); }
+}
+
+VIEWS.billing = async () => {
+  const hist = await api("/web/api/billing/history");
+  const plans = ME.plans.map(p => {
+    const current = p.id === ME.account.plan.id;
+    let action;
+    if (current) action = h("span", {class: "badge info"}, "Current plan");
+    else if (p.free) action = ME.account.has_subscription ? h("button", {class: "btn light small", onclick: openPortal}, "Cancel to Free") : null;
+    else if (!p.available) action = h("span", {class: "muted small"}, "Coming soon");
+    else action = h("button", {class: "btn primary small", onclick: () => changePlan(p.id)}, (ME.account.plan.monthly_quota || 0) < p.monthly_quota ? "Upgrade" : "Switch");
+    return h("div", {class: "plan" + (current ? " cur" : "")}, h("strong", {}, p.name),
+      h("div", {class: "p"}, p.free ? "Free" : "$" + p.price_usd_month, p.free ? null : h("small", {}, "/month")),
+      h("span", {class: "muted small"}, fmt(p.monthly_quota) + " pages a month"), h("div", {style: "margin-top:6px"}, action));
+  });
+  return [
+    holdBanner(),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your plan"),
+        h("dl", {class: "kv"}, h("dt", {}, "Plan"), h("dd", {}, ME.account.plan.name), h("dt", {}, "Status"), h("dd", {}, ME.account.has_subscription ? (ME.account.subscription_status || "active").replace("_", " ") : "Free plan"),
+          h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, day(ME.usage.resets_at))),
+        h("div", {class: "row"}, ME.account.has_subscription ? h("button", {class: "btn", onclick: openPortal}, "Manage billing") : null)),
+      h("div", {class: "card"}, h("h2", {}, "Usage"), usageBlock(ME.usage))),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Plans"), h("p", {class: "muted"}, "One subscription covers the RAMVORA website and API. Upgrades take effect straight away (Stripe charges the difference for the rest of the month). No overage charges, ever."), h("div", {class: "plans"}, plans)),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Billing history"),
+      hist.invoices.length ? h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Invoice"), h("th", {}, "Date"), h("th", {class: "num"}, "Amount"), h("th", {}, "Status"), h("th", {}, ""))),
+        h("tbody", {}, hist.invoices.map(i => h("tr", {}, h("td", {}, i.number || "—"), h("td", {}, i.created ? day(new Date(i.created * 1000).toISOString()) : "—"), h("td", {class: "num"}, money((i.amount_paid || i.amount_due || 0) / 100, i.currency)),
+          h("td", {}, h("span", {class: "badge " + (i.status === "paid" ? "ok" : "grey")}, i.status || "—")), h("td", {}, i.hosted_invoice_url ? h("a", {href: i.hosted_invoice_url, target: "_blank", rel: "noopener"}, "View") : null))))))
+        : h("p", {class: "muted"}, hist.unavailable ? "Billing history is temporarily unavailable." : "No payments yet.")),
+  ];
+};
+
+VIEWS.developer = async () => {
+  const dev = await api("/web/api/developer");
+  const out = h("div", {class: "hidden"});
+  const create = async () => {
+    if (dev.has_key && !confirmBox("Create a new key? Your current key stops working immediately.")) return;
+    try { const d = await api("/web/api/developer/key", {method: "POST"}); out.className = "grid"; out.style.gap = "8px";
+      const copy = h("button", {class: "btn light small", onclick: async () => { try { await navigator.clipboard.writeText(d.api_key); toast("Copied."); } catch (_) { toast("Select the key and copy it."); } }}, "Copy");
+      out.replaceChildren(h("div", {class: "banner warn"}, d.warning), h("div", {class: "keybox"}, d.api_key), h("div", {}, copy)); dev.has_key = true; keyStatus.replaceChildren(h("span", {class: "badge ok"}, "Active")); }
+    catch (e) { toast(e.message); }
+  };
+  const keyStatus = h("span", {}, dev.has_key ? h("span", {class: "badge ok"}, "Active") : h("span", {class: "badge grey"}, "No key yet"));
+  const sample = `curl -X POST ${dev.base_url}/v1/invoices/extract-file \\\n  -H "Authorization: Bearer $RAMVORA_KEY" \\\n  -F "file=@invoice.pdf"`;
+  return [
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "API key"),
+        h("p", {class: "muted"}, "Connect your own software to RAMVORA. The API uses the same plan and the same monthly pages as the website."),
+        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—"),
+          h("dt", {}, "API calls (last hour)"), h("dd", {}, fmt(Object.values(dev.requests_last_hour || {}).reduce((a, b) => a + b, 0)))),
+        h("div", {class: "row"}, h("button", {class: "btn primary", onclick: create}, dev.has_key ? "Create new key" : "Create API key"),
+          dev.has_key ? h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Disable your API key? Software using it will stop working.")) return; await api("/web/api/developer/key/disable", {method: "POST"}); toast("Key disabled."); route(); }}, "Disable key") : null),
+        out, h("p", {class: "muted small"}, "We only store a scrambled copy of your key, so we can't show it again. Keep it secret: anyone with it can use your pages.")),
+      h("div", {class: "card"}, h("h2", {}, "Shared usage"), h("p", {class: "muted"}, "Website and API pages count together."), usageBlock(dev.usage))),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Quick start"), h("pre", {class: "code"}, sample),
+      h("p", {class: "muted"}, "Full reference: ", h("a", {href: dev.docs_url}, "API documentation"), " · ", h("a", {href: "/docs"}, "keys, errors and limits"), " · ", h("a", {href: "/docs/reference"}, "interactive reference"), ".")),
+  ];
+};
+
+// ----------------------------------------------------------------- router
+const TITLES = {overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+async function route() {
+  const [name, arg] = (location.hash.slice(1) || "overview").split("/");
+  const view = VIEWS[name] ? name : "overview";
+  $("title").textContent = TITLES[view] || "RAMVORA";
+  document.title = (TITLES[view] || "Invoice") + " · RAMVORA";
+  $("side").classList.remove("open");
+  if (ME) paintChrome();
+  try {
+    const nodes = await VIEWS[view](arg);
+    $("view").replaceChildren(...[nodes].flat().filter(Boolean));
+  } catch (e) {
+    $("view").replaceChildren(h("div", {class: "card"}, h("h2", {}, "Something went wrong"), h("p", {class: "muted"}, e.message), h("a", {class: "btn light small", href: "#overview"}, "Back to overview")));
+  }
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+$("menu").addEventListener("click", () => $("side").classList.toggle("open"));
+$("signout").addEventListener("click", async () => { try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });
+(async () => { try { await loadMe(); } catch (e) { return; } route(); })();
+</script>
+</body></html>

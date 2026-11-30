@@ -58,9 +58,15 @@
     endpoint: /v1/invoices/extract-text
     label: Try invoice extraction
     placeholder: "Acme Supplies LLC\nInvoice No: INV-1001\nDate: 2026-11-20\nSubtotal: $100.00\nSales Tax: $8.25\nTotal Due: USD 108.25"
-  # Free allowance before paying. Not offered yet: owner decision (see report).
-  free_quota_per_month: null
+  # Approved 2026-11-30: Free plan, 20 pages a month (see plans).
+  free_quota_per_month: 20
   plans:
+    # Free plan: no Stripe price; every new web account starts here.
+    - id: free
+      name: Free
+      price_usd_month: 0
+      monthly_quota: 20
+      quota_env: PLAN_FREE_MONTHLY_LIMIT
     - id: starter
       name: Starter
       price_usd_month: 19

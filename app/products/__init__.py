@@ -28,12 +28,16 @@ class Plan:
     name: str
     price_usd_month: float
     monthly_quota: int
-    stripe_price_env: str
+    stripe_price_env: str | None = None   # None = free plan (no Stripe price)
     quota_env: str | None = None
 
     @property
+    def is_free(self) -> bool:
+        return not self.stripe_price_env
+
+    @property
     def stripe_price_id(self) -> str | None:
-        return os.getenv(self.stripe_price_env) or None
+        return (os.getenv(self.stripe_price_env) or None) if self.stripe_price_env else None
 
     @property
     def quota(self) -> int:
@@ -82,6 +86,14 @@ class Product:
     def plan(self, plan_id: str) -> Plan | None:
         return next((p for p in self.plans if p.id == plan_id), None)
 
+    @property
+    def paid_plans(self) -> tuple[Plan, ...]:
+        return tuple(p for p in self.plans if not p.is_free)
+
+    @property
+    def free_plan(self) -> Plan | None:
+        return next((p for p in self.plans if p.is_free), None)
+
     def public_dict(self) -> dict[str, Any]:
         """What the website and dashboard may show (no env var names)."""
         return {
@@ -91,7 +103,7 @@ class Product:
             "features": list(self.features), "free_quota_per_month": self.free_quota_per_month,
             "purchasable": self.purchasable, "playground": self.playground if self.api_enabled else None,
             "plans": [{"id": p.id, "name": p.name, "price_usd_month": p.price_usd_month,
-                       "monthly_quota": p.quota} for p in self.plans] if self.api_enabled else [],
+                       "monthly_quota": p.quota, "free": p.is_free} for p in self.plans] if self.api_enabled else [],
         }
 
 

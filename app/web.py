@@ -1,0 +1,486 @@
+"""Web app (standalone RAMVORA) server routes: /web/api/*.
+
+Sign-in is a session cookie, never an API key, and these routes are not part of the
+public developer API (excluded from the API reference). Every route that reads or
+changes customer data resolves the account from the session and filters by it.
+
+Protection against cross-site requests: the cookie is SameSite=Lax, and every
+state-changing request from a signed-in browser must also send the X-CSRF-Token
+header that only the RAMVORA page can read (from /web/api/me).
+"""
+from __future__ import annotations
+
+import logging
+import os
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+
+from app import accounts, invoice_store
+from app.email_delivery import send_password_reset_email, send_verification_email
+from app.net import client_ip
+from app.platform import ApiError, quota_for
+from app.products import default_product
+from app.security import (
+    UsageLimitExceeded, get_account, key_scopes, key_usage, requests_by_product, reserve_public_rate_limit,
+    rotate_api_key, disable_account_api_key, delete_customer_local_data, usage_window,
+)
+
+logger = logging.getLogger("invoice_api")
+router = APIRouter(prefix="/web/api", include_in_schema=False)
+COOKIE = "rv_session"
+EMAIL_RE = r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _throttle(subject: str, action: str, limit: int, window: int) -> None:
+    try:
+        reserve_public_rate_limit(subject, action, limit, window)
+    except UsageLimitExceeded as exc:
+        raise ApiError(429, "rate_limited", "Too many attempts. Please wait a few minutes and try again.") from exc
+
+
+def _base_url(request: Request) -> str:
+    return (os.getenv("APP_BASE_URL") or str(request.base_url)).rstrip("/")
+
+
+def _set_cookie(response: Response, request: Request, token: str) -> None:
+    secure = request.url.scheme == "https" or os.getenv("COOKIE_SECURE", "").lower() in {"1", "true", "yes"}
+    response.set_cookie(COOKIE, token, max_age=accounts.SESSION_MAX_DAYS * 86400, httponly=True,
+                        secure=secure, samesite="lax", path="/")
+
+
+def _send(kind: str, user: dict[str, Any], request: Request) -> None:
+    """Email a verify/reset link; failures are logged, never shown (no account enumeration)."""
+    if accounts.recent_token_count(user["id"], kind) >= 5:
+        return
+    token = accounts.issue_email_token(user["id"], kind)
+    path = "/verify" if kind == "verify" else "/reset-password"
+    link = f"{_base_url(request)}{path}?token={token}"
+    try:
+        (send_verification_email if kind == "verify" else send_password_reset_email)(user["email"], link)
+    except Exception as exc:  # email outage must not reveal whether the account exists
+        logger.error("auth_email_failed kind=%s reason=%s", kind, exc)
+
+
+class WebSession(BaseModel):
+    user: dict[str, Any]
+    account: dict[str, Any]
+    csrf: str
+
+
+def current(request: Request) -> WebSession:
+    """Signed-in user + their account. Raises 401 if not signed in."""
+    session = accounts.get_session(request.cookies.get(COOKIE, ""))
+    if not session:
+        raise ApiError(401, "unauthorized", "Please sign in.")
+    user = accounts.get_user(int(session["user_id"]))
+    if not user or not user["email_verified_at"] or not user["account_id"]:
+        raise ApiError(401, "unauthorized", "Please sign in.")
+    account = get_account(int(user["account_id"]))
+    if not account:
+        raise ApiError(401, "unauthorized", "Please sign in.")
+    if request.method not in ("GET", "HEAD") and request.headers.get("x-csrf-token") != session["csrf_token"]:
+        raise ApiError(403, "csrf_failed", "Your session expired. Reload the page and try again.")
+    return WebSession(user=user, account=account, csrf=session["csrf_token"])
+
+
+def _usage(account: dict[str, Any]) -> dict[str, Any]:
+    pid = default_product().id
+    u = key_usage(int(account["id"]), quota_for(account, pid), pid)
+    start, end = usage_window(int(account["id"]))
+    return {**u, "period_start": start, "resets_at": end}
+
+
+def _plan_info(plan_id: str | None) -> dict[str, Any]:
+    plan = default_product().plan(plan_id or "")
+    if not plan:
+        return {"id": plan_id, "name": (plan_id or "Custom").title(), "price_usd_month": None, "monthly_quota": None}
+    return {"id": plan.id, "name": plan.name, "price_usd_month": plan.price_usd_month, "monthly_quota": plan.quota}
+
+
+# --------------------------------------------------------------------------- auth
+
+class SignupBody(BaseModel):
+    email: str = Field(min_length=5, max_length=254, pattern=EMAIL_RE)
+    password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+    name: str | None = Field(default=None, max_length=100)
+
+
+class EmailBody(BaseModel):
+    email: str = Field(min_length=5, max_length=254, pattern=EMAIL_RE)
+
+
+class LoginBody(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+
+
+class TokenBody(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+
+
+class ResetBody(TokenBody):
+    password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+
+
+class ChangePasswordBody(BaseModel):
+    current_password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+    new_password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+
+
+GENERIC_SIGNUP = {"status": "check_email",
+                  "message": "Check your inbox. If this email can be used, we've sent a link to confirm it."}
+
+
+@router.post("/signup")
+def signup(body: SignupBody, request: Request) -> dict[str, str]:
+    _throttle(client_ip(request), "web_signup", 10, 3600)
+    problem = accounts.password_problem(body.password, body.email)
+    if problem:
+        raise ApiError(422, "weak_password", problem)
+    user, created = accounts.create_user(body.email, body.password, body.name)
+    if created or not user["email_verified_at"]:
+        _send("verify", user, request)
+    return GENERIC_SIGNUP  # same answer whether or not the email already has an account
+
+
+@router.post("/resend-verification")
+def resend_verification(body: EmailBody, request: Request) -> dict[str, str]:
+    _throttle(client_ip(request), "web_resend", 10, 3600)
+    user = accounts.get_user_by_email(body.email)
+    if user and not user["email_verified_at"]:
+        _send("verify", user, request)
+    return GENERIC_SIGNUP
+
+
+@router.post("/verify")
+def verify(body: TokenBody, request: Request, response: Response) -> dict[str, Any]:
+    _throttle(client_ip(request), "web_verify", 30, 3600)
+    user_id = accounts.consume_email_token(body.token, "verify")
+    if not user_id:
+        raise ApiError(400, "invalid_link", "This link is invalid or has expired. Sign in to get a new one.")
+    accounts.mark_verified(user_id)
+    raw, csrf = accounts.create_session(user_id)
+    _set_cookie(response, request, raw)
+    return {"status": "verified", "csrf": csrf}
+
+
+@router.post("/login")
+def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
+    _throttle(client_ip(request), "web_login", 30, 600)
+    try:
+        user = accounts.authenticate(body.email, body.password)
+    except accounts.AuthError as exc:
+        status = {"invalid": 401, "locked": 423, "unverified": 403}.get(exc.code, 401)
+        raise ApiError(status, {"unverified": "email_unverified"}.get(exc.code, exc.code), str(exc)) from exc
+    if not user["account_id"]:  # verified before an account existed (should not happen); repair it
+        user = accounts.mark_verified(int(user["id"]))
+    raw, csrf = accounts.create_session(int(user["id"]))
+    _set_cookie(response, request, raw)
+    return {"status": "signed_in", "csrf": csrf}
+
+
+@router.post("/logout")
+def logout(request: Request, response: Response, me: WebSession = Depends(current)) -> dict[str, str]:
+    accounts.delete_session(request.cookies.get(COOKIE, ""))
+    response.delete_cookie(COOKIE, path="/")
+    return {"status": "signed_out"}
+
+
+@router.post("/password/forgot")
+def forgot_password(body: EmailBody, request: Request) -> dict[str, str]:
+    _throttle(client_ip(request), "web_forgot", 10, 3600)
+    user = accounts.get_user_by_email(body.email)
+    if user and user["email_verified_at"]:
+        _send("reset", user, request)
+    return {"status": "check_email", "message": "If an account exists for this email, we've sent a reset link."}
+
+
+@router.post("/password/reset")
+def reset_password(body: ResetBody, request: Request) -> dict[str, str]:
+    _throttle(client_ip(request), "web_reset", 20, 3600)
+    user_id = accounts.consume_email_token(body.token, "reset")
+    if not user_id:
+        raise ApiError(400, "invalid_link", "This link is invalid or has expired. Ask for a new one.")
+    user = accounts.get_user(user_id)
+    problem = accounts.password_problem(body.password, user["email"] if user else "")
+    if problem:
+        raise ApiError(422, "weak_password", problem)
+    accounts.set_password(user_id, body.password)
+    return {"status": "password_changed", "message": "Password changed. Sign in with your new password."}
+
+
+@router.post("/password/change")
+def change_password(body: ChangePasswordBody, request: Request, response: Response,
+                    me: WebSession = Depends(current)) -> dict[str, Any]:
+    if not accounts.verify_password(body.current_password, me.user["password_hash"]):
+        raise ApiError(400, "wrong_password", "Your current password is not correct.")
+    problem = accounts.password_problem(body.new_password, me.user["email"])
+    if problem:
+        raise ApiError(422, "weak_password", problem)
+    accounts.set_password(int(me.user["id"]), body.new_password)  # signs out every session
+    raw, csrf = accounts.create_session(int(me.user["id"]))       # keep this browser signed in
+    _set_cookie(response, request, raw)
+    return {"status": "password_changed", "csrf": csrf}
+
+
+# --------------------------------------------------------------------------- me / profile
+
+@router.get("/me")
+def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
+    acc = me.account
+    product = default_product()
+    return {
+        "user": {"email": me.user["email"], "name": me.user["name"], "email_verified": bool(me.user["email_verified_at"]),
+                 "created_at": me.user["created_at"]},
+        "account": {"plan": _plan_info(acc.get("plan")), "subscription_status": acc.get("subscription_status"),
+                    "has_subscription": bool(acc.get("subscription_id")) and acc.get("subscription_status") in {"active", "trialing", "past_due"},
+                    "on_hold": bool(acc.get("access_hold_reason")), "active": bool(acc.get("active"))},
+        "usage": _usage(acc),
+        "plans": [{"id": p.id, "name": p.name, "price_usd_month": p.price_usd_month, "monthly_quota": p.quota,
+                   "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
+        "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
+        "csrf": me.csrf,
+    }
+
+
+class ProfileBody(BaseModel):
+    name: str = Field(default="", max_length=100)
+
+
+@router.post("/profile")
+def update_profile(body: ProfileBody, me: WebSession = Depends(current)) -> dict[str, str]:
+    accounts.update_name(int(me.user["id"]), body.name)
+    return {"status": "saved"}
+
+
+# --------------------------------------------------------------------------- invoices
+
+def _web_result(text: str) -> dict[str, Any]:
+    """Header fields plus line items, from the same engine the API uses."""
+    from app import main as core
+    result = core.extract_invoice_fields(text)
+    ci = core._commercial_invoice_result(text)
+    result["line_items"] = ci.get("line_items") or []
+    result["line_items_total"] = ci.get("line_items_total")
+    result["line_item_issues"] = [i for i in (ci.get("issues") or []) if str(i.get("field", "")).startswith("line_items")]
+    if result["line_item_issues"] or any(item.get("fields_needing_review") for item in result["line_items"]):
+        result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | {"line_items"})
+    return result
+
+
+@router.post("/invoices")
+async def upload_invoice(file: UploadFile = File(...), me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import main as core
+    from fastapi import HTTPException
+    from app.main import enforce_account_access
+    enforce_account_access(me.account)
+    try:
+        doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload")
+    except invoice_store.StorageNotConfigured as exc:
+        logger.error("results_storage_unconfigured")
+        raise ApiError(503, "unavailable", "Uploads are temporarily unavailable. Please try again later.") from exc
+    filename = os.path.basename(file.filename or "upload")[:200]
+    try:
+        result = await core._extract_upload(file, me.account, _web_result, default_product().id)
+    except HTTPException as exc:
+        if exc.status_code == 429 and "limit" in str(exc.detail).lower():
+            invoice_store.delete_documents(int(me.account["id"]), [doc_id])
+            raise ApiError(429, "quota_exceeded",
+                           "You've used all the pages in your plan this month. Upgrade to keep processing invoices.") from exc
+        invoice_store.fail_document(doc_id, str(exc.detail))
+        raise
+    except Exception:
+        invoice_store.fail_document(doc_id, "Processing failed.")
+        raise
+    pages = int((result.get("source") or {}).get("pages") or 1)
+    invoice_store.complete_document(doc_id, result, filename, pages)
+    return invoice_store.get_document(int(me.account["id"]), doc_id)
+
+
+@router.get("/invoices")
+def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_length=100),
+                  status: str = Query("", pattern="^(|processing|done|failed)$"),
+                  review: str = Query("", pattern="^(|flagged|clear)$"), currency: str = Query("", max_length=3),
+                  date_from: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                  date_to: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                  limit: int = Query(25, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    return invoice_store.list_documents(int(me.account["id"]), q=q, status=status, review=review, currency=currency,
+                                        date_from=date_from, date_to=date_to, limit=limit, offset=offset)
+
+
+@router.get("/invoices/{doc_id}")
+def get_invoice(doc_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    doc = invoice_store.get_document(int(me.account["id"]), doc_id)
+    if not doc:
+        raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
+    return doc
+
+
+def _file_response(body: str, filename: str, media: str) -> PlainTextResponse:
+    return PlainTextResponse(body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
+
+def _export(docs: list[dict[str, Any]], fmt: str, stem: str) -> PlainTextResponse:
+    if fmt == "json":
+        return _file_response(invoice_store.export_json(docs), f"{stem}.json", "application/json")
+    if fmt == "items_csv":
+        return _file_response(invoice_store.export_items_csv(docs), f"{stem}-line-items.csv", "text/csv; charset=utf-8")
+    return _file_response(invoice_store.export_csv(docs), f"{stem}.csv", "text/csv; charset=utf-8")
+
+
+@router.get("/invoices/{doc_id}/download")
+def download_invoice(doc_id: str, format: str = Query("json", pattern="^(json|csv|items_csv)$"),
+                     me: WebSession = Depends(current)) -> PlainTextResponse:
+    doc = invoice_store.get_document(int(me.account["id"]), doc_id)
+    if not doc or doc["status"] != "done":
+        raise ApiError(404, "not_found", "That invoice result was not found.")
+    return _export([doc], format, f"ramvora-{doc_id[:8]}")
+
+
+class ExportBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    format: str = Field(pattern="^(json|csv|items_csv)$")
+
+
+@router.post("/invoices/export")
+def export_invoices(body: ExportBody, me: WebSession = Depends(current)) -> PlainTextResponse:
+    docs = invoice_store.get_documents(int(me.account["id"]), body.ids)
+    if not docs:
+        raise ApiError(404, "not_found", "None of the selected results are available to export.")
+    return _export(docs, body.format, f"ramvora-export-{len(docs)}")
+
+
+class DeleteBody(BaseModel):
+    ids: list[str] | None = Field(default=None, max_length=200)
+    all: bool = False
+
+
+@router.post("/invoices/delete")
+def delete_invoices(body: DeleteBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    if body.all:
+        deleted = invoice_store.delete_documents(int(me.account["id"]), None)
+    else:
+        deleted = invoice_store.delete_documents(int(me.account["id"]), body.ids or [])
+    return {"status": "deleted", "deleted": deleted}
+
+
+# --------------------------------------------------------------------------- developer access
+
+@router.get("/developer")
+def developer(request: Request, me: WebSession = Depends(current)) -> dict[str, Any]:
+    acc = me.account
+    issued = acc.get("key_issued")
+    return {
+        "has_key": issued is None or bool(issued),  # NULL = key issued the old way (API customers)
+        "scopes": sorted(key_scopes(acc)),
+        "requests_last_hour": requests_by_product(int(acc["id"])),
+        "usage": _usage(acc),
+        "base_url": _base_url(request),
+        "docs_url": "/docs/" + default_product().docs_slug,
+    }
+
+
+@router.post("/developer/key")
+def create_developer_key(me: WebSession = Depends(current)) -> dict[str, str]:
+    from app.main import enforce_account_access
+    enforce_account_access(me.account)
+    try:
+        raw = rotate_api_key(int(me.account["id"]))
+    except ValueError as exc:
+        raise ApiError(409, "conflict", str(exc)) from exc
+    return {"api_key": raw, "warning": "Copy this key now. It is shown only once. Any previous key stopped working."}
+
+
+@router.post("/developer/key/disable")
+def disable_developer_key(me: WebSession = Depends(current)) -> dict[str, str]:
+    disable_account_api_key(int(me.account["id"]))
+    return {"status": "disabled"}
+
+
+# --------------------------------------------------------------------------- billing
+
+class PlanBody(BaseModel):
+    plan: str = Field(min_length=2, max_length=40)
+
+
+@router.post("/billing/checkout")
+def web_checkout(body: PlanBody, request: Request, me: WebSession = Depends(current)) -> dict[str, str]:
+    from app.billing import create_account_checkout
+    try:
+        return {"checkout_url": create_account_checkout(me.account, me.user["email"], body.plan, _base_url(request))}
+    except LookupError as exc:
+        raise ApiError(409, "has_subscription", str(exc)) from exc
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    except RuntimeError as exc:
+        logger.error("web_checkout_unavailable reason=%s", exc)
+        raise ApiError(503, "unavailable", "Checkout is temporarily unavailable. Please try again later.") from exc
+
+
+@router.post("/billing/change-plan")
+def web_change_plan(body: PlanBody, request: Request, me: WebSession = Depends(current)) -> dict[str, str]:
+    from app.billing import change_account_plan, create_account_checkout
+    try:
+        result = change_account_plan(me.account, body.plan)
+        if result["action"] == "checkout":
+            return {"action": "checkout", "checkout_url": create_account_checkout(me.account, me.user["email"], body.plan, _base_url(request))}
+        return result
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    except (RuntimeError, LookupError) as exc:
+        logger.error("web_change_plan_failed reason=%s", exc)
+        raise ApiError(503, "unavailable", "Plan changes are temporarily unavailable. Please try again later.") from exc
+
+
+@router.post("/billing/portal")
+def web_portal(request: Request, me: WebSession = Depends(current)) -> dict[str, str]:
+    from app.billing import create_portal_session
+    try:
+        return {"portal_url": create_portal_session(me.account, _base_url(request) + "/app#billing")}
+    except ValueError as exc:
+        raise ApiError(409, "no_subscription", "You don't have a paid subscription yet. Choose a plan first.") from exc
+    except RuntimeError as exc:
+        logger.error("web_portal_unavailable reason=%s", exc)
+        raise ApiError(503, "unavailable", "The billing portal is temporarily unavailable.") from exc
+
+
+@router.get("/billing/history")
+def web_billing_history(me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app.billing import billing_history
+    try:
+        return {"invoices": billing_history(me.account)}
+    except Exception as exc:
+        logger.error("billing_history_failed reason=%s", exc)
+        return {"invoices": [], "unavailable": True}
+
+
+# --------------------------------------------------------------------------- account deletion
+
+class DeleteAccountBody(BaseModel):
+    password: str = Field(min_length=1, max_length=accounts.MAX_PASSWORD)
+    confirm: str = Field(pattern="^DELETE$")
+
+
+@router.post("/account/delete")
+def delete_account(body: DeleteAccountBody, response: Response, me: WebSession = Depends(current)) -> dict[str, Any]:
+    if not accounts.verify_password(body.password, me.user["password_hash"]):
+        raise ApiError(400, "wrong_password", "Your password is not correct.")
+    customer_id = me.account.get("stripe_customer_id")
+    if customer_id:
+        from app.billing import cancel_customer_subscriptions
+        try:
+            cancel_customer_subscriptions(str(customer_id))
+        except Exception as exc:
+            logger.exception("account_delete_cancel_failed")
+            raise ApiError(503, "unavailable", "We couldn't cancel your subscription, so nothing was deleted. "
+                                               "Please try again or contact support.") from exc
+    deleted = delete_customer_local_data(int(me.account["id"]))
+    response.delete_cookie(COOKIE, path="/")
+    return {"status": "deleted", "records_deleted": deleted,
+            "note": "Stripe keeps payment records as the law requires. Encrypted backups expire on their normal schedule."}

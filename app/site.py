@@ -146,11 +146,11 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 <nav class="nav" aria-label="Main">
 <details><summary>Products &#9662;</summary><div class="menu">{menu}</div></details>
 {nav("/pricing", "Pricing", "pricing", "hide-sm")}{nav("/docs", "Docs", "docs")}
-{nav("/dashboard", "Dashboard", "dashboard", "cta")}
+{nav("/login", "Sign in", "login", "hide-sm")}{nav("/signup", "Start free", "signup", "cta")}
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
-<span><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
+<span><a href="/dashboard">API key dashboard</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
 </div></footer>
 <script>{FORMS_JS}{script}</script></body></html>"""
     return HTMLResponse(doc)
@@ -172,19 +172,22 @@ def product_card(product: Product) -> str:
 
 
 def plans_html(product: Product, *, with_form: bool = True) -> str:
+    """Plan cards. Every plan starts with a RAMVORA account (one account covers the web app and the API)."""
     if not product.purchasable:
         return ""
-    cards = "".join(
-        f'<div class="plan"><strong>{esc(p.name)}</strong><div class="price">${p.price_usd_month:g}<small>/month</small></div>'
-        f'<div class="muted">{p.quota:,} {esc(product.usage_unit)} per month</div>'
-        + (f'<button class="btn primary" name="plan" value="{esc(p.id)}">Choose {esc(p.name)}</button>' if with_form else "")
-        + "</div>" for p in product.plans)
-    if not with_form:
-        return f'<div class="plans">{cards}</div>'
-    return (f'<form data-checkout="{esc(product.id)}" data-plan="{esc(product.plans[0].id)}">'
-            f'<div style="display:flex;margin-top:14px"><input style="flex:1" name="email" type="email" autocomplete="email" '
-            f'placeholder="Work email for your API key" aria-label="Email address" required></div>'
-            f'<div class="plans">{cards}</div><div class="status" role="status"></div></form>')
+    cards = []
+    for p in product.plans:
+        price = "Free" if p.is_free else f"${p.price_usd_month:g}"
+        per = "" if p.is_free else "<small>/month</small>"
+        href = "/signup" if p.is_free else f"/signup?plan={esc(p.id)}"
+        label = "Start free" if p.is_free else f"Choose {esc(p.name)}"
+        cards.append(f'<div class="plan"><strong>{esc(p.name)}</strong><div class="price">{price}{per}</div>'
+                     f'<div class="muted">{p.quota:,} {esc(product.usage_unit)} per month</div>'
+                     + (f'<a class="btn primary" href="{href}" style="display:block;text-align:center;margin-top:12px">{label}</a>' if with_form else "")
+                     + "</div>")
+    note = ('<p class="muted" style="margin:12px 0 0;font-size:14px">One subscription covers the RAMVORA web app '
+            'and the API, with one shared monthly allowance. No overage charges.</p>') if with_form else ""
+    return f'<div class="plans">{"".join(cards)}</div>{note}'
 
 
 def waitlist_form(product: Product) -> str:
@@ -214,9 +217,9 @@ def home(request: Request):
     body = f"""<section class="hero"><div class="inner">
 <p class="eyebrow">RAMVORA platform</p>
 <h1>APIs that read business documents for you.</h1>
-<p class="lead">Invoices, receipts, supplier bills: send the document, get clean data back, with
-anything uncertain flagged for a person to check. One account, one API key, one bill for every product.</p>
-<div class="actions"><a class="btn primary" href="/pricing">Get an API key</a><a class="btn ghost" href="/docs">Read the docs</a></div>
+<p class="lead">Upload an invoice in your browser, or send it from your own software. Get clean data back,
+with anything uncertain flagged for a person to check. Free to start: 20 pages a month, no card needed.</p>
+<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
 </div></section>
 <main><div class="inner">
 <p class="section-title">Products</p>
@@ -241,8 +244,9 @@ def product_page(product_id: str):
                   f'available yet. Leave your email and we&rsquo;ll tell you when it opens. No account needed.</p>'
                   f'{waitlist_form(product)}</div>')
     else:
-        action = (f'<div class="card" id="get-key"><h2>Get an API key</h2><p class="muted">Pick a plan. Payment is '
-                  f'handled by Stripe and your key is emailed to you straight away.</p>{plans_html(product)}</div>')
+        action = (f'<div class="card" id="get-key"><h2>Start using {esc(product.name)}</h2><p class="muted">Create a free '
+                  f'account and upload invoices in your browser, or connect your software with an API key. Upgrade any time; '
+                  f'payments are handled by Stripe.</p>{plans_html(product)}</div>')
     example = ""
     if product.example_request:
         example = (f'<div class="card"><h2>Example</h2><p class="muted">Request</p><pre>{esc(product.example_request.strip())}</pre>'
@@ -252,7 +256,7 @@ def product_page(product_id: str):
     body = f"""<section class="hero"><div class="inner">
 <p class="eyebrow">{esc(product.name)} {badge(product)}</p>
 <h1>{esc(product.tagline)}</h1><p class="lead">{esc(product.summary)}</p>
-<div class="actions">{'<a class="btn primary" href="#get-key">Get an API key</a>' if product.purchasable else ''}
+<div class="actions">{'<a class="btn primary" href="/signup">Start free</a>' if product.purchasable else ''}
 <a class="btn ghost" href="/docs/{esc(product.docs_slug)}">Documentation</a></div>
 </div></section>
 <main><div class="inner split">
@@ -377,3 +381,132 @@ def not_found() -> HTMLResponse:
                     '<p class="muted">That page does not exist. <a href="/">Go to the home page</a>.</p></div></div></main>')
     response.status_code = 404
     return response
+
+
+# --------------------------------------------------------------------------- sign-in pages (standalone web app)
+
+AUTH_CSS = """
+.auth{min-height:calc(100vh - 160px);display:grid;place-items:center;padding:40px 0}
+.auth .card{width:min(440px,100%);padding:30px}
+.auth h1{font-size:26px;letter-spacing:-.02em;color:var(--ink);margin:0 0 6px}
+.auth form{display:grid;gap:12px;margin-top:18px}
+.auth label{display:grid;gap:6px;font-size:14px;font-weight:600;color:var(--ink)}
+.auth input{width:100%}
+.auth .btn{width:100%;text-align:center}
+.auth .alt{font-size:14px;color:var(--steel);margin-top:14px;text-align:center}
+.auth .msg{border-radius:10px;padding:10px 12px;font-size:14px;display:none}
+.auth .msg.show{display:block}.auth .msg.ok{background:#E6F6EE;color:#137A4B}.auth .msg.err{background:#FDECEA;color:#B42318}
+.auth .hint{font-size:12.5px;color:var(--steel);font-weight:400}
+"""
+
+AUTH_JS = r"""
+const q=new URLSearchParams(location.search);
+async function api(path,body){const r=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){const e=new Error((d.error&&d.error.message)||"Something went wrong. Please try again.");e.code=d.error&&d.error.code;throw e}return d}
+function show(el,text,ok){el.textContent=text;el.className="msg show "+(ok?"ok":"err")}
+function busy(btn,on,label){btn.disabled=on;if(label)btn.textContent=label}
+function remember(){try{const p=q.get("plan");if(p)localStorage.setItem("rv-plan",p)}catch(e){}}
+"""
+
+
+def _auth_page(title: str, body: str, script: str) -> HTMLResponse:
+    html_body = f'<main><div class="inner auth"><div class="card">{body}</div></div></main>'
+    response = page(f"{title} · RAMVORA", f"<style>{AUTH_CSS}</style>" + html_body, script=AUTH_JS + script)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("/signup")
+def signup_page():
+    body = """<h1>Create your RAMVORA account</h1>
+<p class="muted">Free to start: 20 invoice pages a month. No card needed.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate>
+<label>Work email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<label>Name <span class="hint">(optional)</span><input id="name" name="name" autocomplete="name" maxlength="100"></label>
+<label>Password <span class="hint">At least 10 characters</span><input id="password" name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+<button class="btn primary" id="go">Create account</button>
+</form>
+<div id="sent" hidden><p>We sent a confirmation link to <strong id="sent-to"></strong>. Open it to finish creating your account. The link works for 24 hours.</p>
+<button class="btn light" id="resend" type="button">Send the link again</button></div>
+<p class="alt">Already have an account? <a href="/login">Sign in</a></p>
+<p class="alt" style="font-size:12.5px">By creating an account you agree to the <a href="/legal/terms">Terms</a> and <a href="/legal/privacy">Privacy Policy</a>.</p>"""
+    script = r"""remember();
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+f.addEventListener("submit",async e=>{e.preventDefault();const email=f.email.value.trim();
+ if(!email||!f.password.value){show(msg,"Enter your email and a password.",false);return}
+ busy(go,true,"Creating account…");
+ try{await api("/web/api/signup",{email,password:f.password.value,name:f.name.value.trim()||null});
+  f.hidden=true;document.getElementById("sent-to").textContent=email;document.getElementById("sent").hidden=false;show(msg,"Check your inbox.",true)}
+ catch(err){show(msg,err.message,false)}finally{busy(go,false,"Create account")}});
+document.getElementById("resend").addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:document.getElementById("sent-to").textContent});show(msg,"Sent again. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
+    return _auth_page("Create account", body, script)
+
+
+@router.get("/login")
+def login_page():
+    body = """<h1>Sign in</h1><p class="muted">Welcome back to RAMVORA.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate>
+<label>Email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+<button class="btn primary" id="go">Sign in</button>
+</form>
+<button class="btn light" id="resend" type="button" hidden style="margin-top:10px">Send the confirmation link again</button>
+<p class="alt"><a href="/forgot-password">Forgot your password?</a></p>
+<p class="alt">New to RAMVORA? <a href="/signup">Create a free account</a></p>"""
+    script = r"""remember();
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go"),rs=document.getElementById("resend");
+if(q.get("reset")==="1")show(msg,"Password changed. Sign in with your new password.",true);
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Signing in…");rs.hidden=true;
+ try{await api("/web/api/login",{email:f.email.value.trim(),password:f.password.value});location.href="/app"}
+ catch(err){show(msg,err.message,false);if(err.code==="email_unverified")rs.hidden=false}finally{busy(go,false,"Sign in")}});
+rs.addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:f.email.value.trim()});show(msg,"Sent. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
+    return _auth_page("Sign in", body, script)
+
+
+@router.get("/verify")
+def verify_page():
+    body = """<h1>Confirming your email…</h1><div class="msg" id="msg" role="status"></div>
+<p class="alt" id="next" hidden><a class="btn primary" href="/login">Go to sign in</a></p>"""
+    script = r"""const token=q.get("token");history.replaceState(null,"","/verify");
+const msg=document.getElementById("msg");
+(async()=>{if(!token){show(msg,"This link is incomplete. Open the link from your email again.",false);document.getElementById("next").hidden=false;return}
+ try{await api("/web/api/verify",{token});document.querySelector("h1").textContent="Email confirmed";show(msg,"Your account is ready. Opening your dashboard…",true);
+  setTimeout(()=>location.href="/app",900)}
+ catch(err){document.querySelector("h1").textContent="This link didn't work";show(msg,err.message,false);document.getElementById("next").hidden=false}})();"""
+    return _auth_page("Confirm email", body, script)
+
+
+@router.get("/forgot-password")
+def forgot_page():
+    body = """<h1>Reset your password</h1><p class="muted">Enter your email and we'll send a reset link. It works for 30 minutes.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate><label>Email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<button class="btn primary" id="go">Send reset link</button></form>
+<p class="alt"><a href="/login">Back to sign in</a></p>"""
+    script = r"""const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Sending…");
+ try{const d=await api("/web/api/password/forgot",{email:f.email.value.trim()});show(msg,d.message,true)}catch(err){show(msg,err.message,false)}finally{busy(go,false,"Send reset link")}});"""
+    return _auth_page("Reset password", body, script)
+
+
+@router.get("/reset-password")
+def reset_page():
+    body = """<h1>Choose a new password</h1><div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate><label>New password <span class="hint">At least 10 characters</span><input id="password" name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+<button class="btn primary" id="go">Save new password</button></form>
+<p class="alt"><a href="/forgot-password">Need a new link?</a></p>"""
+    script = r"""const token=q.get("token");history.replaceState(null,"","/reset-password");
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+if(!token){show(msg,"This link is incomplete. Ask for a new reset link.",false);f.hidden=true}
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Saving…");
+ try{await api("/web/api/password/reset",{token,password:f.password.value});location.href="/login?reset=1"}catch(err){show(msg,err.message,false)}finally{busy(go,false,"Save new password")}});"""
+    return _auth_page("New password", body, script)
+
+
+@router.get("/app")
+def customer_app():
+    response = FileResponse(_STATIC / "app.html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+

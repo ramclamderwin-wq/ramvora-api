@@ -34,8 +34,13 @@ customer's behalf.
 
 ## 2. Documents you upload
 
-Uploaded files and text are processed **in memory** to produce the result and are **not stored**
-after the request completes. Extracted results are returned to you and are not kept by the API.
+Uploaded files and text are processed **in memory** to produce the result. **Original files are never
+stored**: they are discarded when processing finishes.
+
+- **Through the API:** extracted results are returned to you and are not kept.
+- **Through the RAMVORA web app:** the extracted result (not the file) is **saved, encrypted**, so you
+  can find, review and export it later. Each saved result is **deleted automatically 90 days** after
+  processing, and you can delete any result, or all of them, at any time from your account.
 Application logs record request metadata (time, path, status code), **not** document contents, API
 keys or payment details.
 
@@ -76,13 +81,23 @@ It would be enabled only after customer notice and any required consent, and add
 
 | Data | Retention |
 |---|---|
-| Uploaded documents and extracted results | Not stored (processed in memory) |
+| Uploaded documents (original files) | Never stored (processed in memory) |
+| Extracted results, API | Not stored |
+| Extracted results, web app | Saved encrypted; deleted automatically after 90 days, or earlier by you |
+| Web app sign-in sessions | Up to 30 days; deleted when you sign out or change your password |
+| Email confirmation and password-reset links | 24 hours and 30 minutes, single use |
 | Request timestamps used for rate limiting | About 1 hour, then deleted automatically |
 | Public rate-limit events (e.g. invalid key attempts) | About 24 hours, then deleted automatically |
 | Recovery codes | Expire after 10 minutes |
 | Account, usage and billing-event records | While the account exists; deleted when you delete the account (except as below) |
 | Admin audit log | [PERIOD, e.g. 2 years]: currently kept indefinitely |
 | Encrypted backups | Server copies: 7 daily, 4 weekly, 12 monthly. Off-site copies: deleted automatically after 400 days |
+
+> **Reviewer note (backups and the 90-day rule):** saved web-app results are deleted from the live
+> database after 90 days or when the customer deletes them, but a copy can remain inside encrypted
+> backups until those backups expire (currently up to 400 days off-site, 12 months on the server).
+> Backups are encrypted with a separate key and used only for disaster recovery. Owner decision
+> pending: shorten backup retention to 90 days so deletion is complete everywhere within 90 days.
 | Stripe payment records | Kept by Stripe as required by law |
 
 **Deleted accounts in backups:** after deletion, an account's records can remain inside encrypted

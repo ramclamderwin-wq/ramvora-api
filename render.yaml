@@ -58,6 +58,12 @@ services:
         value: /var/data/backups
       - key: BACKUP_ENCRYPTION_KEY
         sync: false
+      # Web app: encrypts saved invoice results (Fernet key, kept apart from the database).
+      - key: RESULTS_ENCRYPTION_KEY
+        sync: false
+      # Public address used in confirmation and password-reset emails.
+      - key: APP_BASE_URL
+        sync: false
       - key: BACKUP_S3_BUCKET
         sync: false
       - key: BACKUP_S3_ENDPOINT_URL
