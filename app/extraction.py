@@ -417,28 +417,128 @@ _NOT_A_NAME = re.compile(
     r"|\d[.,]\d{2}\b", re.I)
 
 
+_DOC_TITLE = re.compile(
+    r"\b(?:tax\s+invoice|commercial\s+invoice|proforma\s+invoice|pro\s*forma|invoice|credit\s+note|credit\s+memo|"
+    r"debit\s+note|statement(?:\s+of\s+account)?|receipt|factura|facture|rechnung|gutschrift|nota\s+de\s+cr[eé]dito|"
+    r"avoir|fattura|original|copy|duplicate)\b", re.I)
+_COMPANY_END = re.compile(
+    r"(?:\b(?:llc|l\.l\.c\.|ltd\.?|limited|inc\.?|incorporated|corp\.?|corporation|co\.?|company|plc|llp|lp|"
+    r"gmbh(?:\s*&\s*co\.?\s*kg)?|kg|ag|ug|e\.?k\.?|sarl|s\.a\.r\.l\.|sas|sa|s\.a\.|sl|s\.l\.|srl|s\.r\.l\.|spa|s\.p\.a\.|"
+    r"bv|b\.v\.|nv|n\.v\.|oy|ab|as|a/s|aps|pte\.?(?:\s+ltd\.?)?|pty\.?(?:\s+ltd\.?)?|\(pty\)\s*ltd\.?|cc|"
+    r"s\.?\s*de\s+r\.?\s*l\.?|s\.?a\.?\s*de\s+c\.?v\.?|ltda\.?|eirl|sac|bhd|sdn\.?\s*bhd\.?|kk|trading|enterprises|group)\s*\.?)$",
+    re.I)
+_POSTCODE_CITY = re.compile(
+    r"^(?:\d{4,6}\s+[A-Za-zÀ-ÿ' .-]+|[A-Za-zÀ-ÿ' .-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?|"
+    r"[A-Za-zÀ-ÿ' .-]+,?\s+\d{4,6}|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})$")
+_CONTACT = re.compile(r"@|https?://|www\.|\b(?:tel|phone|fax|mobile|cell|email|e-mail)\b|\+\d|\(\d{2,4}\)\s*\d", re.I)
+_ID_LINE = re.compile(r"\b(?:vat|gst|tax|ust|abn|ein|tin|nif|cif|rfc|siret|kvk|reg|registration|company)\b.{0,15}(?:no|nr|number|id|#|:)",
+                      re.I)
+
+
+def _segments(line: str) -> list[str]:
+    """Columns of a layout line (3+ spaces apart), each with doubled text collapsed
+    ("Acme Ltd Acme Ltd" -> "Acme Ltd": bold PDF text is often stored twice)."""
+    out = []
+    for seg in re.split(r"\s{3,}", line.strip()):
+        seg = seg.strip(" |\t")
+        words = seg.split()
+        half = len(words) // 2
+        if len(words) % 2 == 0 and half and words[:half] == words[half:]:
+            seg = " ".join(words[:half])
+        if seg:
+            out.append(seg)
+    return out
+
+
+def _looks_like_address_or_contact(seg: str) -> bool:
+    return bool(_ADDRESS_LINE.match(seg) or _POSTCODE_CITY.match(seg) or _CONTACT.search(seg)
+                or _ID_LINE.search(seg) or re.match(r"^\d", seg))
+
+
 def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
     for line in lines[:15]:
         labelled = _SUPPLIER_LABEL.match(line)
         if labelled:
-            value = labelled.group(1).strip(" |\t")
+            value = _segments(labelled.group(1))[0] if _segments(labelled.group(1)) else ""
             # Two-column layouts OCR as "Seller: Client:"; the value is a label, not a name.
             if value and not _PARTY_LABEL.match(value) and not re.fullmatch(r"[\w .]{1,20}:", value):
                 return value[:160]
             return None
-    # 2. Otherwise the first plausible line near the top (the letterhead), never a buyer line.
-    ignored = re.compile(
-        r"\b(invoice|factura|receipt|statement|tax invoice|bill to|ship to|date|"
-        r"invoice number|invoice no|invoice #|page \d+)\b", re.I
-    )
-    for line in lines[:10]:
-        if _PARTY_LABEL.match(line) or _ADDRESS_LINE.match(line) or _NOT_A_NAME.search(line):
-            continue
-        candidate = line.strip(" |\t")
-        if len(candidate) >= 2 and not ignored.search(candidate):
-            if not re.fullmatch(r"[-=*_ ]+", candidate):
-                return candidate[:160]
+
+    # 2. The buyer's block ("Bill To:", "Ship To:", "Customer:" ... and the lines under it)
+    #    is never the supplier: remember its names and skip its column.
+    buyer_names: set[str] = set()
+    buyer_rows: dict[int, int] = {}          # line index -> how many leading segments belong to the buyer
+    for i, line in enumerate(lines[:30]):
+        segs = _segments(line)
+        for j, seg in enumerate(segs):
+            m = _PARTY_LABEL.match(seg)
+            if not m:
+                continue
+            rest = re.sub(r"^[\s:;.\-]+", "", seg[m.end():]).strip()
+            if rest:
+                buyer_names.add(rest.lower())
+            buyer_rows[i] = max(buyer_rows.get(i, 0), j + 1)
+            # the next lines of the same block (until a line that is clearly something else)
+            for k in range(i + 1, min(i + 5, len(lines))):
+                nxt = _segments(lines[k])
+                if not nxt or _DOC_TITLE.search(nxt[0]) or _SUPPLIER_LABEL.match(nxt[0]):
+                    break
+                name_line = not rest and k == i + 1 and not _looks_like_address_or_contact(nxt[0])
+                if name_line:
+                    buyer_names.add(nxt[0].lower())
+                elif not _looks_like_address_or_contact(nxt[0]) and (
+                        not re.fullmatch(r"[A-Za-zÀ-ÿ' .-]{2,30}", nxt[0]) or _COMPANY_END.search(nxt[0])):
+                    break                      # not the buyer's address (or city) any more
+                buyer_rows[k] = max(buyer_rows.get(k, 0), 1)
+                if _ID_LINE.search(nxt[0]):
+                    break
+
+    # 3. Score every remaining segment near the top: the letterhead company name wins.
+    domains = {re.sub(r"[^a-z0-9]", "", d.lower()) for d in re.findall(r"[\w.+-]+@([\w-]+)\.", "\n".join(lines[:30]))}
+    best: tuple[float, str] | None = None
+    first_seen = False
+    for i, line in enumerate(lines[:25]):
+        segs = _segments(line)
+        for j, seg in enumerate(segs):
+            if j < buyer_rows.get(i, 0):
+                continue
+            cand = _DOC_TITLE.sub(" ", seg)
+            cand = re.sub(r"\s+", " ", cand).strip(" -|:,.#")
+            if len(cand) < 3 or cand.lower() in buyer_names:
+                continue
+            if (_PARTY_LABEL.match(cand) or _NOT_A_NAME.search(cand) or _looks_like_address_or_contact(cand)
+                    or not re.search(r"[A-Za-zÀ-ÿ]{2}", cand) or len(cand.split()) > 9):
+                continue
+            alpha = [w for w in cand.split() if re.match(r"[A-Za-zÀ-ÿ]", w)
+                     and w.lower() not in ("and", "of", "de", "the", "du", "des", "la", "le", "y", "et", "und", "for")]
+            if alpha and sum(w[0].islower() for w in alpha) * 2 > len(alpha):
+                continue                       # a sentence, not a name
+            score = 0.0
+            if not first_seen:
+                score += 2.5                   # the first name-like line outside the buyer block: letterhead position
+                first_seen = True
+            if _COMPANY_END.search(cand):
+                score += 6
+            words = cand.split()
+            if len(words) >= 2:
+                score += 1
+            squashed = re.sub(r"[^a-z0-9]", "", cand.lower())
+            if any(len(d) >= 4 and (d[:6] in squashed or squashed[:6] in d) for d in domains):
+                score += 4
+            nxt = _segments(lines[i + 1]) if i + 1 < len(lines) else []
+            if any(_ADDRESS_LINE.match(n) or re.match(r"^\d+\s+\w", n) for n in nxt[:2]):
+                score += 2                     # a street address right under it: a letterhead
+            if seg != cand:
+                score += 1                     # shares its line with the document title
+            score -= 0.15 * i
+            if cand.isupper() and len(words) == 1 and len(cand) <= 4:
+                score -= 3                     # logo initials such as "NW"
+            if best is None or score > best[0]:
+                best = (score, cand)
+    if best and best[0] >= 2.5:
+        return best[1][:160]
     return None
 
 
