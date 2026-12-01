@@ -489,7 +489,22 @@ VIEWS.developer = async () => {
 
 // ----------------------------------------------------------------- router
 const TITLES = {overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+// The app is one page: moving between sections never reloads it, so a tab left open across
+// an update would keep showing the old version. Check the running build (at most once a
+// minute) and reload when it has changed.
+let BUILD = null, BUILD_CHECKED = 0;
+async function reloadIfUpdated() {
+  if (Date.now() - BUILD_CHECKED < 60000) return false;
+  BUILD_CHECKED = Date.now();
+  try {
+    const r = await fetch("/health", {cache: "no-store"}); const b = (await r.json()).commit || null;
+    if (BUILD === null) { BUILD = b; return false; }
+    if (b && b !== BUILD) { location.reload(); return true; }
+  } catch (_) {}
+  return false;
+}
 async function route() {
+  if (await reloadIfUpdated()) return;
   const [name, arg] = (location.hash.slice(1) || "overview").split("/");
   const view = VIEWS[name] ? name : "overview";
   $("title").textContent = TITLES[view] || "RAMVORA";
@@ -505,6 +520,7 @@ async function route() {
   window.scrollTo(0, 0);
 }
 window.addEventListener("hashchange", route);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reloadIfUpdated(); });
 $("menu").addEventListener("click", () => $("side").classList.toggle("open"));
 $("signout").addEventListener("click", async () => { try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });
 (async () => { try { await loadMe(); } catch (e) { return; } route(); })();
