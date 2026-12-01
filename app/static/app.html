@@ -539,6 +539,9 @@ async function route() {
   window.scrollTo(0, 0);
 }
 window.addEventListener("hashchange", route);
+// The browser's Back button can restore an old snapshot of this page (back/forward cache), e.g. after
+// returning from the Stripe billing portal. Plan and billing details must never come from a snapshot.
+window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reloadIfUpdated(); });
 $("menu").addEventListener("click", () => $("side").classList.toggle("open"));
 $("signout").addEventListener("click", async () => { try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });

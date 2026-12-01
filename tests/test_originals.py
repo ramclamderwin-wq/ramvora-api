@@ -159,3 +159,13 @@ def test_pages_and_previews_are_never_served_from_a_stale_cache(env):
     c = register(env)
     doc = upload(c).json()
     assert "no-store" in c.get(f"/web/api/invoices/{doc['id']}/preview").headers["cache-control"]
+
+
+def test_back_button_never_shows_an_old_snapshot_of_the_app(env):
+    """Staging test 2026-12-01: after the Stripe portal, the browser's Back button restored an
+    hour-old snapshot of /app (plan "Professional" while Stripe had Business). The page must
+    reload itself when it is restored from the back/forward cache."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    html = TestClient(app).get("/app", headers={"Accept": "text/html"}).text
+    assert 'addEventListener("pageshow"' in html and "e.persisted" in html and "location.reload()" in html
