@@ -69,7 +69,7 @@ def test_corpus_fields(name):
     assert got == expected
     # Every case reconciles, so none should carry an arithmetic warning.
     assert not any("does not equal" in warning for warning in result["warnings"])
-    assert result["review_required"] is True
+    assert result["review_required"] is bool(result["fields_needing_review"])  # only flagged with a concrete reason
 
 
 def test_due_date_is_never_used_as_invoice_date():
@@ -124,4 +124,4 @@ def test_complete_consistent_invoice_has_no_priority_review_fields():
     text, _ = CORPUS["us_dot_decimal"]
     result = extract_invoice_fields(text)
     assert result["fields_needing_review"] == []
-    assert result["review_required"] is True  # still always reviewed by a person
+    assert result["review_required"] is bool(result["fields_needing_review"])  # only flagged with a concrete reason

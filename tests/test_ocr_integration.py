@@ -48,7 +48,7 @@ def test_tesseract_reads_invoice_photo_and_fields():
     assert result["fields"]["invoice_number"] == "TEST-2026-105"
     assert result["fields"]["total"] == "108.00"
     assert result["fields"]["currency"] == "USD"
-    assert result["review_required"] is True
+    assert result["review_required"] is bool(result["fields_needing_review"])  # only flagged with a concrete reason
 
 
 def test_tesseract_reads_scanned_pdf():

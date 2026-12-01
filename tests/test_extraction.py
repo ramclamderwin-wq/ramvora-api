@@ -28,7 +28,7 @@ Grand Total: $1,080.00
         "total": "1080.00",
     }
     assert not result["warnings"]
-    assert result["review_required"] is True
+    assert result["review_required"] is bool(result["fields_needing_review"])  # only flagged with a concrete reason
     assert result["confidence_type"] == "not_available_not_calibrated"
 
 

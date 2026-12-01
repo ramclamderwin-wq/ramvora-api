@@ -18,10 +18,12 @@ _CURRENCY_CODES = {
     "CLP", "ARS", "UYU",
 }
 # Local currency symbols written before an amount ("N$ 498.00", "R 5 081,30", "K 1,250.00").
-_LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z])N\$\s*[(-]?\d"), "NAD"),
-                  (re.compile(r"(?<![A-Za-z$])R\s?[(-]?\d"), "ZAR"),
-                  (re.compile(r"(?<![A-Za-z])K\s?[(-]?\d"), "ZMW"),
-                  (re.compile(r"(?<![A-Za-z])KSh\s?[(-]?\d"), "KES"),
+# A money amount: has cents ("1 234,50", "24471.14") - so SKUs and sizes ("80R22.5") never count.
+_MONEY_AFTER = r"\s?[(-]?\d[\d,. ']*[.,]\d{2}(?!\d)"
+_LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z0-9/.])N\$" + _MONEY_AFTER), "NAD"),
+                  (re.compile(r"(?<![A-Za-z0-9/.$])R" + _MONEY_AFTER), "ZAR"),
+                  (re.compile(r"(?<![A-Za-z0-9/.])K" + _MONEY_AFTER), "ZMW"),
+                  (re.compile(r"(?<![A-Za-z0-9/.])KSh" + _MONEY_AFTER), "KES"),
                   (re.compile(r"₦\s?\d"), "NGN"), (re.compile(r"(?<![A-Za-z])GH₵|₵\s?\d"), "GHS")]
 # Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
 # DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
@@ -149,7 +151,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
         rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
-        rf"(?=(?:BZ\$|{_CODES})\s*[(+-]?\d|(?:N\$|US\$|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
+        rf"(?=(?:BZ\$|{_CODES})\s*(?:N\$|US\$|R|K|[$€£])?\s*[(+-]?\d|(?:N\$|US\$|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
     lines = text.splitlines()
@@ -209,7 +211,8 @@ _SPACED_INT = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d]|[.,]\d)")
 _SPACED_LABELS = {
     "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva)\b)", re.I),
     "subtotal": re.compile(r"^\s*sub\s*total\b", re.I),
-    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|hst|pst|iva|mwst|ust|tva|tps|tvq|btw)(?![A-Za-z])", re.I),
+    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|hst|pst|iva|mwst|ust|tva|tps|tvq|btw)(?![A-Za-z])"
+                      r"(?!\.?\s*(?:-?\s*id|no\b|nr\b|number|reg|registration|#|code|point|invoice|exempt))", re.I),
 }
 
 
@@ -746,8 +749,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     elif re.search(r"\bBZ\$", amount_context, re.I):
         currency = "BZD"
     else:
+        # A code glued to digits without cents is a product code ("COP120 Copy paper"), not money.
         attached = re.search(
-            r"(?<![A-Za-z])(" + "|".join(sorted(_CURRENCY_CODES)) + r")\s*(?=[(+-]?\d)", amount_context)
+            r"(?<![A-Za-z0-9])(" + "|".join(sorted(_CURRENCY_CODES)) + r")(?:\s+[(+-]?\d|\s*(?=[(+-]?\d[\d,. ']*[.,]\d{2}(?!\d)))",
+            amount_context)
         local = next((code for pattern, code in _LOCAL_SYMBOLS if pattern.search(amount_context)), None)
         if attached:
             currency = attached.group(1).upper()
@@ -871,9 +876,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         "confidence": confidence,
         "confidence_type": "not_available_not_calibrated",
         "warnings": warnings,
-        "review_required": True,
-        # Fields that are missing, ambiguous or inconsistent. Every result still
-        # needs human review; these need it most.
+        # True only when there is a concrete reason (a key field missing, guessed, ambiguous,
+        # possibly cut off, or amounts that don't add up). Results should still be checked
+        # against the original before they are relied on.
+        "review_required": bool(review_fields),
         "fields_needing_review": sorted(review_fields),
         "extraction_metadata": {
             "method": "rule_based_text_extraction",

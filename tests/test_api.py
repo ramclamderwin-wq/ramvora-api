@@ -65,7 +65,7 @@ Total: 108.00"""},
     assert body["fields"]["invoice_number"] == "AC-10"
     assert body["fields"]["total"] == "108.00"
     assert body["source"]["type"] == "text"
-    assert body["review_required"] is True
+    assert body["review_required"] is bool(body["fields_needing_review"])  # only flagged with a concrete reason
 
 
 def test_usage_counts_successful_extraction(client):
