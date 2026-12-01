@@ -114,3 +114,15 @@ def test_lost_decimal_point_flagged_with_one_other_decimal_amount():
     only other amount with decimals is the tax."""
     r = extract("Acme Ltd\nInvoice No: INV-21\nTOTAL #46377 USD\nTAX:VAT (5.80%): 26.14 USD")
     assert "total" in r["fields_needing_review"] and any("without a decimal point" in w for w in r["warnings"])
+
+
+@pytest.mark.parametrize("junk", ["Property range", "ID 5898-554", "EN Y", "BILL_TO", "YA 4 ¡PJ", "¿AS", "COMMERCIAL INV"])
+def test_non_name_supplier_text_is_returned_as_empty(junk):
+    """QA addendum 7: values like 'Property range' or 'ID 5898-554' were returned as the supplier."""
+    r = extract(f"{junk}\nInvoice No: INV-50\nTotal: USD 10.00")
+    assert r["fields"]["supplier_name"] is None and "supplier_name" in r["fields_needing_review"]
+
+
+@pytest.mark.parametrize("name", ["Buchanan and Sons", "Foster, Wells and Martin", "Global Trade 01", "Wolds Workshop Supplies ple"])
+def test_real_names_without_a_company_ending_still_count(name):
+    assert extract(f"{name}\nInvoice No: INV-51\nTotal: USD 10.00")["fields"]["supplier_name"] == name

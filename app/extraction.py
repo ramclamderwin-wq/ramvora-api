@@ -581,6 +581,51 @@ def _looks_like_address_or_contact(seg: str) -> bool:
                 or _ID_LINE.search(seg) or re.match(r"^\d", seg))
 
 
+_NAME_JOINERS = {"and", "of", "de", "the", "du", "des", "la", "le", "y", "et", "und", "for", "&", "van", "von", "da", "di"}
+
+
+def _looks_like_a_name(cand: str) -> bool:
+    """A company or person name: capitalised words, no digits or codes, no web/e-mail text,
+    not a fragment ('EN Y', 'DO At'), not form labels ('BILL_TO'), not OCR noise ('YA 4 ¡PJ')."""
+    if re.search(r"_|@|www\.?|\.(?:com|org|net|io|co)\b|\b(?:ID|GSTIN|VAT|TIN|EIN|ABN)\b", cand, re.I):
+        return False
+    if not _plausible_text(cand):
+        return False
+    # ID-like codes ("5898-554", "O4AROPO98743125", "6Y9M7d-435"); a plain number in a name is fine.
+    if re.search(r"\d{3,}[-/]\d|\b(?=\w*\d)(?=\w*[A-Za-z])\w{6,}\b", cand):
+        return False
+    if re.search(r"[^\w\s&.,'’()\-À-ÿ]", cand):
+        return False
+    words = [w.strip(".,'’()-") for w in cand.split()]
+    alpha = [w for w in words if w and w.lower() not in _NAME_JOINERS and not w.isdigit()]
+    if not alpha or sum(len(w) for w in alpha) < 6:
+        return False
+    lower = [i for i, w in enumerate(alpha) if not w[0].isupper()]
+    # A short lowercase last word after capitalised ones is an OCR-garbled ending ("Supplies ple").
+    if lower and not (lower == [len(alpha) - 1] and len(alpha) >= 3 and len(alpha[-1]) <= 3):
+        return False
+    if sum(len(w) for w in alpha) / len(alpha) < 3:
+        return False
+    if len(alpha) == 1 and alpha[0].isupper() and len(alpha[0]) <= 4:
+        return False
+    return True
+
+
+def _plausible_text(cand: str) -> bool:
+    """Never web/e-mail text, ID codes or OCR noise, and at least one real word of 3+ letters
+    before any company ending - even when the candidate ends like a company."""
+    if re.search(r"@|www\.?|\.(?:com|org|net|io)\b|\b(?:ID|GSTIN)\b|\d{3,}[-/]\d", cand, re.I):
+        return False
+    # address pieces ("... Apt. 384", "Springfield, MD 2... US") and a cut-off title ("COMMERCIAL INV")
+    if re.search(r"\b(?:apt|suite|unit|ste)\.?\s*\d|,\s*[A-Z]{2}\b[^,]*\bUS$|\bINV\b", cand):
+        return False
+    if re.search(r"[^\w\s&.,'’()\-À-ÿ]", cand):
+        return False
+    core = _COMPANY_END.sub("", cand).strip(" ,.")
+    words = [w for w in re.findall(r"[A-Za-zÀ-ÿ]+", core) if w.lower() not in _NAME_JOINERS]
+    return any(len(w) >= 3 and w[0].isupper() for w in words) and sum(w[0].isupper() for w in words) * 2 >= len(words)
+
+
 def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
     for line in lines[:15]:
@@ -667,6 +712,11 @@ def _supplier_raw(lines: list[str]) -> str | None:
                 score += 2                     # a street address right under it: a letterhead
             if seg != cand:
                 score += 1                     # shares its line with the document title
+            strong = bool(_COMPANY_END.search(cand)) or score >= 6
+            if not strong and not _looks_like_a_name(cand):
+                continue                       # only position speaks for it, and it doesn't read as a name
+            if strong and not _plausible_text(cand):
+                continue                       # a company ending can't rescue noise ("¿AS", "sft oc ES AG")
             score -= 0.15 * i
             if cand.isupper() and len(words) == 1 and len(cand) <= 4:
                 score -= 3                     # logo initials such as "NW"
