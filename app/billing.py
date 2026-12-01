@@ -534,13 +534,45 @@ def change_account_plan(account: dict[str, Any], plan_id: str) -> dict[str, str]
                  if str((i.get("price") or {}).get("id")) in signup_prices), None)
     if item is None:
         raise RuntimeError("Could not find the current plan on the Stripe subscription.")
-    client.v1.subscriptions.update(str(subscription_id), params={
-        "items": [{"id": item["id"], "price": new_price}],
-        "proration_behavior": "create_prorations",
-        "metadata": {"plan": plan_id, "account_id": str(account["id"]), "source": "web"},
+    meta = {"plan": plan_id, "account_id": str(account["id"]), "source": "web"}
+    current_plan = str(account.get("plan") or "")
+    upgrade = current_plan not in DEFAULT_LIMITS or _monthly_limit(plan_id) > _monthly_limit(current_plan)
+    schedule_id = sub.get("schedule")
+    if schedule_id:
+        # A downgrade is already scheduled for the end of the month: this change replaces it.
+        client.v1.subscription_schedules.release(str(schedule_id))
+    if upgrade:
+        # Owner decision 2026-12-01: upgrades charge the price difference immediately. With
+        # pending_if_incomplete the new plan only applies once that payment succeeds, so a failed
+        # card can't get the bigger allowance for free.
+        client.v1.subscriptions.update(str(subscription_id), params={
+            "items": [{"id": item["id"], "price": new_price}],
+            "proration_behavior": "always_invoice",
+            "payment_behavior": "pending_if_incomplete",
+        })
+        client.v1.subscriptions.update(str(subscription_id), params={"metadata": meta})
+        return {"action": "updated", "plan": plan_id,
+                "message": "Upgraded. The price difference for the rest of this month has been charged; your new "
+                           "allowance appears as soon as Stripe confirms the payment (usually seconds)."}
+    # Downgrades take effect at the end of the month already paid for (no refund); the current
+    # allowance stays until then. A subscription schedule switches the price at renewal.
+    period_end = item.get("current_period_end") or sub.get("current_period_end")
+    current_price = str((item.get("price") or {}).get("id"))
+    schedule = client.v1.subscription_schedules.create(params={"from_subscription": str(subscription_id)})
+    phases = schedule.get("phases") or []
+    start = phases[0].get("start_date") if phases else sub.get("current_period_start")
+    client.v1.subscription_schedules.update(str(schedule["id"]), params={
+        "end_behavior": "release",
+        "phases": [
+            {"items": [{"price": current_price, "quantity": 1}], "start_date": start, "end_date": period_end,
+             "metadata": {"plan": current_plan, "account_id": str(account["id"]), "source": "web"}},
+            {"items": [{"price": new_price, "quantity": 1}], "proration_behavior": "none", "metadata": meta},
+        ],
     })
-    return {"action": "updated", "plan": plan_id,
-            "message": "Plan change requested. Your new allowance appears as soon as Stripe confirms it (usually seconds)."}
+    when = datetime.fromtimestamp(int(period_end), tz=timezone.utc).strftime("%B %-d, %Y") if period_end else "the end of this billing month"
+    effective = datetime.fromtimestamp(int(period_end), tz=timezone.utc).date().isoformat() if period_end else ""
+    return {"action": "scheduled", "plan": plan_id, "effective_at": effective,
+            "message": f"Your plan changes to {plan.name} on {when}. You keep your current plan and allowance until then; no refund is due."}
 
 
 def billing_history(account: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:

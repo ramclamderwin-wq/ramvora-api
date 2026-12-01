@@ -282,6 +282,8 @@ class FakeStripe:
 
             def create(self, params=None):
                 outer.calls.append((self.name, "create", params))
+                if self.name == "schedules":
+                    return {"id": "sub_sched_1", "phases": [{"start_date": 1764547200}]}
                 return SimpleNamespace(url="https://checkout.stripe.test/s", id="cs_1")
 
             def retrieve(self, rid):
@@ -292,12 +294,16 @@ class FakeStripe:
                 outer.calls.append((self.name, "update", params))
                 return {}
 
+            def release(self, rid, params=None):
+                outer.calls.append((self.name, "release", rid))
+                return {}
+
             def list(self, params=None):
                 outer.calls.append((self.name, "list", params))
                 return {"data": [{"number": "INV-1", "status": "paid", "amount_paid": 1900, "currency": "usd"}]}
 
         self.v1 = SimpleNamespace(checkout=SimpleNamespace(sessions=Svc("checkout")), subscriptions=Svc("subscriptions"),
-                                  invoices=Svc("invoices"))
+                                  invoices=Svc("invoices"), subscription_schedules=Svc("schedules"))
         self.subscription = {"status": "active", "items": {"data": [{"id": "si_1", "price": {"id": "price_starter"}}]},
                              "current_period_start": 1764547200, "current_period_end": 1767225600}
 
@@ -346,8 +352,11 @@ def test_change_plan_updates_the_existing_subscription(stripe_env):
     attach_subscription_to_account(account_id, "starter", "cus_1", "sub_1", 1000, None, None)
     r = c.post("/web/api/billing/change-plan", json={"plan": "professional"})
     assert r.status_code == 200 and r.json()["action"] == "updated"
-    upd = [x for x in stripe_env.fake.calls if x[1] == "update"][-1][2]
-    assert upd["items"] == [{"id": "si_1", "price": "price_pro"}] and upd["proration_behavior"] == "create_prorations"
+    price_change = [x for x in stripe_env.fake.calls if x[1] == "update" and "items" in (x[2] or {})][-1][2]
+    # Owner decision 2026-12-01: an upgrade charges the difference now, and only applies once paid.
+    assert price_change["items"] == [{"id": "si_1", "price": "price_pro"}]
+    assert price_change["proration_behavior"] == "always_invoice" and price_change["payment_behavior"] == "pending_if_incomplete"
+    assert "charged" in r.json()["message"]
     assert c.post("/web/api/billing/change-plan", json={"plan": "free"}).json()["action"] == "portal"
     assert c.post("/web/api/billing/checkout", json={"plan": "business"}).status_code == 409   # already subscribed
     hist = c.get("/web/api/billing/history").json()["invoices"]
@@ -414,3 +423,33 @@ def test_database_uses_wal_and_old_usage_rows_are_purged(env):
     purge_expired()
     with _connect() as conn:
         assert conn.execute("SELECT COUNT(*) n FROM api_usage").fetchone()["n"] == 0
+
+
+
+def test_downgrade_waits_for_the_end_of_the_paid_month(stripe_env):
+    from app.security import attach_subscription_to_account, get_account
+    c = register(stripe_env)
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users").fetchone()["account_id"]
+    attach_subscription_to_account(account_id, "professional", "cus_1", "sub_1", 5000, None, None)
+    stripe_env.fake.subscription = {"status": "active", "items": {"data": [{"id": "si_1", "price": {"id": "price_pro"},
+                                    "current_period_end": 1767225600}]}, "current_period_start": 1764547200}
+    r = c.post("/web/api/billing/change-plan", json={"plan": "starter"})
+    assert r.status_code == 200 and r.json()["action"] == "scheduled" and "no refund" in r.json()["message"]
+    calls = stripe_env.fake.calls
+    assert not [x for x in calls if x[0] == "subscriptions" and x[1] == "update"]       # price not changed now
+    phases = [x for x in calls if x[0] == "schedules" and x[1] == "update"][-1][2]["phases"]
+    assert phases[0]["items"][0]["price"] == "price_pro" and phases[0]["end_date"] == 1767225600
+    assert phases[1]["items"][0]["price"] == "price_starter" and phases[1]["proration_behavior"] == "none"
+    assert get_account(account_id)["monthly_limit"] == 5000                                # allowance kept until then
+
+
+def test_upgrading_replaces_a_pending_downgrade(stripe_env):
+    from app.security import attach_subscription_to_account
+    c = register(stripe_env)
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users").fetchone()["account_id"]
+    attach_subscription_to_account(account_id, "starter", "cus_1", "sub_1", 1000, None, None)
+    stripe_env.fake.subscription = dict(stripe_env.fake.subscription, schedule="sub_sched_9")
+    assert c.post("/web/api/billing/change-plan", json={"plan": "business"}).json()["action"] == "updated"
+    assert ("schedules", "release", "sub_sched_9") in stripe_env.fake.calls
