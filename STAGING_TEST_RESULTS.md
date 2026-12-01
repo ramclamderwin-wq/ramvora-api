@@ -136,7 +136,7 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 64 | Password reset by email: link works once, old password refused, new password works | PASS |
 | 65 | Two accounts: second account gets 404 for the first account's result (read, download, export), delete affects 0, request without CSRF header refused (403) | PASS |
 | 66 | Review fixes live: '100 200' totals flagged; /health requires database and OCR engine | PASS |
-| 67 | Pay with test card, upgrade/downgrade, declined card, cancel back to Free | PENDING: the owner will complete the Stripe test payment later (this environment cannot open Stripe's payment pages) |
+| 67 | Pay with test card, upgrade/downgrade, declined card, cancel back to Free | Payment PASS (tests 85-87); upgrade/decline/cancel PENDING (test 88) |
 
 ### Review addendum (30 Nov 2026, deploy of `bb3485b`)
 
@@ -169,6 +169,15 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 82 | Original invoice kept and shown (`67cf996`) | PASS: same bytes back, preview, signed-out 401, gone after delete; reviewer confirmed |
 | 83 | Pages revalidate, previews not cached (`30a8840`) | PASS (automated test; staging serves `Cache-Control: no-cache` on pages) |
 | 84 | Benchmark spot-check on staging: clean-us-many-line-items, clean-za-code-zebra, currency-nad-1 | PASS: supplier, invoice number, date, currency and total all match the answer keys (were: address as supplier, 739.28 for 11,739.28, USD for NAD) |
+
+### Stripe test payment (1 Dec 2026, build `59c0981`)
+
+| # | Test | Result |
+| --- | --- | --- |
+| 85 | Owner pays Starter from Plan & billing (Stripe TEST mode) | PASS: checkout `cs_test_...` complete and paid, USD 19.00 "RAMVORA Starter", subscription active, metadata account_id 18 / plan starter / source web |
+| 86 | Webhooks reach staging and are processed | PASS: Stripe shows 0 pending webhooks; staging log shows 2 x `POST /v1/billing/webhook` 200 OK at 18:03 UTC |
+| 87 | Account shows the paid plan | PASS (owner): Plan & billing shows Starter, 1,000 pages |
+| 88 | Upgrade / declined card / cancel to Free on staging | PENDING (owner clicks; covered by automated tests) |
 
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
