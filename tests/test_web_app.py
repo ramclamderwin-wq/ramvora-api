@@ -453,3 +453,17 @@ def test_upgrading_replaces_a_pending_downgrade(stripe_env):
     stripe_env.fake.subscription = dict(stripe_env.fake.subscription, schedule="sub_sched_9")
     assert c.post("/web/api/billing/change-plan", json={"plan": "business"}).json()["action"] == "updated"
     assert ("schedules", "release", "sub_sched_9") in stripe_env.fake.calls
+
+
+def test_repeated_plan_change_is_not_sent_to_stripe_twice(stripe_env):
+    """Staging, 1 Dec 2026: an upgrade request arrived twice 0.6 s apart (double-click)."""
+    from app.security import attach_subscription_to_account
+    c = register(stripe_env)
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users").fetchone()["account_id"]
+    attach_subscription_to_account(account_id, "professional", "cus_1", "sub_1", 5000, None, None)
+    # Stripe already moved to Business; our record still says Professional until the webhook lands.
+    stripe_env.fake.subscription = {"status": "active", "items": {"data": [{"id": "si_1", "price": {"id": "price_biz"}}]}}
+    r = c.post("/web/api/billing/change-plan", json={"plan": "business"})
+    assert r.status_code == 200 and "already" in r.json()["message"]
+    assert not [x for x in stripe_env.fake.calls if x[1] in ("update",) and x[0] == "subscriptions"]

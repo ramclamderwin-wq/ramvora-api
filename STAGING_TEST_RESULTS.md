@@ -178,7 +178,8 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 86 | Webhooks reach staging and are processed | PASS: Stripe shows 0 pending webhooks; staging log shows 2 x `POST /v1/billing/webhook` 200 OK at 18:03 UTC |
 | 87 | Account shows the paid plan | PASS (owner): Plan & billing shows Starter, 1,000 pages |
 | 88 | Upgrade Starter -> Professional from Plan & billing | PASS: same subscription now USD 49 Professional (metadata plan professional); staging log: change-plan 200 at 18:07:56, webhook 200 at 18:07:57. Note: proration is "create_prorations", so the ~USD 30 difference is added to the next invoice, not charged now (owner decision pending) |
-| 89 | Declined card / cancel to Free on staging | PENDING (owner clicks; covered by automated tests) |
+| 89 | Upgrade Professional -> Business after the "charge now" change (`38c4b8e`) | PASS: invoice AHT3ROTD-0002 USD 99.97 paid immediately (Business remaining 148.94 - unused Professional 48.97); webhooks 200; plan shows Business. Found: the request arrived twice 0.6 s apart (double-click) - Stripe charged once; now guarded in the page and on the server |
+| 90 | Declined card / cancel to Free on staging | PENDING (owner clicks; covered by automated tests) |
 
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP

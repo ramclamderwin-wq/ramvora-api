@@ -534,6 +534,9 @@ def change_account_plan(account: dict[str, Any], plan_id: str) -> dict[str, str]
                  if str((i.get("price") or {}).get("id")) in signup_prices), None)
     if item is None:
         raise RuntimeError("Could not find the current plan on the Stripe subscription.")
+    if str((item.get("price") or {}).get("id")) == str(new_price):
+        # Stripe already has this plan (e.g. a repeated click before our record caught up): nothing to do.
+        return {"action": "updated", "plan": plan_id, "message": "You are already on that plan."}
     meta = {"plan": plan_id, "account_id": str(account["id"]), "source": "web"}
     current_plan = str(account.get("plan") or "")
     upgrade = current_plan not in DEFAULT_LIMITS or _monthly_limit(plan_id) > _monthly_limit(current_plan)

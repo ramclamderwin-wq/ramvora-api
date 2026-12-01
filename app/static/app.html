@@ -420,7 +420,13 @@ VIEWS.account = async () => {
 };
 
 async function openPortal() { try { location.href = (await api("/web/api/billing/portal", {method: "POST"})).portal_url; } catch (e) { toast(e.message); } }
+let PLAN_CHANGE_BUSY = false;
 async function changePlan(planId) {
+  // One request at a time: a double-click must never send two plan changes.
+  if (PLAN_CHANGE_BUSY) return;
+  PLAN_CHANGE_BUSY = true;
+  document.querySelectorAll(".plans button").forEach(b => { b.disabled = true; });
+  setTimeout(() => { PLAN_CHANGE_BUSY = false; document.querySelectorAll(".plans button").forEach(b => { b.disabled = false; }); }, 6000);
   try {
     const d = ME.account.has_subscription ? await api("/web/api/billing/change-plan", {method: "POST", json: {plan: planId}}) : await api("/web/api/billing/checkout", {method: "POST", json: {plan: planId}});
     try { localStorage.removeItem("rv-plan"); } catch (_) {}
@@ -451,7 +457,7 @@ VIEWS.billing = async () => {
           h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, day(ME.usage.resets_at))),
         h("div", {class: "row"}, ME.account.has_subscription ? h("button", {class: "btn", onclick: openPortal}, "Manage billing") : null)),
       h("div", {class: "card"}, h("h2", {}, "Usage"), usageBlock(ME.usage))),
-    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Plans"), h("p", {class: "muted"}, "One subscription covers the RAMVORA website and API. Upgrades take effect straight away (Stripe charges the difference for the rest of the month). No overage charges, ever."), h("div", {class: "plans"}, plans)),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Plans"), h("p", {class: "muted"}, "One subscription covers the RAMVORA website and API. Upgrades take effect straight away (Stripe charges the difference for the rest of the month). Downgrades start at the end of the month you've already paid for; you keep your current allowance until then. No overage charges, ever."), h("div", {class: "plans"}, plans)),
     h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Billing history"),
       hist.invoices.length ? h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Invoice"), h("th", {}, "Date"), h("th", {class: "num"}, "Amount"), h("th", {}, "Status"), h("th", {}, ""))),
         h("tbody", {}, hist.invoices.map(i => h("tr", {}, h("td", {}, i.number || "—"), h("td", {}, i.created ? day(new Date(i.created * 1000).toISOString()) : "—"), h("td", {class: "num"}, money((i.amount_paid || i.amount_due || 0) / 100, i.currency)),
