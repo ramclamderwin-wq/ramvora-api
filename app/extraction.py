@@ -12,7 +12,17 @@ _CURRENCY_CODES = {
     "PAB", "DOP", "JMD", "TTD",
     # Three-decimal currencies (1 dinar = 1,000 fils/millimes): amounts keep 3 decimals.
     "KWD", "BHD", "OMR", "JOD", "TND",
+    # Southern/eastern/western Africa and others seen on trade invoices.
+    "ZAR", "NAD", "ZMW", "BWP", "KES", "NGN", "GHS", "MUR", "UGX", "TZS", "MZN", "AED", "SAR", "QAR", "CNY",
+    "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "ILS", "THB", "MYR", "IDR", "PHP", "KRW", "TWD", "VND", "PEN",
+    "CLP", "ARS", "UYU",
 }
+# Local currency symbols written before an amount ("N$ 498.00", "R 5 081,30", "K 1,250.00").
+_LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z])N\$\s*[(-]?\d"), "NAD"),
+                  (re.compile(r"(?<![A-Za-z$])R\s?[(-]?\d"), "ZAR"),
+                  (re.compile(r"(?<![A-Za-z])K\s?[(-]?\d"), "ZMW"),
+                  (re.compile(r"(?<![A-Za-z])KSh\s?[(-]?\d"), "KES"),
+                  (re.compile(r"₦\s?\d"), "NGN"), (re.compile(r"(?<![A-Za-z])GH₵|₵\s?\d"), "GHS")]
 # Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
 # DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
 TAX_LABELS = (r"(?:sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
@@ -719,17 +729,19 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         currency = "BZD"
     else:
         attached = re.search(
-            r"(?<![A-Za-z])(" + "|".join(sorted(_CURRENCY_CODES)) + r")\s*(?=[(+-]?\d)",
-            amount_context, re.I
-        )
+            r"(?<![A-Za-z])(" + "|".join(sorted(_CURRENCY_CODES)) + r")\s*(?=[(+-]?\d)", amount_context)
+        local = next((code for pattern, code in _LOCAL_SYMBOLS if pattern.search(amount_context)), None)
         if attached:
             currency = attached.group(1).upper()
+        elif local:
+            currency = local
         elif "€" in amount_context:
             currency = "EUR"
         elif "£" in amount_context:
             currency = "GBP"
         else:
-            currency_match = re.search(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text, re.I)
+            # Codes are printed in capitals: case-sensitive, so "Copperline" or "cop" is never COP.
+            currency_match = re.search(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text)
             if currency_match:
                 currency = currency_match.group(1).upper()
             elif "$" in amount_context:
@@ -737,6 +749,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                 # it is read as USD by default (DOLLAR_SIGN_CURRENCY, "" to disable) and the
                 # field is always flagged for confirmation: an inference, never a silent guess.
                 dollar_default = os.getenv("DOLLAR_SIGN_CURRENCY", "USD").strip().upper()
+                if re.search(r"\+264|\.na\b|\bNamibia\b|\bWindhoek\b", text):
+                    dollar_default = "NAD"      # a '$' on a Namibian invoice is the Namibian dollar
                 if dollar_default:
                     currency = dollar_default
                     currency_inferred = True
