@@ -393,7 +393,7 @@ def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSess
         logger.exception("preview_failed")
         raise ApiError(422, "unreadable", "A preview of this file could not be made. Download the original instead.") from exc
     return Response(out.getvalue(), media_type="image/png", headers={
-        "Cache-Control": "private, max-age=300", "X-Page-Count": str(page_count), "X-Content-Type-Options": "nosniff"})
+        "Cache-Control": "private, no-store", "X-Page-Count": str(page_count), "X-Content-Type-Options": "nosniff"})
 
 
 def _file_response(body: str, filename: str, media: str) -> PlainTextResponse:

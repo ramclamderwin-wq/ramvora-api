@@ -821,6 +821,10 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     is_page = response.headers.get("content-type", "").startswith("text/html")
+    if is_page:
+        # Pages change with every deploy (wording, scripts): the browser must check for a new
+        # copy each time instead of showing an old one from its cache.
+        response.headers.setdefault("Cache-Control", "no-cache")
     # Website pages get a strict policy. The interactive reference (Swagger/ReDoc)
     # loads its scripts from a CDN, so it keeps FastAPI's defaults.
     if is_page and request.url.path not in ("/docs/reference", "/docs/redoc") \

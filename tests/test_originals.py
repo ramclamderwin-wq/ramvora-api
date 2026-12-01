@@ -145,3 +145,17 @@ def test_older_database_gains_the_new_columns(tmp_path, monkeypatch):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(invoice_documents)")}
         assert {"original_type", "original_bytes"} <= cols
         assert conn.execute("SELECT COUNT(*) FROM invoice_documents").fetchone()[0] == 1
+
+
+def test_pages_and_previews_are_never_served_from_a_stale_cache(env):
+    """QA addendum 3: after a deploy browsers showed the old /app (old privacy text), and a
+    preview stayed viewable from the browser cache after signing out."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    anon = TestClient(app)
+    for path in ("/app", "/", "/pricing", "/signup", "/login"):
+        r = anon.get(path, headers={"Accept": "text/html"})
+        assert r.status_code == 200 and "no-cache" in r.headers["cache-control"] or "no-store" in r.headers["cache-control"], path
+    c = register(env)
+    doc = upload(c).json()
+    assert "no-store" in c.get(f"/web/api/invoices/{doc['id']}/preview").headers["cache-control"]
