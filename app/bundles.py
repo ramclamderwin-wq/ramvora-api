@@ -55,7 +55,9 @@ def _norm_number(value: str | None) -> str | None:
 
 
 def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFacts:
-    fields = (extractor(text).get("fields") or {}) if text.strip() else {}
+    result = extractor(text) if text.strip() else {}
+    fields = result.get("fields") or {}
+    is_statement = (result.get("extraction_metadata") or {}).get("document_type") == "statement"
     page_of = _PAGE_OF.search(text)
     return PageFacts(
         number=_norm_number(fields.get("invoice_number")),
@@ -65,7 +67,7 @@ def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFac
         has_header=bool(fields.get("supplier_name") or fields.get("invoice_date")),
         continued=bool(_CONTINUED.search(text)) or bool(page_of and int(page_of.group(1)) > 1),
         page_of=(int(page_of.group(1)), int(page_of.group(2))) if page_of else None,
-        statement=bool(_STATEMENT.search(text)),
+        statement=is_statement or bool(_STATEMENT.search(text)),
     )
 
 
@@ -86,8 +88,10 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
             # A statement after an invoice is a separate document.
             new = True
         elif f.statement and current.statement:
-            # A statement lists many invoice numbers; never cut it on those.
-            new = False
+            # A statement lists many invoice numbers; never cut it on those. A statement from
+            # another supplier (not a continuation page) is a separate document.
+            new = bool(not f.continued and f.supplier and current.supplier
+                       and f.supplier.lower() != current.supplier.lower())
         elif f.continued:
             new = False
             if new_number and current_number:

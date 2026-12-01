@@ -776,6 +776,18 @@ def _no_decimal_amount_fields(segment_text: str) -> list[str]:
     return out
 
 
+_STATEMENT_TITLE = re.compile(r"^(?:customer\s+)?(?:statement(?:\s+of\s+account)?|account\s+statement)$", re.I)
+_INVOICE_TITLE = re.compile(r"^(?:tax\s+)?invoice$|^credit\s+(?:note|memo)$", re.I)
+
+
+def _is_statement(column_text: str) -> bool:
+    """A document titled STATEMENT (a heading on its own, or a column of its own) and not INVOICE."""
+    segments = [seg.strip() for line in column_text.splitlines() for seg in re.split(r"\s{3,}", line) if seg.strip()]
+    # An invoice title is a heading in capitals ("TAX INVOICE"); a statement's table rows start with "Invoice".
+    return (any(_STATEMENT_TITLE.match(seg) for seg in segments)
+            and not any(_INVOICE_TITLE.match(seg) and seg.isupper() for seg in segments))
+
+
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     text = _clean_text(raw_text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -1048,6 +1060,11 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                         + ", ".join(no_decimals) + "); the decimal point may have been lost in reading. Check it.")
 
     document_type = "invoice"
+    if _is_statement(column_text):
+        # A statement of account lists invoices and a balance; it is not an invoice to post.
+        document_type = "statement"
+        warnings.append("This looks like a statement of account, not an invoice: the total is the account "
+                        "balance, and the invoices it lists are not read one by one.")
     if re.search(r"\b(?:credit\s+(?:note|memo)|nota\s+de\s+cr[eé]dito)\b", text, re.I) or (
         total is not None and Decimal(total) < 0
     ):

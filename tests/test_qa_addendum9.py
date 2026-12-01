@@ -211,3 +211,20 @@ def test_allowance_reset_date_is_the_utc_calendar_day():
     assert 'const resetDay = iso' in html and 'timeZone: "UTC"' in html
     assert "day(u.resets_at)" not in html.replace("resetDay(u.resets_at)", "")
     assert "day(ME.usage.resets_at)" not in html.replace("resetDay(ME.usage.resets_at)", "")
+
+
+def test_a_statement_is_labelled_statement_not_invoice():
+    """Recheck 10 note: hard-statement-za/na were labelled document_type "invoice"."""
+    statement = ("Vaalrand Tyre & Parts CC\n165 Voortrekker Road\nSTATEMENT\nDate:   23 April 2025   Account No:   ACC1534\n"
+                 "Date   Type   Reference   Amount\n02 Apr 2025   Invoice   IN0012   1,200.00\n"
+                 "09 Apr 2025   Invoice   IN0019   3,400.00\nBalance due   ZAR 4,600.00\n"
+                 "Please remit the balance due. This statement is not a tax invoice.")
+    r = extract_invoice_fields(statement)
+    assert r["extraction_metadata"]["document_type"] == "statement"
+    assert any("statement of account" in w for w in r["warnings"])
+    # An invoice is still an invoice, even when it mentions a statement.
+    inv = "\n".join(A + ["Your monthly statement will follow."])
+    assert extract_invoice_fields(inv)["extraction_metadata"]["document_type"] == "invoice"
+    # Two different statements in one file are two documents; a statement's second page is not.
+    other = statement.replace("Vaalrand Tyre & Parts CC", "Brandkop Packaging (Pty) Ltd")
+    assert split_pages([statement, other], extract_invoice_fields).ranges == [(1, 1), (2, 2)]
