@@ -202,3 +202,12 @@ def test_invoice_followed_by_a_statement_or_credit_note_is_not_dropped():
     # A two-page statement stays one document even though it lists many invoice numbers.
     page2 = ["STATEMENT OF ACCOUNT (continued)", "Invoice IN0096700   25 June 2025   500.00"]
     assert split_pages(["\n".join(statement), "\n".join(page2)], extract_invoice_fields).ranges == [(1, 2)]
+
+
+def test_allowance_reset_date_is_the_utc_calendar_day():
+    """Recheck 9 note: a free plan resets at 2027-01-01T00:00Z; viewers in US time zones saw
+    "Dec 31". Checked in a browser set to America/Los_Angeles: Dec 31 before, Jan 1 after."""
+    html = open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "app.html")).read()
+    assert 'const resetDay = iso' in html and 'timeZone: "UTC"' in html
+    assert "day(u.resets_at)" not in html.replace("resetDay(u.resets_at)", "")
+    assert "day(ME.usage.resets_at)" not in html.replace("resetDay(ME.usage.resets_at)", "")

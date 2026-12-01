@@ -143,6 +143,9 @@ const fmt = n => Number(n || 0).toLocaleString("en-US");
 // west of UTC see the day before. Full timestamps keep the viewer's local time.
 const day = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", Object.assign({year: "numeric", month: "short", day: "numeric"},
   /^\d{4}-\d{2}-\d{2}$/.test(String(iso)) ? {timeZone: "UTC"} : {}));
+// Allowance resets happen at a fixed moment in UTC (e.g. midnight UTC on the 1st). Show that calendar
+// day for everyone, or viewers in the Americas see "Dec 31" for a Jan 1 reset.
+const resetDay = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", {year: "numeric", month: "short", day: "numeric", timeZone: "UTC"});
 const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000));
 const money = (v, cur) => v == null || v === "" ? "—" : (cur ? cur + " " : "") + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3800); }
@@ -172,12 +175,12 @@ function usageBlock(u, compact) {
     h("span", {class: "l"}, "Pages processed this period"),
     h("span", {class: "v"}, fmt(u.used), h("span", {class: "muted", style: "font-size:16px;font-weight:500"}, " / " + fmt(u.monthly_limit))),
     h("div", {class: "meter" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "")}, h("span", {style: `width:${pct}%`})),
-    compact ? null : h("span", {class: "muted small"}, `${fmt(u.remaining)} pages left · resets ${day(u.resets_at)}`));
+    compact ? null : h("span", {class: "muted small"}, `${fmt(u.remaining)} pages left · resets ${resetDay(u.resets_at)}`));
 }
 function limitBanner() {
   const u = ME.usage;
   if (u.remaining > 0) return null;
-  return h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "You've used all " + fmt(u.monthly_limit) + " pages this period. "), "New invoices can't be processed until " + day(u.resets_at) + " unless you upgrade. RAMVORA never charges for extra pages."),
+  return h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "You've used all " + fmt(u.monthly_limit) + " pages this period. "), "New invoices can't be processed until " + resetDay(u.resets_at) + " unless you upgrade. RAMVORA never charges for extra pages."),
     h("a", {class: "btn primary small", href: "#billing"}, "Upgrade plan"));
 }
 function holdBanner() {
@@ -211,7 +214,7 @@ VIEWS.overview = async () => {
     h("div", {class: "grid g4"},
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Current plan"), h("span", {class: "v"}, ME.account.plan.name), h("a", {href: "#billing", class: "small"}, ME.account.plan.id === "free" ? "Upgrade" : "Manage plan")),
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Pages remaining"), h("span", {class: "v"}, fmt(ME.usage.remaining)), h("span", {class: "muted small"}, "of " + fmt(ME.usage.monthly_limit) + " this period")),
-      h("div", {class: "card metric"}, h("span", {class: "l"}, "Allowance resets"), h("span", {class: "v", style: "font-size:22px"}, day(ME.usage.resets_at)), h("span", {class: "muted small"}, "Website and API share it")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Allowance resets"), h("span", {class: "v", style: "font-size:22px"}, resetDay(ME.usage.resets_at)), h("span", {class: "muted small"}, "Website and API share it")),
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Need review"), h("span", {class: "v"}, fmt(flagged)), h("span", {class: "muted small"}, "in your recent invoices"))),
     h("div", {class: "grid g2"},
       h("div", {class: "card"}, h("h2", {}, "Usage this period"), h("p", {class: "muted"}, "Pages processed through the website and the API, combined."), usageBlock(ME.usage)),
@@ -481,7 +484,7 @@ VIEWS.billing = async () => {
     h("div", {class: "grid g2"},
       h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your plan"),
         h("dl", {class: "kv"}, h("dt", {}, "Plan"), h("dd", {}, ME.account.plan.name), h("dt", {}, "Status"), h("dd", {}, ME.account.has_subscription ? (ME.account.subscription_status || "active").replace("_", " ") : "Free plan"),
-          h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, day(ME.usage.resets_at))),
+          h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, resetDay(ME.usage.resets_at))),
         hist.scheduled_change ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "Plan change scheduled: "),
           `${hist.scheduled_change.plan_name} from ${day(hist.scheduled_change.effective_at)}. You keep ${ME.account.plan.name} and its allowance until then. To stay on ${ME.account.plan.name}, click "Keep this plan" below.`)) : null,
         h("div", {class: "row"}, ME.account.has_subscription ? h("button", {class: "btn", onclick: openPortal}, "Manage billing") : null)),
