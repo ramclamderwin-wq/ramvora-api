@@ -177,7 +177,8 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 85 | Owner pays Starter from Plan & billing (Stripe TEST mode) | PASS: checkout `cs_test_...` complete and paid, USD 19.00 "RAMVORA Starter", subscription active, metadata account_id 18 / plan starter / source web |
 | 86 | Webhooks reach staging and are processed | PASS: Stripe shows 0 pending webhooks; staging log shows 2 x `POST /v1/billing/webhook` 200 OK at 18:03 UTC |
 | 87 | Account shows the paid plan | PASS (owner): Plan & billing shows Starter, 1,000 pages |
-| 88 | Upgrade / declined card / cancel to Free on staging | PENDING (owner clicks; covered by automated tests) |
+| 88 | Upgrade Starter -> Professional from Plan & billing | PASS: same subscription now USD 49 Professional (metadata plan professional); staging log: change-plan 200 at 18:07:56, webhook 200 at 18:07:57. Note: proration is "create_prorations", so the ~USD 30 difference is added to the next invoice, not charged now (owner decision pending) |
+| 89 | Declined card / cancel to Free on staging | PENDING (owner clicks; covered by automated tests) |
 
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
