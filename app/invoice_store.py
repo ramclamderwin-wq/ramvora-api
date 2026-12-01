@@ -164,8 +164,11 @@ def _row_view(row) -> dict[str, Any]:
         "id": row["id"], "status": row["status"], "source": row["source"], "pages": row["pages"],
         "review_count": row["review_count"], "created_at": row["created_at"],
         "completed_at": row["completed_at"], "expires_at": row["expires_at"], "error": row["error"],
+        # Only offer the original if its file is really there: originals are not in backups,
+        # so after a restore the database still lists files the disk no longer has.
         "original": ({"type": row["original_type"], "bytes": row["original_bytes"]}
-                     if "original_type" in row.keys() and row["original_type"] else None),
+                     if "original_type" in row.keys() and row["original_type"]
+                     and os.path.exists(_original_path(row["id"])) else None),
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},

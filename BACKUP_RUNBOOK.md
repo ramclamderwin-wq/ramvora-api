@@ -40,8 +40,26 @@ The whole database:
 - customer emails, Stripe customer and subscription IDs;
 - usage counts and the admin audit log.
 
-No invoice contents are stored. Because emails and Stripe IDs are personal data,
-**every backup is encrypted before it is written**. `BACKUP_ENCRYPTION_KEY`
+- web-app accounts (password hashes, sessions) and **saved invoice results**. Results are
+  already encrypted with `RESULTS_ENCRYPTION_KEY` (or a key derived from
+  `API_KEY_ENCRYPTION_KEY`) before they reach the database, and the whole backup is then
+  encrypted again with `BACKUP_ENCRYPTION_KEY`.
+
+**Not in a backup:** the original uploaded files (`ORIGINALS_DIR`). This is deliberate
+(PRIVACY_DRAFT: a deleted file cannot come back from a backup). After a restore, customers
+keep every result; the "Original invoice" panel says "Not kept" for files uploaded before
+the restore. Verified by `tests/test_restore_drill.py`.
+
+Because emails and Stripe IDs are personal data,
+**every backup is encrypted before it is written**.
+
+### Keys you need to restore (keep all three in the password manager)
+
+| Key | Without it |
+|---|---|
+| `BACKUP_ENCRYPTION_KEY` | the backup file cannot be opened at all |
+| `RESULTS_ENCRYPTION_KEY` (if set) | accounts and billing restore, but saved invoice results cannot be read |
+| `API_KEY_ENCRYPTION_KEY` | keys waiting for email delivery cannot be read; if `RESULTS_ENCRYPTION_KEY` is unset, saved results cannot be read either | `BACKUP_ENCRYPTION_KEY`
 must differ from `API_KEY_ENCRYPTION_KEY`; the code refuses to run if they match.
 
 ## One-time setup (owner action: needs a storage account; costs money)
@@ -144,3 +162,4 @@ Practise this on staging first; the commands are the same in production.
 | Date | Environment | Backup file | Checksum matched | Integrity | Result |
 |---|---|---|---|---|---|
 | 2026-11-26 | Staging (R2 `ramvora-backups-staging`) | `ramvora-20261126T202741215839Z.sqlite3.gz.enc` | yes | ok | PASS: restored into an isolated scratch database; customer, billing, audit and checkout data match staging at backup time |
+| 2026-12-01 | Local full-disk-loss drill (`tests/test_restore_drill.py`) | generated in the test | yes | ok | PASS: web account with a saved invoice; database and originals deleted; restored onto an empty disk; sign-in, plan, usage, invoice list and decrypted results identical; new uploads work. Found and fixed: the app still offered the (not backed-up) original file after a restore |
