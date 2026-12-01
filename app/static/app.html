@@ -65,8 +65,8 @@ td a.rowlink{color:var(--ink);font-weight:600;text-decoration:none}td a.rowlink:
 .drop svg{width:42px;height:42px;stroke:var(--accent);fill:none;stroke-width:1.6}
 .drop strong{font-size:16px;color:var(--ink)}
 .queue{display:grid;gap:8px}
-.qitem{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
-.qitem .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.qitem{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.qitem .name{flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
 .spin{width:16px;height:16px;border-radius:50%;border:2px solid #C9D3E3;border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 .fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
