@@ -33,7 +33,7 @@ _CURRENCY_SYMBOLS = {"BZ$": "BZD", "$": None, "€": "EUR", "£": "GBP"}
 # Numeric tokens are intentionally strict: malformed OCR such as 1O5.00
 # must fail as a whole rather than silently becoming 1.00.
 _AMOUNT_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|(?:" + _CODES + r")\s*|[$€£]\s*)?"
+    r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|(?:" + _CODES + r")\s*|N\$\s*|US\$\s*|R\s?(?=[(-]?\d)|K\s?(?=[(-]?\d)|[$€£]\s*)?"
     # Groups: 1,234 / 1.234 / 1 234 / 1'234 (Swiss) / 1,23,456 (Indian lakh)
     r"\(?-?(?:\d{1,3}(?:[,. '\u2019]\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:[,.]\d{1,2})?-?\)?"
     r"(?![A-Za-z0-9%])(?!(?:[.,]\d))",
@@ -80,7 +80,14 @@ def _normalise_amount(value: str | None) -> str | None:
         value = value[:-1].rstrip()
     prefix = re.match(r"^(?:BZ\$|(?:" + _CODES + r")|[$€£])", value, flags=re.I)
     three_dp_currency = bool(prefix) and prefix.group(0).upper() in THREE_DECIMAL_CURRENCIES
-    value = re.sub(r"^(?:BZ\$|(?:" + _CODES + r")|[$€£])\s*", "", value, flags=re.I)
+    value = re.sub(r"^(?:BZ\$|N\$|US\$|(?:" + _CODES + r")|[$€£])\s*", "", value, flags=re.I)
+    value = re.sub(r"^[RK]\s?(?=[(-]?\d)", "", value)        # rand / kwacha: "R24 471.14"
+    if value.startswith("(") and value.endswith(")"):
+        negative = True
+        value = value[1:-1].strip()
+    if value.startswith("-"):
+        negative = True
+        value = value[1:].strip()
     value = value.replace(" ", "").replace("'", "").replace("\u2019", "")
     if not re.fullmatch(r"-?\d[\d.,]*", value):
         return None
@@ -142,7 +149,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
         rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
-        rf"(?=(?:BZ\$|{_CODES})\s*[(+-]?\d|[(€£$-]|\d)"
+        rf"(?=(?:BZ\$|{_CODES})\s*[(+-]?\d|(?:N\$|US\$|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
     lines = text.splitlines()
@@ -687,10 +694,14 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     # Insurance is not returned as a field yet, but it is part of the invoice sum
     # (e.g. CIF-style commercial invoices), so the arithmetic check includes it.
     insurance = _label_amount(text, r"(?:insurance|seguro)")
+    # The amount actually payable wins over other "Total ..." lines (e.g. a "TOTAL USD" line
+    # on a dual-currency invoice); then a plain total; balance due last.
     total = _label_amount(
         text,
-        r"(?:grand\s+total|total\s+due|amount\s+due|balance\s+due|invoice\s+total|total\s+a\s+pagar|importe\s+total|total)",
-    )
+        r"(?:total\s+(?:invoice\s+)?amount\s+payable|(?:total\s+)?amount\s+payable|total\s+payable|"
+        r"grand\s+total|invoice\s+total|total\s+due|amount\s+due|total\s+a\s+pagar|importe\s+total|"
+        r"total\s+(?:credit|refund)|gesamtbetrag|rechnungsbetrag|total\s+ttc|net\s+[àa]\s+payer)",
+    ) or _label_amount(text, r"(?:total)") or _label_amount(text, r"(?:balance\s+due)")
     # Summary tables often print net, tax and gross on one "Total" line
     # ("Total $ 889,20 $ 88,92 $ 978,12"). Only when the last three amounts add up
     # (net + tax = gross) is that line read as subtotal, tax and total.
