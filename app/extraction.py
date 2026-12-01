@@ -34,6 +34,7 @@ _DATE_TOKEN = re.compile(
     r"\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|"
     r"[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|"
     r"\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{4}|"
+    r"\d{1,2}-[A-Za-z]{3,9}-\d{2,4}|"
     r"\d{1,2}\s+de\s+[A-Za-záéíóúñ]+\s+de\s+\d{4})",
     re.IGNORECASE,
 )
@@ -44,6 +45,15 @@ def _clean_text(value: str) -> str:
     # Thin, narrow no-break and figure spaces are thousands separators in many locales.
     value = re.sub(r"[\u2009\u202f\u2007]", " ", value)
     value = re.sub(r"[ \t]+", " ", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    return value.strip()
+
+
+def _clean_keep_columns(value: str) -> str:
+    """Like _clean_text but keeps wide gaps (3+ spaces = a new column in layout text)."""
+    value = value.replace("\x00", " ").replace("\u00a0", " ").replace("\t", "   ")
+    value = re.sub(r"[\u2009\u202f\u2007]", " ", value)
+    value = re.sub(r"(?<! ) {2}(?! )", " ", value)        # a double space is not a column gap
     value = re.sub(r"\n{3,}", "\n\n", value)
     return value.strip()
 
@@ -259,7 +269,7 @@ def _normalise_date_strict(raw: str | None) -> str | None:
         return None
     value = raw.strip().replace(",", "")
     formats = ("%Y-%m-%d", "%Y/%m/%d", "%d %b %Y", "%d %B %Y",
-               "%b %d %Y", "%B %d %Y")
+               "%b %d %Y", "%B %d %Y", "%d-%b-%Y", "%d-%B-%Y", "%d-%b-%y")
     for fmt in formats:
         try:
             return datetime.strptime(value, fmt).date().isoformat()
@@ -333,23 +343,117 @@ def _total_line_breakdown(text: str) -> tuple[str, str, str] | None:
     return None
 
 
+_DATE_LABEL = re.compile(
+    r"^\s*(?:(?:tax\s+)?invoice\s+date|date\s+of\s+(?:invoice|issue|supply)|issue\s+date|date\s+issued|issued\s+on|"
+    r"(?:credit|debit)(?:\s+note)?\s+date|document\s+date|statement\s+date|tax\s+point(?:\s+date)?|"
+    r"fecha\s+de\s+(?:factura|emisi[oó]n)|rechnungsdatum|belegdatum|date\s+de\s+(?:la\s+)?facture|data\s+(?:da\s+)?fatura|"
+    r"date|dated|datum|fecha|data)\b\s*[:#\-.]?", re.I)
+_NOT_INVOICE_DATE = re.compile(r"due|vencimiento|f[äa]llig|[ée]ch[ée]ance|delivery|ship|order|period|from|to\b|until|valid",
+                               re.I)
+_NUMERIC_DATE = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)")
+_TERMS_DAYS = re.compile(r"\b(?:net|terms?:?\s*net|within|payable\s+in|due\s+in)\s*(\d{1,3})\b|\b(\d{1,3})\s+days\b", re.I)
+
+
+def _order_hint(text: str) -> tuple[str | None, bool]:
+    """(order, strong): day-first or month-first from evidence on this document. strong=True
+    only when another date on it is unambiguous; language/country clues are weak evidence."""
+    mdy = dmy = 0
+    for a, b, _y in _NUMERIC_DATE.findall(text):
+        a, b = int(a), int(b)
+        if a > 12 >= b:
+            dmy += 3            # another date on this document is unambiguously day-first
+        elif b > 12 >= a:
+            mdy += 3
+    strong = mdy != dmy
+    if strong:
+        return ("MDY" if mdy > dmy else "DMY"), True
+    if re.search(r"\b(?:fecha|datum|rechnung|facture|fattura|fatura|mwst|ust|tva|iva|btw)\b", text, re.I):
+        dmy += 2
+    if re.search(r",\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\b|\bEIN\b|\bSales\s+Tax\b", text):
+        mdy += 2                # US address (", TX 78759"), US tax wording
+    if re.search(r"[£€]|\b(?:GBP|EUR|ZAR|NAD|ZMW|BWP|KES|NGN|GHS|AUD|NZD|INR|SGD|HKD|CHF|AED|SAR|KWD|BHD|OMR|JOD|TND)\b"
+                 r"|\bVAT\b|\(Pty\)|\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b|\bABN\b|\bGST\s+Reg", text):
+        dmy += 2
+    if mdy == dmy:
+        return None, False
+    return ("MDY" if mdy > dmy else "DMY"), False
+
+
+def _resolve_numeric(raw: str, hint: str | None, text: str, strong: bool = False) -> tuple[str | None, bool]:
+    """(iso, guessed) for a dd/mm vs mm/dd date; guessed=True when no evidence settled it."""
+    m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", raw.strip())
+    if not m:
+        return None, False
+    a, b, y = map(int, m.groups())
+    if y < 100:
+        y += 2000 if y < 70 else 1900
+
+    def make(month: int, day: int) -> date | None:
+        try:
+            return date(y, month, day)
+        except ValueError:
+            return None
+    as_mdy, as_dmy = make(a, b), make(b, a)
+    if as_mdy and not as_dmy:
+        return as_mdy.isoformat(), False
+    if as_dmy and not as_mdy:
+        return as_dmy.isoformat(), False
+    if not as_mdy:
+        return None, False
+    if as_mdy == as_dmy:
+        return as_mdy.isoformat(), False
+    # Due date minus payment terms settles it ("Due Date 09/12/2025", "Net 30" -> 9 Nov).
+    terms = _TERMS_DAYS.search(text)
+    due_line = re.search(r"(?:due\s+date|payment\s+due|fecha\s+de\s+vencimiento|f[äa]llig\w*)\b[^\n]*?"
+                         r"(\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})", text, re.I)
+    if terms and due_line:
+        days = int(terms.group(1) or terms.group(2))
+        dm = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})", due_line.group(1))
+        da, db, dy = map(int, dm.groups())
+        dy += 2000 if dy < 100 and dy < 70 else (1900 if dy < 100 else 0)
+        for order, inv in (("MDY", as_mdy), ("DMY", as_dmy)):
+            try:
+                due = date(dy, da, db) if order == "MDY" else date(dy, db, da)
+            except ValueError:
+                continue
+            if (due - inv).days == days:
+                return inv.isoformat(), False
+    if hint in ("MDY", "DMY"):
+        return (as_mdy if hint == "MDY" else as_dmy).isoformat(), not strong
+    configured = os.getenv("AMBIGUOUS_DATE_ORDER", "MDY").strip().upper()
+    if configured not in ("MDY", "DMY"):
+        return None, True
+    return (as_mdy if configured == "MDY" else as_dmy).isoformat(), True
+
+
 def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
-    """Return (iso_date, label_found, inferred)."""
-    lines = text.splitlines()
-    # Explicit invoice-date labels take precedence. Due dates are never used.
-    for line in lines:
-        if re.match(r"^\s*(?:invoice\s+date|date\s+of\s+invoice|date\s+of\s+issue|issue\s+date|date\s+issued|issued\s+on|fecha\s+de\s+factura|fecha\s+de\s+emisi[oó]n)\b", line, re.I):
-            match = _DATE_TOKEN.search(line)
-            if match:
-                iso, inferred = _normalise_date_with_inference(match.group(1), _date_order(line))
-                return iso, True, inferred
-    for line in lines:
-        if re.match(r"^\s*(?:date|fecha)\s*[:#\-]", line, re.I) and not re.search(r"due|vencimiento", line, re.I):
-            match = _DATE_TOKEN.search(line)
-            if match:
-                iso, inferred = _normalise_date_with_inference(match.group(1), _date_order(line))
-                return iso, True, inferred
-    return None, False, False
+    """Return (iso_date, label_found, guessed). Labels may sit in any column of a line."""
+    hint, strong = _order_hint(text)
+    found_label = False
+    for line in text.splitlines():
+        segs = re.split(r"\s{3,}", line.strip())
+        for idx, seg in enumerate(segs):
+            m = _DATE_LABEL.match(seg)
+            if not m or _NOT_INVOICE_DATE.search(seg[:m.end() + 2]):
+                continue
+            value = seg[m.end():]
+            if not value.strip(" :#-.") and idx + 1 < len(segs):
+                value = segs[idx + 1]          # "Date :   03/14/2024": the value is in the next column
+            token = _DATE_TOKEN.search(value)
+            if not token:
+                continue
+            found_label = True
+            raw = token.group(1)
+            iso = _normalise_date_strict(raw)
+            if iso:
+                return iso, True, False
+            seg_hint = hint
+            if not strong and re.match(r"^\s*(?:fecha|datum|rechnungsdatum|date\s+de|data)\b", seg, re.I):
+                seg_hint = "DMY"
+            iso, guessed = _resolve_numeric(raw, seg_hint, text, strong)
+            if iso or guessed:
+                return iso, True, guessed
+    return None, found_label, False
 
 
 def _date_order(label_line: str) -> str | None:
@@ -481,15 +585,19 @@ def _supplier_raw(lines: list[str]) -> str | None:
                 buyer_names.add(rest.lower())
             buyer_rows[i] = max(buyer_rows.get(i, 0), j + 1)
             # the next lines of the same block (until a line that is clearly something else)
+            after_city = False
             for k in range(i + 1, min(i + 5, len(lines))):
                 nxt = _segments(lines[k])
                 if not nxt or _DOC_TITLE.search(nxt[0]) or _SUPPLIER_LABEL.match(nxt[0]):
                     break
+                if after_city and not (_ID_LINE.search(nxt[0]) or _CONTACT.search(nxt[0])):
+                    break                      # an address block ends with its city/postcode line
+                after_city = after_city or bool(_POSTCODE_CITY.match(nxt[0]))
                 name_line = not rest and k == i + 1 and not _looks_like_address_or_contact(nxt[0])
                 if name_line:
                     buyer_names.add(nxt[0].lower())
                 elif not _looks_like_address_or_contact(nxt[0]) and (
-                        not re.fullmatch(r"[A-Za-zÀ-ÿ' .-]{2,30}", nxt[0]) or _COMPANY_END.search(nxt[0])):
+                        not re.fullmatch(r"[A-Za-zÀ-ÿ'.-]+(?: [A-Za-zÀ-ÿ'.-]+)?", nxt[0]) or _COMPANY_END.search(nxt[0])):
                     break                      # not the buyer's address (or city) any more
                 buyer_rows[k] = max(buyer_rows.get(k, 0), 1)
                 if _ID_LINE.search(nxt[0]):
@@ -545,14 +653,16 @@ def _supplier_raw(lines: list[str]) -> str | None:
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     text = _clean_text(raw_text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+    column_text = _clean_keep_columns(raw_text)
+    column_lines = [line.strip() for line in column_text.splitlines() if line.strip()]
 
     invoice_number = _first_match([
         r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura"
         r"|credit\s*(?:note|memo)\s*(?:number|no\.?|#)|nota\s+de\s+cr[eé]dito\s*(?:no\.?|#|n[uú]mero)?)"
         r"\s*[:;?#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
     ], text)
-    invoice_date, date_label_found, date_inferred = _invoice_date(text)
-    supplier = _supplier(lines)
+    invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
+    supplier = _supplier(column_lines)
 
     subtotal = _label_amount(text, r"(?:sub\s*total|subtotal|sous\s*total|subtotal)")
     # Prefer a plain tax line; fall back to "Total Tax"/"Total VAT" only when no
@@ -657,8 +767,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     if not invoice_date:
         warnings.append("Invoice date was not confidently identified or was ambiguous; verify the original.")
     elif date_inferred:
-        warnings.append(f"Invoice date {invoice_date} was read month-first/day-first from an ambiguous "
-                        "numeric date; confirm it on the invoice.")
+        warnings.append(f"Invoice date {invoice_date} was read from an ambiguous numeric date (day and month "
+                        "could be swapped) using clues on the document; confirm it on the invoice.")
     if not currency:
         warnings.append("Currency was not explicitly identified; verify it on the invoice.")
     elif currency_inferred:
