@@ -673,10 +673,17 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     column_text = _clean_keep_columns(raw_text)
     column_lines = [line.strip() for line in column_text.splitlines() if line.strip()]
 
-    invoice_number = _first_match([
-        r"\b(?:invoice\s*(?:number|no\.?|#|num(?:ber)?)|inv\s*(?:no\.?|#)|factura\s*(?:no\.?|#|n[uú]mero)|n[uú]mero\s+de\s+factura"
-        r"|credit\s*(?:note|memo)\s*(?:number|no\.?|#)|nota\s+de\s+cr[eé]dito\s*(?:no\.?|#|n[uú]mero)?)"
-        r"\s*[:;?#\-]?\s*([A-Z0-9][A-Z0-9./_-]{1,})"
+    # "No" must be a whole word: "INVOICE Northwind" is not "Invoice No: rthwind".
+    _no = r"(?:number|nr\b|no\b|n[o°º]\b|#|num(?:ber)?\b)"
+    _value = r"[\s.:;?#\-]*([A-Z0-9][A-Z0-9./_-]{1,})"
+    is_credit = bool(re.search(r"\b(?:credit\s+(?:note|memo)|nota\s+de\s+cr[eé]dito|gutschrift|avoir)\b|\bNdC\b", text, re.I))
+    credit_number = _first_match([
+        r"\b(?:credit\s*(?:note|memo)\s*" + _no + r"|nota\s+de\s+cr[eé]dito\s*" + _no + r"?|ndc\s*" + _no +
+        r"|cn\s*" + _no + r"|document\s*" + _no + r")" + _value,
+    ], text) if is_credit else None
+    invoice_number = credit_number or _first_match([
+        r"\b(?:(?:tax\s+)?invoice\s*" + _no + r"|inv\s*" + _no + r"|factura\s*(?:" + _no + r"|n[uú]mero)|"
+        r"n[uú]mero\s+de\s+factura|rechnungs(?:nummer|nr\.?)|facture\s*" + _no + r"|document\s*" + _no + r")" + _value,
     ], text)
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
