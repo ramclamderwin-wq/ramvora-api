@@ -298,7 +298,31 @@ async def upload_invoice(file: UploadFile = File(...), me: WebSession = Depends(
         invoice_store.fail_document(doc_id, "Processing failed.")
         raise
     pages = int((result.get("source") or {}).get("pages") or 1)
-    invoice_store.complete_document(doc_id, result, filename, pages)
+    invoices = result.get("invoices") if isinstance(result.get("invoices"), list) else []
+    if len(invoices) > 1:
+        # Several invoices in one file (QA addendum 9): one saved row per invoice, each with
+        # its page range; all rows share the one stored original.
+        source = result.get("source")
+        def bundle(e: dict[str, Any]) -> dict[str, Any]:
+            return {"page_start": e["page_start"], "page_end": e["page_end"], "file_pages": pages,
+                    "index": e["index"], "count": len(invoices)}
+
+        def own(e: dict[str, Any]) -> dict[str, Any]:
+            part = {k: v for k, v in e.items() if k not in ("index", "page_start", "page_end", "pages", "status", "error")}
+            part["source"] = source
+            part["multiple_invoices_detected"] = True
+            return part
+        first, rest = invoices[0], invoices[1:]
+        if first["status"] == "ok":
+            invoice_store.complete_document(doc_id, {**own(first), "_bundle": bundle(first)}, filename, first["pages"])
+        else:
+            invoice_store.complete_document(doc_id, {"fields": {}, "_bundle": bundle(first)}, filename, first["pages"])
+            invoice_store.fail_document(doc_id, first.get("error") or "Processing failed.")
+        for e in rest:
+            invoice_store.add_bundle_document(doc_id, own(e) if e["status"] == "ok" else None, filename, e["pages"],
+                                              bundle(e), e.get("error"))
+    else:
+        invoice_store.complete_document(doc_id, result, filename, pages)
     try:
         await file.seek(0)
         kept = invoice_store.save_original(doc_id, await file.read(), filename)
@@ -306,7 +330,13 @@ async def upload_invoice(file: UploadFile = File(...), me: WebSession = Depends(
             logger.error("original_not_kept reason=disk_full")
     except Exception:  # keeping the original must never fail an upload that already succeeded
         logger.exception("original_not_kept reason=error")
-    return invoice_store.get_document(int(me.account["id"]), doc_id)
+    doc = invoice_store.get_document(int(me.account["id"]), doc_id)
+    if doc is not None and len(invoices) > 1:
+        doc["bundle"] = [{"id": d["id"], "status": d["status"], "page_start": d["page_start"], "page_end": d["page_end"],
+                          "supplier_name": d.get("supplier_name"), "invoice_number": d.get("invoice_number"),
+                          "total": d.get("total"), "currency": d.get("currency"), "error": d.get("error")}
+                         for d in invoice_store.bundle_documents(int(me.account["id"]), doc_id)]
+    return doc
 
 
 @router.get("/invoices")

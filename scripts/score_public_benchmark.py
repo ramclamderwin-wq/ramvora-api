@@ -7,7 +7,7 @@ Usage: score.py <bench corpus/v1> <cache dir> <out json> [--refresh]
 import hashlib, json, os, re, sys, glob, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 os.environ.setdefault("DATABASE_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "benchmark.db"))
-from app.main import _process_file
+from app.main import _process_file, _process_file_with_info, _find_invoices
 from app.extraction import extract_invoice_fields
 
 corpus, cache, out = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -21,6 +21,35 @@ def num_eq(a, b):
     if a is None or b is None: return a is None and b is None
     try: return round(float(a), 2) == round(float(b), 2)
     except ValueError: return False
+
+# QA addendum 9: files holding several invoices are split the way the API splits them; the
+# main table scores the first invoice (the API's top-level fields), and a second table scores
+# every invoice against benchmarks/multi_invoice_expected.json.
+MULTI = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "benchmarks",
+                                    "multi_invoice_expected.json")))
+multi_rows = []
+
+
+def page_texts(path):
+    try:
+        _, _, _, _, info = _process_file_with_info(open(path, "rb").read(), ".pdf", os.path.basename(path))
+        return info.page_texts or []
+    except Exception:
+        return []
+
+
+def score_fields(got, exp):
+    out = {}
+    for ours, theirs in FIELDS.items():
+        e, g = exp.get(theirs), got.get(ours)
+        if ours in ("total", "subtotal", "tax"):
+            out[ours] = num_eq(g, e) if e is not None else None
+        elif ours == "supplier_name":
+            out[ours] = (norm(g)[:8] == norm(e)[:8]) if e else None
+        else:
+            out[ours] = (norm(g) == norm(e)) if e else None
+    return out
+
 
 FIELDS = {"total": "total", "subtotal": "subtotal", "tax": "tax", "invoice_number": "invoice_number",
           "invoice_date": "invoice_date", "currency": "currency", "supplier_name": "vendor_name"}
@@ -37,6 +66,17 @@ for ans_path in sorted(glob.glob(corpus + "/answers/*.json")):
         open(tpath, "w").write(text)
     text = open(tpath).read()
     r = extract_invoice_fields(text) if text.strip() else {"fields": {}, "warnings": [], "review_required": True}
+    pages = page_texts(os.path.join(corpus, a["file"])) if a["file"].endswith(".pdf") and a.get("pages", 1) > 1 else []
+    split_ = _find_invoices(pages) if pages else None
+    if split_ is not None and split_.multiple:
+        parts = ([extract_invoice_fields("\n".join(pages[s - 1:e])) for s, e in split_.ranges]
+                 if not split_.uncertain else [r])
+        r = dict(parts[0]); r["review_required"] = True   # the API flags every multi-invoice file
+        if doc in MULTI:
+            want = [exp if w.get("from_manifest") else w for w in MULTI[doc]]
+            for k, w in enumerate(want):
+                got_k = parts[k]["fields"] if k < len(parts) else {}
+                multi_rows.append({"doc": doc, "invoice": k + 1, "found": k < len(parts), **score_fields(got_k, w)})
     got = r["fields"]; res = {"doc": doc, "split": split(doc), "category": a["category"], "difficulty": a["difficulty"],
                               "should_flag": exp.get("should_flag"), "review_required": r.get("review_required"),
                               "arith_warn": any("plus tax" in w or "add up" in w for w in r.get("warnings", []))}
@@ -64,3 +104,8 @@ def summary(rs, label):
 for sp in ("dev", "holdout"):
     summary([r for r in rows if r["split"] == sp], sp)
 summary(rows, "all")
+if multi_rows:
+    n = len(multi_rows); found = sum(m["found"] for m in multi_rows)
+    print(f"multi-invoice files: {found}/{n} invoices returned; per field over all invoices:",
+          "  ".join(f"{f[:8]}={sum(1 for m in multi_rows if m[f])}/{sum(1 for m in multi_rows if m[f] is not None)}"
+                    for f in FIELDS))

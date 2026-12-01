@@ -1,0 +1,120 @@
+"""Several invoices in one file (QA addendum 9, owner request 2026-12-01).
+
+A customer may scan a stack of invoices into one PDF. Each page is looked at on its own
+and the file is cut into invoices where a new one clearly starts:
+
+* A page starts a new invoice when it shows an invoice (or credit-note) number that differs
+  from the current invoice's, together with a supplier, a date or a total. Pages marked
+  "(continued)" or "Page 2 of 3" always continue the current invoice.
+* A page with no number, or the same number, continues the current invoice. This keeps
+  multi-page invoices (totals on the last page) in one piece.
+* When the signals disagree (the same number on two pages that each carry their own,
+  different total; or a "continued" page with a different number) the file is NOT cut:
+  it stays one result, marked as possibly holding several invoices, for a person to check.
+
+Nothing is ever dropped silently: if the file seems to hold more than one invoice the
+response says so (``multiple_invoices_detected``), even when it cannot be split safely.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+_CONTINUED = re.compile(r"\(\s*continued\s*\)|\bcontinued\s+from\b|\bcont(?:inued|'d|\.)\s+(?:from\s+)?(?:page|p\.)", re.I)
+_PAGE_OF = re.compile(r"\bpage\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
+_STATEMENT = re.compile(r"\bstatement\s+of\s+account\b|\baccount\s+statement\b|^\s*statement\b", re.I | re.M)
+
+
+@dataclass
+class PageFacts:
+    number: str | None
+    supplier: str | None
+    date: str | None
+    total: str | None
+    has_header: bool
+    continued: bool
+    page_of: tuple[int, int] | None
+    statement: bool
+
+
+@dataclass
+class Split:
+    """Page ranges (1-based, inclusive) of each invoice found in the file."""
+    ranges: list[tuple[int, int]]
+    uncertain: bool = False          # looks like several invoices but was not cut
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def multiple(self) -> bool:
+        return len(self.ranges) > 1 or self.uncertain
+
+
+def _norm_number(value: str | None) -> str | None:
+    return re.sub(r"[^A-Z0-9]", "", value.upper()) if value else None
+
+
+def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFacts:
+    fields = (extractor(text).get("fields") or {}) if text.strip() else {}
+    page_of = _PAGE_OF.search(text)
+    return PageFacts(
+        number=_norm_number(fields.get("invoice_number")),
+        supplier=fields.get("supplier_name"),
+        date=fields.get("invoice_date"),
+        total=fields.get("total"),
+        has_header=bool(fields.get("supplier_name") or fields.get("invoice_date")),
+        continued=bool(_CONTINUED.search(text)) or bool(page_of and int(page_of.group(1)) > 1),
+        page_of=(int(page_of.group(1)), int(page_of.group(2))) if page_of else None,
+        statement=bool(_STATEMENT.search(text)),
+    )
+
+
+def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]]) -> Split:
+    """Decide where each invoice starts. One page (or none) is always one invoice."""
+    if len(page_texts) <= 1:
+        return Split([(1, max(1, len(page_texts)))])
+    facts = [page_facts(t, extractor) for t in page_texts]
+    starts = [0]
+    reasons: list[str] = []
+    uncertain = False
+    current = facts[0]
+    current_number = current.number
+    totals_in_current = [current.total] if current.total else []
+    for i, f in enumerate(facts[1:], start=1):
+        new_number = bool(f.number and f.number != current_number)
+        if f.statement and not current.statement:
+            # A statement after an invoice is a separate document.
+            new = True
+        elif f.statement and current.statement:
+            # A statement lists many invoice numbers; never cut it on those.
+            new = False
+        elif f.continued:
+            new = False
+            if new_number and current_number:
+                uncertain = True
+                reasons.append(f"page {i + 1} says it continues the previous page but shows another invoice number")
+        elif new_number and (f.has_header or f.total):
+            new = True
+        elif f.page_of and f.page_of[0] == 1 and (f.has_header or f.total) and totals_in_current:
+            # "Page 1 of N" after a finished invoice: a new document even without a readable number.
+            new = True
+        else:
+            new = False
+            if f.total and totals_in_current and f.total not in totals_in_current and f.has_header:
+                uncertain = True
+                reasons.append(f"page {i + 1} has its own header and a different total "
+                               f"but {'the same' if f.number else 'no'} invoice number")
+        if new:
+            starts.append(i)
+            current, current_number = f, f.number
+            totals_in_current = [f.total] if f.total else []
+        else:
+            if f.number and not current_number:
+                current_number = f.number
+            if f.total:
+                totals_in_current.append(f.total)
+    if uncertain:
+        # Do not guess: keep the file whole and ask a person to check it.
+        return Split([(1, len(page_texts))], uncertain=True, reasons=reasons)
+    bounds = starts + [len(page_texts)]
+    return Split([(bounds[k] + 1, bounds[k + 1]) for k in range(len(starts))])

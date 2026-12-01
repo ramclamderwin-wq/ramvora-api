@@ -1,0 +1,15 @@
+{
+  "_note": "QA addendum 9. Invoice Extraction Benchmark v1 lists only the FIRST invoice of its multi-invoice files. The other invoices below were read by hand from each PDF page's own text (not from RAMVORA output) so the scorer can check every invoice in the file.",
+  "hard-multiple-invoices-2": [
+    {"page": 1, "from_manifest": true},
+    {"page": 2, "vendor_name": "Klipspruit Tyre & Parts (Pty) Ltd", "invoice_number": "023634", "invoice_date": "2025-01-22",
+     "currency": "ZAR", "subtotal": 13917.20, "tax": 2087.58, "total": 16004.78}
+  ],
+  "hard-multiple-invoices-3": [
+    {"page": 1, "from_manifest": true},
+    {"page": 2, "vendor_name": "Karoo Workshop Supplies (Pty) Ltd", "invoice_number": "IN0054738", "invoice_date": "2026-04-30",
+     "currency": "ZAR", "subtotal": 15772.50, "tax": 2365.88, "total": 18138.38},
+    {"page": 3, "vendor_name": "Kransberg Office Supplies (Pty) Ltd", "invoice_number": "021995", "invoice_date": "2025-04-20",
+     "currency": "ZAR", "subtotal": 14978.11, "tax": 2246.72, "total": 17224.83}
+  ]
+}

@@ -17,7 +17,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 5  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals
+SCHEMA_VERSION = 6  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
+# v6: several invoices from one uploaded file share one stored original (original_of)
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
@@ -206,6 +207,10 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
     if "original_type" not in doc_cols:
         conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_type TEXT")
         conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_bytes INTEGER")
+    if "original_of" not in doc_cols:
+        # v6: a multi-invoice upload becomes one row per invoice; the extra rows point at the
+        # row that holds the stored original file (deleted only when no row needs it any more).
+        conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_of TEXT")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account
@@ -630,6 +635,17 @@ def release_usage_reservation(key_id: int, reservation_id: str) -> int:
             "DELETE FROM api_usage WHERE api_key_id=? AND reservation_id=?",
             (key_id, reservation_id),
         )
+        return int(cursor.rowcount)
+
+
+def release_usage_units(key_id: int, reservation_id: str, units: int) -> int:
+    """Give back some pages of a reservation (e.g. the unreadable invoice in a multi-invoice file)."""
+    if units < 1:
+        return 0
+    with _connect() as conn:
+        cursor = conn.execute(
+            "DELETE FROM api_usage WHERE rowid IN (SELECT rowid FROM api_usage WHERE api_key_id=? "
+            "AND reservation_id=? LIMIT ?)", (key_id, reservation_id, int(units)))
         return int(cursor.rowcount)
 
 

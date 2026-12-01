@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.security import (
     UsageLimitExceeded, get_key_record, init_db, key_usage,
-    reserve_usage, reserve_request_event, release_usage_reservation, reserve_public_rate_limit,
+    reserve_usage, reserve_request_event, release_usage_reservation, release_usage_units, reserve_public_rate_limit,
     rotate_api_key, revoke_api_key, database_health_check, delete_customer_local_data,
     expire_past_due_access, count_public_rate_limit,
 )
@@ -37,6 +37,7 @@ from app.billing import (
     request_api_key_recovery, confirm_api_key_recovery, cancel_customer_subscriptions,
 )
 from app.extraction import extract_invoice_fields
+from app.bundles import Split, split_pages
 from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
 from app.net import client_ip
@@ -568,6 +569,7 @@ class _OcrInfo:
         self.confidence = None       # lowest mean OCR word confidence (0-100) among pages read by OCR
         self.word_conf: dict[str, float] = {}   # token -> lowest OCR confidence it was read with
         self.readings: dict[str, dict[str, float]] = {}
+        self.page_texts: list[str] | None = None   # text of each PDF page, for finding invoice boundaries
 
 
 def _ocr_info() -> _OcrInfo:
@@ -767,6 +769,9 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
             else:
                 chunks.append(_ocr_image(item))
                 used_ocr = True
+        info = getattr(_OCR_DEADLINE, "info", None)
+        if info is not None:
+            info.page_texts = list(chunks)
         return "\n".join(chunks), used_ocr, page_count
     finally:
         for item in pages:
@@ -835,6 +840,107 @@ def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, b
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise HTTPException(status_code=400, detail="The uploaded image is invalid, unsafe, or unreadable.") from exc
     return text, True, 1, "image"
+
+
+def _find_invoices(page_texts: list[str] | None) -> Split:
+    """Where each invoice starts in a PDF (QA addendum 9). Images and 1-page files: one invoice."""
+    if not page_texts or len(page_texts) < 2:
+        return Split([(1, 1)])
+    return split_pages(page_texts, extract_invoice_fields)
+
+
+def _unreadable_detail(info: _OcrInfo) -> str:
+    detail = ("Text was read, but no invoice details (supplier, number, date or amounts) were found. "
+              "Try a clearer scan or higher-resolution photo. No pages were charged.")
+    if info.scale < 1 or info.small_text:
+        detail = ("The text in this image is too small to read reliably"
+                  + (f" after it was reduced to {round(info.scale * 100)}% to fit the processing limit" if info.scale < 1 else "")
+                  + ". Send a tighter crop or a scan of one page at 200-300 dpi. No pages were charged.")
+    return detail
+
+
+def _check_readable(result: dict[str, Any], ocr_used: bool, info: _OcrInfo) -> None:
+    """Never "200 with nothing": an OCR reading with no invoice details is refused, not billed."""
+    if ocr_used and not _fields_found(result):
+        if info.budget_hit:
+            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+        raise HTTPException(status_code=422, detail=_unreadable_detail(info))
+
+
+def _finish_result(result: dict[str, Any], ocr_used: bool, info: _OcrInfo) -> None:
+    """Reading-quality warnings that apply to one extracted invoice."""
+    if ocr_used and (info.scale < 0.8 or info.small_text):
+        _add_warning(result, "The text in this image is very small"
+                     + (f" (the image was reduced to {round(info.scale * 100)}% to fit the processing limit)" if info.scale < 0.8 else "")
+                     + "; some details may be missing or misread. Check them against the original.")
+    low = [f for f in _low_confidence_fields(result, info.word_conf) if f not in (result.get("fields_needing_review") or [])]
+    if ocr_used and low:
+        result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | set(low))
+        if "review_required" in result:
+            result["review_required"] = True
+        _add_warning(result, "Some values were hard to read in the image (" + ", ".join(low)
+                     + "); check them against the original.")
+
+
+def _pages_label(start: int, end: int) -> str:
+    return f"page {start}" if start == end else f"pages {start}-{end}"
+
+
+def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, ocr_used: bool,
+                   info: _OcrInfo) -> tuple[dict[str, Any], int]:
+    """One file, several invoices. Returns (response, pages not billed).
+
+    The top-level fields stay those of the first invoice, so existing integrations keep
+    working; every invoice (the first included) is listed in ``invoices``.
+    """
+    if split.uncertain:
+        result = extractor(text)
+        _check_readable(result, ocr_used, info)
+        _finish_result(result, ocr_used, info)
+        result["multiple_invoices_detected"] = True
+        result["invoice_split"] = "uncertain"
+        _add_warning(result, "This file may contain more than one invoice ("
+                     + "; ".join(split.reasons) + "). It was not split automatically; the fields below may "
+                     "mix two invoices. Check the file, and upload each invoice separately if needed.")
+        if "review_required" in result:
+            result["review_required"] = True
+        return result, 0
+    invoices: list[dict[str, Any]] = []
+    unreadable = 0
+    for index, (start, end) in enumerate(split.ranges, start=1):
+        part = extractor("\n".join(page_texts[start - 1:end]))
+        entry: dict[str, Any] = {"index": index, "page_start": start, "page_end": end, "pages": end - start + 1}
+        if ocr_used and not _fields_found(part):
+            unreadable += end - start + 1
+            entry.update({"status": "unreadable", "error": "No invoice details could be read on "
+                          + _pages_label(start, end) + ". These pages were not charged."})
+        else:
+            _finish_result(part, ocr_used, info)
+            entry.update({"status": "ok", **part})
+        invoices.append(entry)
+    readable = [e for e in invoices if e["status"] == "ok"]
+    if not readable:
+        if info.budget_hit:
+            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+        raise HTTPException(status_code=422, detail=_unreadable_detail(info))
+    first = readable[0]
+    result = {k: v for k, v in first.items() if k not in ("index", "page_start", "page_end", "pages", "status")}
+    for key in ("warnings", "issues", "fields_needing_review"):
+        if isinstance(result.get(key), list):
+            result[key] = list(result[key])
+    where = ", ".join(_pages_label(e["page_start"], e["page_end"]) for e in invoices)
+    _add_warning(result, f"This file contains {len(invoices)} invoices ({where}). The fields at the top are "
+                         f"for the first invoice ({_pages_label(first['page_start'], first['page_end'])}); "
+                         "every invoice is listed in 'invoices'.")
+    for e in invoices:
+        if e["status"] == "unreadable":
+            _add_warning(result, e["error"])
+    if "review_required" in result:
+        result["review_required"] = True
+    result["multiple_invoices_detected"] = True
+    result["invoice_count"] = len(invoices)
+    result["invoices"] = invoices
+    return result, unreadable
 
 
 _INLINE_SCRIPT = re.compile(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S | re.I)
@@ -966,31 +1072,18 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             if info.budget_hit:
                 raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
             raise HTTPException(status_code=422, detail="No readable text was found. Try a clearer scan or higher-resolution photo.")
-        result = await run_in_threadpool(extractor, text)
-        found = _fields_found(result)
-        # Never "200 with nothing": an OCR reading with no invoice details is refused, not billed.
-        if ocr_used and not found:
-            if info.budget_hit:
-                raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
-            detail = ("Text was read, but no invoice details (supplier, number, date or amounts) were found. "
-                      "Try a clearer scan or higher-resolution photo. No pages were charged.")
-            if info.scale < 1 or info.small_text:
-                detail = ("The text in this image is too small to read reliably"
-                          + (f" after it was reduced to {round(info.scale * 100)}% to fit the processing limit" if info.scale < 1 else "")
-                          + ". Send a tighter crop or a scan of one page at 200-300 dpi. No pages were charged.")
-            raise HTTPException(status_code=422, detail=detail)
-        if ocr_used and (info.scale < 0.8 or info.small_text):
-            _add_warning(result, "The text in this image is very small"
-                         + (f" (the image was reduced to {round(info.scale * 100)}% to fit the processing limit)" if info.scale < 0.8 else "")
-                         + "; some details may be missing or misread. Check them against the original.")
-        low = [f for f in _low_confidence_fields(result, info.word_conf) if f not in (result.get("fields_needing_review") or [])]
-        if ocr_used and low:
-            result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | set(low))
-            if "review_required" in result:
-                result["review_required"] = True
-            _add_warning(result, "Some values were hard to read in the image (" + ", ".join(low)
-                         + "); check them against the original.")
-        charged = page_count
+        split = await run_in_threadpool(_find_invoices, info.page_texts)
+        if not split.multiple:
+            result = await run_in_threadpool(extractor, text)
+            _check_readable(result, ocr_used, info)
+            _finish_result(result, ocr_used, info)
+            unreadable_pages = 0
+        else:
+            result, unreadable_pages = await run_in_threadpool(
+                _bundle_result, split, info.page_texts, text, extractor, ocr_used, info)
+        charged = page_count - unreadable_pages
+        if unreadable_pages:
+            release_usage_units(key_record["id"], reservation_id, unreadable_pages)
         if info.budget_hit:
             # Kept on purpose because some details were found, but marked and not billed.
             _add_warning(result, PARTIAL_WARNING)

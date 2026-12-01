@@ -122,6 +122,8 @@ def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
         "line_items": len(result.get("line_items") or []),
         "document_type": (result.get("extraction_metadata") or {}).get("document_type", "invoice"),
         "source_type": (result.get("source") or {}).get("type"),
+        **({k: result["_bundle"][k] for k in ("page_start", "page_end", "file_pages", "index", "count")}
+           if isinstance(result.get("_bundle"), dict) else {}),
     }
 
 
@@ -143,11 +145,45 @@ def start_document(account_id: int, user_id: int | None, source: str, filename: 
 
 def complete_document(doc_id: str, result: dict[str, Any], filename: str, pages: int) -> None:
     summary = summarise(result, filename)
+    result = {k: v for k, v in result.items() if k != "_bundle"}
     with _connect() as conn:
         conn.execute(
             """UPDATE invoice_documents SET status='done', completed_at=?, pages=?, review_count=?,
                summary_enc=?, result_enc=? WHERE id=?""",
             (_now().isoformat(), pages, len(summary["needs_review"]), _enc(summary), _enc(result), doc_id))
+
+
+def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: str, pages: int,
+                        bundle: dict[str, Any], error: str | None = None) -> str:
+    """Another invoice from the same uploaded file as ``first_id`` (QA addendum 9).
+
+    It gets its own row (own fields, own review flags, own delete button) and shares the
+    first row's stored original file instead of a second copy.
+    """
+    with _connect() as conn:
+        first = conn.execute("SELECT account_id,user_id,source,created_at,expires_at FROM invoice_documents WHERE id=?",
+                             (first_id,)).fetchone()
+    doc_id = uuid.uuid4().hex
+    now = _now().isoformat()
+    if result is None:
+        summary = {"filename": filename, **{k: bundle[k] for k in ("page_start", "page_end", "file_pages", "index", "count")}}
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,created_at,completed_at,
+                   expires_at,summary_enc,error,original_of) VALUES (?,?,?,?, 'failed', ?, ?, ?, ?, ?, ?, ?)""",
+                (doc_id, first["account_id"], first["user_id"], first["source"], pages, first["created_at"], now,
+                 first["expires_at"], _enc(summary), (error or "Processing failed.")[:300], first_id))
+        return doc_id
+    result = {**result, "_bundle": bundle}
+    summary = summarise(result, filename)
+    result.pop("_bundle")
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,review_count,created_at,
+               completed_at,expires_at,summary_enc,result_enc,original_of) VALUES (?,?,?,?, 'done', ?,?,?,?,?,?,?,?)""",
+            (doc_id, first["account_id"], first["user_id"], first["source"], pages, len(summary["needs_review"]),
+             first["created_at"], now, first["expires_at"], _enc(summary), _enc(result), first_id))
+    return doc_id
 
 
 def fail_document(doc_id: str, message: str) -> None:
@@ -168,7 +204,11 @@ def _row_view(row) -> dict[str, Any]:
         # so after a restore the database still lists files the disk no longer has.
         "original": ({"type": row["original_type"], "bytes": row["original_bytes"]}
                      if "original_type" in row.keys() and row["original_type"]
-                     and os.path.exists(_original_path(row["id"])) else None),
+                     and os.path.exists(_original_path(_file_id(row))) else None),
+        # Several invoices in one uploaded file: where this one is, and how many there were.
+        "page_start": summary.get("page_start"), "page_end": summary.get("page_end"),
+        "file_pages": summary.get("file_pages"), "bundle_index": summary.get("index"),
+        "bundle_count": summary.get("count"),
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},
@@ -222,6 +262,15 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
     return view
 
 
+def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
+    """All invoices saved from one uploaded file, in page order."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT * FROM invoice_documents WHERE account_id=? AND (id=? OR original_of=?) "
+                            "AND expires_at>?", (account_id, first_id, first_id, _now().isoformat())).fetchall()
+    docs = [_row_view(r) for r in rows]
+    return sorted(docs, key=lambda d: (d.get("page_start") or 0))
+
+
 def get_documents(account_id: int, ids: Iterable[str]) -> list[dict[str, Any]]:
     out = []
     for doc_id in list(dict.fromkeys(ids))[:MAX_LIST]:
@@ -246,6 +295,11 @@ def keep_originals() -> bool:
 def originals_dir() -> str:
     from app.security import _db_path
     return os.getenv("ORIGINALS_DIR") or os.path.join(os.path.dirname(os.path.abspath(_db_path())), "originals")
+
+
+def _file_id(row) -> str:
+    """The row whose id names the stored original (itself, or the first invoice of its file)."""
+    return (row["original_of"] if "original_of" in row.keys() and row["original_of"] else row["id"])
 
 
 def _original_path(doc_id: str) -> str:
@@ -274,21 +328,21 @@ def save_original(doc_id: str, data: bytes, filename: str) -> str | None:
         fh.write(token)
     os.replace(tmp, path)
     with _connect() as conn:
-        conn.execute("UPDATE invoice_documents SET original_type=?, original_bytes=? WHERE id=?",
-                     (content_type, len(data), doc_id))
+        conn.execute("UPDATE invoice_documents SET original_type=?, original_bytes=? WHERE id=? OR original_of=?",
+                     (content_type, len(data), doc_id, doc_id))
     return "saved"
 
 
 def load_original(account_id: int, doc_id: str) -> tuple[bytes, str, str] | None:
     """(data, content_type, filename) for this account's document, or None."""
     with _connect() as conn:
-        row = conn.execute("SELECT original_type, summary_enc FROM invoice_documents "
+        row = conn.execute("SELECT id, original_of, original_type, summary_enc FROM invoice_documents "
                            "WHERE id=? AND account_id=? AND expires_at>?",
                            (doc_id, account_id, _now().isoformat())).fetchone()
     if not row or not row["original_type"]:
         return None
     try:
-        with open(_original_path(doc_id), "rb") as fh:
+        with open(_original_path(_file_id(row)), "rb") as fh:
             data = _originals_fernet().decrypt(fh.read())
     except (OSError, ValueError, InvalidToken):
         return None
@@ -313,7 +367,8 @@ def sweep_orphan_originals() -> int:
     if not os.path.isdir(folder):
         return 0
     with _connect() as conn:
-        live = {r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE original_type IS NOT NULL")}
+        live = {_file_id(r) for r in conn.execute(
+            "SELECT id, original_of FROM invoice_documents WHERE original_type IS NOT NULL")}
     stale = []
     for name in os.listdir(folder):
         doc_id = name.split(".", 1)[0]
@@ -329,20 +384,34 @@ def sweep_orphan_originals() -> int:
 
 # --------------------------------------------------------------------------- delete and retention
 
+def _unneeded_files(conn, file_ids: set[str]) -> list[str]:
+    """Of these stored originals, the ones no remaining row points at (safe to delete)."""
+    if not file_ids:
+        return []
+    marks = ",".join("?" for _ in file_ids)
+    still = {r["f"] for r in conn.execute(
+        f"SELECT COALESCE(original_of, id) AS f FROM invoice_documents WHERE COALESCE(original_of, id) IN ({marks})",
+        tuple(file_ids))}
+    return sorted(file_ids - still)
+
+
 def delete_documents(account_id: int, ids: Iterable[str] | None = None) -> int:
     """Delete some (ids) or all (ids=None) of this account's saved results."""
     with _connect() as conn:
         if ids is None:
-            gone = [r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE account_id=?", (account_id,))]
+            files = {_file_id(r) for r in conn.execute(
+                "SELECT id, original_of FROM invoice_documents WHERE account_id=?", (account_id,))}
             cur = conn.execute("DELETE FROM invoice_documents WHERE account_id=?", (account_id,))
         else:
             ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
             if not ids:
                 return 0
             marks = ",".join("?" for _ in ids)
-            gone = [r["id"] for r in conn.execute(
-                f"SELECT id FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))]
+            files = {_file_id(r) for r in conn.execute(
+                f"SELECT id, original_of FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))}
             cur = conn.execute(f"DELETE FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))
+        # One file can serve several invoices from the same upload: keep it while any of them remain.
+        gone = _unneeded_files(conn, files)
     remove_original_files(gone)
     return int(cur.rowcount)
 
@@ -351,8 +420,10 @@ def purge_expired() -> dict[str, int]:
     """Delete results past their retention date, plus expired sessions and email links."""
     now = _now().isoformat()
     with _connect() as conn:
-        expired = [r["id"] for r in conn.execute("SELECT id FROM invoice_documents WHERE expires_at<=?", (now,))]
+        expired_files = {_file_id(r) for r in conn.execute(
+            "SELECT id, original_of FROM invoice_documents WHERE expires_at<=?", (now,))}
         docs = conn.execute("DELETE FROM invoice_documents WHERE expires_at<=?", (now,)).rowcount
+        expired = _unneeded_files(conn, expired_files)
         sessions = conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,)).rowcount
         tokens = conn.execute("DELETE FROM email_tokens WHERE expires_at<=?", (now,)).rowcount
         # Raw usage rows are only needed for the current period and recent history:

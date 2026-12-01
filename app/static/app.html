@@ -253,8 +253,16 @@ async function process(files, queue) {
     try {
       const doc = await api("/web/api/invoices", {method: "POST", body: fd});
       sp.classList.add("hidden");
-      status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
-      item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
+      if (doc.bundle && doc.bundle.length > 1) {
+        // Several invoices in one file: one saved result per invoice.
+        status.className = "badge warn"; status.textContent = `Done · ${doc.bundle.length} invoices found in this file`;
+        doc.bundle.forEach(b => item.append(b.status === "done"
+          ? h("a", {class: "btn light small", href: "#invoice/" + b.id}, `${pagesLabel(b)}: ${b.supplier_name || b.invoice_number || "View"}`)
+          : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
+      } else {
+        status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
+        item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
+      }
     } catch (err) {
       sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
       item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
@@ -266,7 +274,7 @@ async function process(files, queue) {
 
 VIEWS.upload = async () => [
   holdBanner(), limitBanner(),
-  h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted."), dropzone(false)),
+  h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted. A PDF with several invoices is split into one result per invoice."), dropzone(false)),
   h("div", {class: "grid g3"},
     h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
     h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your invoice and its result are saved encrypted for " + ME.storage.retention_days + " days so you can look at them again, then deleted automatically. Delete them sooner at any time.")),
@@ -309,6 +317,9 @@ VIEWS.invoices = async () => {
 
 function confirmBox(text) { return window.confirm(text); }
 
+function pagesLabel(d) { return d.page_start === d.page_end ? `Page ${d.page_start}` : `Pages ${d.page_start}-${d.page_end}`; }
+function bundleNote(d) { return d.bundle_count > 1 ? `Invoice ${d.bundle_index} of ${d.bundle_count} in this file · ${pagesLabel(d).toLowerCase()}` : ""; }
+
 function statusBadge(d) {
   if (d.status === "failed") return h("span", {class: "badge bad"}, "Failed");
   if (d.status === "processing") return h("span", {class: "badge info"}, "Processing");
@@ -325,7 +336,9 @@ function invoiceTable(items, selectable, sel, onSel) {
     const title = d.supplier_name || d.filename || "Invoice";
     return h("tr", {},
       selectable ? h("td", {}, box) : null,
-      h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || "")),
+      h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || ""),
+        d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
+        d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null),
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
       h("td", {class: "num"}, money(d.total, d.currency)), h("td", {}, statusBadge(d)),
       h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days") : null);
@@ -359,6 +372,8 @@ VIEWS.invoice = async id => {
         items.length ? h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
         h("button", {class: "btn danger small", onclick: del}, "Delete"))),
+    d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
+      `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
     flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     originalCard(d),
     h("div", {class: "card grid", style: "gap:14px"}, h("h2", {}, "Invoice details"), h("div", {class: "fields"}, fields)),
@@ -366,7 +381,7 @@ VIEWS.invoice = async id => {
     h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Line items"), itemTable,
       r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
     h("div", {class: "card"}, h("h2", {}, "About this result"), h("dl", {class: "kv"},
-      h("dt", {}, "File"), h("dd", {}, d.filename || "—"), h("dt", {}, "Pages"), h("dd", {}, d.pages),
+      h("dt", {}, "File"), h("dd", {}, d.filename || "—"), h("dt", {}, "Pages"), h("dd", {}, d.bundle_count > 1 ? `${pagesLabel(d)} of ${d.file_pages}` : d.pages),
       h("dt", {}, "Read with"), h("dd", {}, (r.source && r.source.ocr_used) ? "Image reading (OCR)" : "Text in the PDF"),
       h("dt", {}, "Processed"), h("dd", {}, day(d.completed_at || d.created_at)),
       h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
@@ -381,12 +396,13 @@ function originalCard(d) {
   if (!d.original) return h("div", {class: "card"}, h("h2", {}, "Original invoice"),
     h("p", {class: "muted"}, "The original file was not kept for this result (it was processed before originals were saved, or storage was full)."));
   const isPdf = d.original.type === "application/pdf";
-  const pages = isPdf ? Math.max(1, Number(d.pages) || 1) : 1;
-  let page = 1;
+  const pages = isPdf ? Math.max(1, Number(d.file_pages || d.pages) || 1) : 1;
+  // For one invoice out of a multi-invoice file, open the preview on its own first page.
+  let page = Math.min(pages, Math.max(1, Number(d.page_start) || 1));
   const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
-  const img = h("img", {class: "original", src: src(), alt: "Original invoice, page 1", loading: "lazy"});
+  const img = h("img", {class: "original", src: src(), alt: `Original invoice, page ${page}`, loading: "lazy"});
   const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
-  const label = h("span", {class: "muted small"}, `Page 1 of ${pages}`);
+  const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}`);
   const go = step => { page = Math.min(pages, Math.max(1, page + step)); img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}`; };
   return h("div", {class: "card grid", style: "gap:12px"},
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Original invoice"),

@@ -107,7 +107,7 @@ def test_multi_page_pdf_preview_pages(env):
     from reportlab.pdfgen import canvas
     buf = _io.BytesIO(); cv = canvas.Canvas(buf)
     for page in range(3):
-        cv.drawString(50, 760, "Acme Supplies LLC"); cv.drawString(50, 740, f"Invoice No: INV-{page}")
+        cv.drawString(50, 760, "Acme Supplies LLC"); cv.drawString(50, 740, "Invoice No: INV-7")  # one 3-page invoice (different numbers = 3 invoices, addendum 9)
         cv.drawString(50, 720, "Total Due: USD 10.00"); cv.showPage()
     cv.save()
     c = register(env)

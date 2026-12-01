@@ -57,6 +57,36 @@ curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-file \
 - RAMVORA never invents values. A bare `$` is read as USD and a date like 05/11/2021 is read
   month-first (US), and both are always flagged for review.
 
+# Several invoices in one PDF
+
+If a PDF holds more than one invoice (for example a stack scanned together), each invoice is
+read on its own. A new invoice starts on a page with a different invoice or credit-note
+number; pages marked "continued" or "Page 2 of 3", and pages with the same number, stay with
+the invoice before them, so multi-page invoices are not split.
+
+```json
+{
+  "fields": { "invoice_number": "IN0096554", "total": "31798.39", "...": "..." },
+  "multiple_invoices_detected": true,
+  "invoice_count": 2,
+  "invoices": [
+    { "index": 1, "page_start": 1, "page_end": 1, "pages": 1, "status": "ok", "fields": { "...": "..." } },
+    { "index": 2, "page_start": 2, "page_end": 2, "pages": 1, "status": "ok", "fields": { "...": "..." } }
+  ],
+  "review_required": true
+}
+```
+
+- The top-level fields are those of the first invoice, so existing integrations keep
+  working. Read `invoices` to get all of them. Single-invoice files are unchanged (these
+  keys are not added).
+- If the signals disagree (for example the same invoice number on two pages with different
+  totals), the file is not split: `multiple_invoices_detected` is `true`, `invoice_split` is
+  `"uncertain"`, and a warning asks a person to check it.
+- Billing: each page is counted once, whether or not the file is split. An invoice that
+  cannot be read has `"status": "unreadable"` with the page range in `error`, and its pages
+  are not charged. Page limits and the reading time limit apply to the whole file.
+
 # Line items (beta)
 
 The commercial-invoice endpoints add `seller`, `buyer`, `incoterm` and a `line_items` list
