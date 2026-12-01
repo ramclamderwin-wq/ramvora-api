@@ -161,6 +161,15 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 79 | `Total: 50.00-` / `Total: KWD 12,345.678` | PASS: -50.00 / 12345.678 KWD (were 50.00 / 12345.68 with no currency) |
 | 80 | Swiss invoice with `MwSt CHF 91.41` | PASS: tax 91.41, subtotal + tax = total, no arithmetic warning (tax was empty) |
 
+### QA report v2 and addendum 3 (1 Dec 2026, deploys of `0b121e1` ... `0e814d7`)
+
+| # | Test | Result |
+| --- | --- | --- |
+| 81 | Crash under parallel PDF uploads (fix `0b121e1`) | PASS locally: 113 PDFs x 8 workers and 2 rounds of all 181 files, server alive (before: dead at once with 4); reviewer confirmed |
+| 82 | Original invoice kept and shown (`67cf996`) | PASS: same bytes back, preview, signed-out 401, gone after delete; reviewer confirmed |
+| 83 | Pages revalidate, previews not cached (`30a8840`) | PASS (automated test; staging serves `Cache-Control: no-cache` on pages) |
+| 84 | Benchmark spot-check on staging: clean-us-many-line-items, clean-za-code-zebra, currency-nad-1 | PASS: supplier, invoice number, date, currency and total all match the answer keys (were: address as supplier, 739.28 for 11,739.28, USD for NAD) |
+
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
 (or keep the 32+ character admin key, lockout and audit log as the protection until then).
