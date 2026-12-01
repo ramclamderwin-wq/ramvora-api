@@ -107,3 +107,10 @@ def test_amount_printed_without_decimals_is_flagged(text, field):
 def test_whole_number_amounts_on_a_whole_number_invoice_are_not_flagged():
     r = extract("Acme Ltd\nInvoice No: INV-30\nSubtotal: 100\nTax: 8\nTotal: 108 USD")
     assert not any("without a decimal point" in w for w in r["warnings"])
+
+
+def test_lost_decimal_point_flagged_with_one_other_decimal_amount():
+    """QA addendum 7, Template21_Instance50: 'TOTAL : 463.77 USD' OCR'd as 'TOTAL #46377 USD'; the
+    only other amount with decimals is the tax."""
+    r = extract("Acme Ltd\nInvoice No: INV-21\nTOTAL #46377 USD\nTAX:VAT (5.80%): 26.14 USD")
+    assert "total" in r["fields_needing_review"] and any("without a decimal point" in w for w in r["warnings"])

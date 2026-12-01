@@ -705,7 +705,7 @@ def _no_decimal_amount_fields(segment_text: str) -> list[str]:
     carry decimals: the decimal point may have been lost by OCR."""
     lines = segment_text.splitlines()
     with_decimals = sum(1 for l in lines for t in _amounts_in_line(l) if re.search(r"[.,]\d{2}\b", t))
-    if with_decimals < 2:
+    if with_decimals < 1:
         return []
     out = []
     for name, label in _DECIMAL_FIELD_LABELS.items():
