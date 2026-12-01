@@ -74,3 +74,11 @@ def test_values_read_with_low_ocr_confidence_are_flagged_per_field(api, monkeypa
 def test_a_city_line_with_a_country_code_is_never_the_supplier():
     text = "Markville, AK 58294 US\nNorthgate Trading Inc\n12 Harbor Way\nInvoice No: INV-9\nTotal: USD 10.00"
     assert extract(text)["fields"]["supplier_name"] == "Northgate Trading Inc"
+
+
+@pytest.mark.parametrize("line", ["INVOICE number INV/72-06/714", "Invoice number INVS2471762", "Invoice No. INVI62-40/219"])
+def test_supplier_is_never_left_over_invoice_number_text(line):
+    """QA addendum 6: removing the word INVOICE left 'number INV/72-06/714' as the supplier."""
+    text = f"{line}\nNorthgate Trading Inc\n12 Harbor Way\nTotal: USD 10.00"
+    assert extract(text)["fields"]["supplier_name"] == "Northgate Trading Inc"
+    assert not (extract(f"{line}\nTotal: USD 10.00")["fields"]["supplier_name"] or "").lower().startswith("number")

@@ -638,6 +638,11 @@ def _supplier_raw(lines: list[str]) -> str | None:
             cand = re.sub(r"\s+", " ", cand).strip(" -|:,.#")
             if len(cand) < 3 or cand.lower() in buyer_names:
                 continue
+            # A field label left over after removing the document title ("Invoice number INV/72-06/714"
+            # -> "number INV/72-06/714") or anything carrying an invoice-number-like code is not a name.
+            if re.match(r"^(?:number|no\b|nr\b|n[o°º]\b|#|num\b|ref|reference|date|dated)", cand, re.I) or \
+                    re.search(r"\b[A-Z]{2,5}[-/]?\d[\w/-]{3,}\b", cand) and not _COMPANY_END.search(cand):
+                continue
             if (_PARTY_LABEL.match(cand) or _NOT_A_NAME.search(cand) or _looks_like_address_or_contact(cand)
                     or not re.search(r"[A-Za-zÀ-ÿ]{2}", cand) or len(cand.split()) > 9):
                 continue
