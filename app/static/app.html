@@ -432,8 +432,13 @@ async function changePlan(planId) {
     try { localStorage.removeItem("rv-plan"); } catch (_) {}
     if (d.checkout_url) { location.href = d.checkout_url; return; }
     if (d.action === "portal") { toast(d.message); return openPortal(); }
-    toast(d.message || "Plan updated."); setTimeout(async () => { await loadMe(); route(); }, 4000);
+    toast(d.message || "Plan updated."); setTimeout(async () => { await loadMe(); route(); }, d.action === "scheduled" ? 1500 : 4000);
   } catch (e) { toast(e.message); }
+}
+
+async function keepPlan() {
+  try { const d = await api("/web/api/billing/keep-plan", {method: "POST"}); toast(d.message); setTimeout(route, 1200); }
+  catch (e) { toast(e.message); }
 }
 
 VIEWS.billing = async () => {
@@ -441,7 +446,10 @@ VIEWS.billing = async () => {
   const plans = ME.plans.map(p => {
     const current = p.id === ME.account.plan.id;
     let action;
-    if (current) action = h("span", {class: "badge info"}, "Current plan");
+    if (current) action = hist.scheduled_change
+      ? h("button", {class: "btn light small", onclick: () => keepPlan()}, "Keep this plan")
+      : h("span", {class: "badge info"}, "Current plan");
+    else if (hist.scheduled_change && hist.scheduled_change.plan === p.id) action = h("span", {class: "badge warn"}, "Starts " + day(hist.scheduled_change.effective_at));
     else if (p.free) action = ME.account.has_subscription ? h("button", {class: "btn light small", onclick: openPortal}, "Cancel to Free") : null;
     else if (!p.available) action = h("span", {class: "muted small"}, "Coming soon");
     else action = h("button", {class: "btn primary small", onclick: () => changePlan(p.id)}, (ME.account.plan.monthly_quota || 0) < p.monthly_quota ? "Upgrade" : "Switch");
@@ -455,6 +463,8 @@ VIEWS.billing = async () => {
       h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your plan"),
         h("dl", {class: "kv"}, h("dt", {}, "Plan"), h("dd", {}, ME.account.plan.name), h("dt", {}, "Status"), h("dd", {}, ME.account.has_subscription ? (ME.account.subscription_status || "active").replace("_", " ") : "Free plan"),
           h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, day(ME.usage.resets_at))),
+        hist.scheduled_change ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "Plan change scheduled: "),
+          `${hist.scheduled_change.plan_name} from ${day(hist.scheduled_change.effective_at)}. You keep ${ME.account.plan.name} and its allowance until then. To stay on ${ME.account.plan.name}, click "Keep this plan" below.`)) : null,
         h("div", {class: "row"}, ME.account.has_subscription ? h("button", {class: "btn", onclick: openPortal}, "Manage billing") : null)),
       h("div", {class: "card"}, h("h2", {}, "Usage"), usageBlock(ME.usage))),
     h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Plans"), h("p", {class: "muted"}, "One subscription covers the RAMVORA website and API. Upgrades take effect straight away (Stripe charges the difference for the rest of the month). Downgrades start at the end of the month you've already paid for; you keep your current allowance until then. No overage charges, ever."), h("div", {class: "plans"}, plans)),

@@ -578,6 +578,47 @@ def change_account_plan(account: dict[str, Any], plan_id: str) -> dict[str, str]
             "message": f"Your plan changes to {plan.name} on {when}. You keep your current plan and allowance until then; no refund is due."}
 
 
+def scheduled_change(account: dict[str, Any]) -> dict[str, str] | None:
+    """A plan change waiting for the end of the paid month (a scheduled downgrade), if any."""
+    subscription_id = account.get("subscription_id")
+    if not subscription_id:
+        return None
+    client = _configure()
+    sub = client.v1.subscriptions.retrieve(str(subscription_id))
+    schedule_id = sub.get("schedule")
+    if isinstance(schedule_id, dict):
+        schedule_id = schedule_id.get("id")
+    if not schedule_id:
+        return None
+    schedule = client.v1.subscription_schedules.retrieve(str(schedule_id))
+    now = datetime.now(timezone.utc).timestamp()
+    price_to_plan = {os.getenv(env): plan for plan, env in PLAN_PRICE_ENV.items() if os.getenv(env)}
+    for phase in schedule.get("phases") or []:
+        start = phase.get("start_date") or 0
+        price = ((phase.get("items") or [{}])[0] or {}).get("price")
+        price = price.get("id") if isinstance(price, dict) else price
+        if start > now and price in price_to_plan:
+            plan = default_product().plan(price_to_plan[price])
+            return {"plan": plan.id, "plan_name": plan.name,
+                    "effective_at": datetime.fromtimestamp(int(start), tz=timezone.utc).date().isoformat()}
+    return None
+
+
+def keep_current_plan(account: dict[str, Any]) -> dict[str, str]:
+    """Release a scheduled downgrade so the current plan continues unchanged."""
+    subscription_id = account.get("subscription_id")
+    if not subscription_id:
+        return {"action": "none", "message": "There is no scheduled plan change."}
+    client = _configure()
+    schedule_id = client.v1.subscriptions.retrieve(str(subscription_id)).get("schedule")
+    if isinstance(schedule_id, dict):
+        schedule_id = schedule_id.get("id")
+    if not schedule_id:
+        return {"action": "none", "message": "There is no scheduled plan change."}
+    client.v1.subscription_schedules.release(str(schedule_id))
+    return {"action": "kept", "message": "Done. The scheduled change was cancelled; your current plan continues."}
+
+
 def billing_history(account: dict[str, Any], limit: int = 12) -> list[dict[str, Any]]:
     """Recent Stripe invoices for this customer (amounts in the invoice currency)."""
     customer_id = account.get("stripe_customer_id")

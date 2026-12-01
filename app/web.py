@@ -527,12 +527,24 @@ def web_portal(request: Request, me: WebSession = Depends(current)) -> dict[str,
 
 @router.get("/billing/history")
 def web_billing_history(me: WebSession = Depends(current)) -> dict[str, Any]:
-    from app.billing import billing_history
+    from app.billing import billing_history, scheduled_change
     try:
-        return {"invoices": billing_history(me.account)}
+        out: dict[str, Any] = {"invoices": billing_history(me.account)}
     except Exception as exc:
         logger.error("billing_history_failed reason=%s", exc)
         return {"invoices": [], "unavailable": True}
+    try:
+        out["scheduled_change"] = scheduled_change(me.account)
+    except Exception as exc:  # the page still works without it
+        logger.error("scheduled_change_failed reason=%s", exc)
+    return out
+
+
+@router.post("/billing/keep-plan")
+def web_keep_plan(me: WebSession = Depends(current)) -> dict[str, str]:
+    """Cancel a scheduled downgrade: the current plan simply continues."""
+    from app.billing import keep_current_plan
+    return keep_current_plan(me.account)
 
 
 # --------------------------------------------------------------------------- account deletion
