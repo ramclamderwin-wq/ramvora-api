@@ -27,7 +27,7 @@ _LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z0-9/.])N\$" + _MONEY_AFTER), "NAD"),
                   (re.compile(r"₦\s?\d"), "NGN"), (re.compile(r"(?<![A-Za-z])GH₵|₵\s?\d"), "GHS")]
 # Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
 # DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
-TAX_LABELS = (r"(?:sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
+TAX_LABELS = (r"(?:tax\s*[:\-]?\s*(?:vat|gst|hst|iva|sales\s+tax)|sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
               r"mwst\.?|ust\.?|mehrwertsteuer|umsatzsteuer|tva|tps|tvq|tvh|btw|[cis]gst)")
 THREE_DECIMAL_CURRENCIES = {"KWD", "BHD", "OMR", "JOD", "TND"}
 _CODES = "|".join(sorted(_CURRENCY_CODES - {"BZD"})) + "|BZD"
@@ -210,7 +210,7 @@ def _loose_amount(text: str, label: re.Pattern, *, skip: re.Pattern | None = Non
 _SPACED_INT = re.compile(r"(?<![\d.,])\d{1,3}(?: \d{3})+(?![\d]|[.,]\d)")
 _SPACED_LABELS = {
     "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva)\b)", re.I),
-    "subtotal": re.compile(r"^\s*sub\s*total\b", re.I),
+    "subtotal": re.compile(r"^\s*sub[\s_\-]*total\b", re.I),
     "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst|hst|pst|iva|mwst|ust|tva|tps|tvq|btw)(?![A-Za-z])"
                       r"(?!\.?\s*(?:-?\s*id|no\b|nr\b|number|reg|registration|#|code|point|invoice|exempt))", re.I),
 }
@@ -553,7 +553,9 @@ _COMPANY_END = re.compile(
     re.I)
 _POSTCODE_CITY = re.compile(
     r"^(?:\d{4,6}\s+[A-Za-zÀ-ÿ' .-]+|[A-Za-zÀ-ÿ' .-]+,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?|"
-    r"[A-Za-zÀ-ÿ' .-]+,?\s+\d{4,6}|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})$")
+    r"[A-Za-zÀ-ÿ' .-]+,?\s+\d{4,6}|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})"
+    r"(?:,?\s+(?:[A-Z]{2,3}|USA|United\s+States|United\s+Kingdom|Canada|Germany|France|Spain|Italy|"
+    r"South\s+Africa|Namibia|Australia|India))?$")
 _CONTACT = re.compile(r"@|https?://|www\.|\b(?:tel|phone|fax|mobile|cell|email|e-mail)\b|\+\d|\(\d{2,4}\)\s*\d", re.I)
 _ID_LINE = re.compile(r"\b(?:vat|gst|tax|ust|abn|ein|tin|nif|cif|rfc|siret|kvk|reg|registration|company)\b.{0,15}(?:no|nr|number|id|#|:)",
                       re.I)
@@ -706,7 +708,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
 
-    subtotal = _label_amount(text, r"(?:sub\s*total|subtotal|sous\s*total|subtotal)")
+    subtotal = _label_amount(text, r"(?:sub[\s_\-]*total|sous[\s_\-]*total|zwischensumme|net\s+(?:amount|total))")
     # Prefer a plain tax line; fall back to "Total Tax"/"Total VAT" only when no
     # plain line exists. (The total label never matches "Total Tax".)
     tax = _label_amount(text, TAX_LABELS) or _label_amount(
@@ -888,8 +890,47 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         # invoices: FOB + freight + insurance). A missing tax counts as zero, so an
         # unexplained difference is flagged for review rather than silently skipped.
         # Discounts are subtracted whether printed as "-100.00" or "100.00".
-        expected = (Decimal(subtotal) - abs(Decimal(discount or "0"))
-                    + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tax or "0"))
+        def parts(sub, disc, tx):
+            return (Decimal(sub) - abs(Decimal(disc or "0")) + Decimal(shipping or "0")
+                    + Decimal(insurance or "0") + Decimal(tx or "0"))
+        expected = parts(subtotal, discount, tax)
+        if abs(expected - Decimal(total)) > Decimal("0.02"):
+            # A misplaced or lost decimal point ("264,255.00" for 264.25, "148" for 14.80) gives a
+            # value with the same digits as the amount that would make the invoice add up. Then the
+            # consistent reading is used - and still flagged - instead of a total that is 10x-1000x off.
+            def same_digits(a, b) -> bool:
+                da = re.sub(r"\D", "", str(a)).strip("0")
+                db = re.sub(r"\D", "", str(b)).strip("0")
+                if not da or not db or Decimal(b) == 0 or Decimal(a) == Decimal(b):
+                    return False
+                ratio = abs(Decimal(a) / Decimal(b))
+                # only an order-of-magnitude slip (10x, 100x, 1000x ...), never a near miss like 1150 vs 1100
+                return (ratio >= Decimal("9.5") or ratio <= Decimal("0.105")) and (
+                    da == db or da.startswith(db) or db.startswith(da))
+            fixed = None
+            if same_digits(total, expected) and expected > 0:
+                fixed = ("total", total, str(expected.quantize(Decimal("0.01"))))
+            elif discount is not None:
+                implied = Decimal(subtotal) + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tax or "0") - Decimal(total)
+                if implied > 0 and same_digits(abs(Decimal(discount)), implied):
+                    fixed = ("discount", discount, str(implied.quantize(Decimal("0.01"))))
+            elif tax is not None:
+                implied = Decimal(total) - parts(subtotal, discount, "0")
+                if implied > 0 and same_digits(tax, implied):
+                    fixed = ("tax", tax, str(implied.quantize(Decimal("0.01"))))
+            if fixed:
+                name, was, now = fixed
+                fields[name] = now
+                if name == "total":
+                    total = now
+                elif name == "discount":
+                    discount = now
+                else:
+                    tax = now
+                warnings.append(f"The {name} was read as {was}, which looks like a misread decimal point; {now} was used "
+                                f"because it makes the invoice add up. Check it against the original.")
+                review_fields.add(name)
+                expected = parts(subtotal, discount, tax)
         if abs(expected - Decimal(total)) > Decimal("0.02"):
             warnings.append(
                 "Subtotal plus tax (less discount, plus shipping and insurance) does not equal the extracted total; "

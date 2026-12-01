@@ -565,6 +565,9 @@ class _OcrInfo:
         self.budget_hit = False      # the time budget ran out or cut a reading pass short
         self.scale = 1.0             # smallest downscale factor applied to an image
         self.small_text = False      # median OCR word height below the legibility threshold
+        self.confidence = None       # lowest mean OCR word confidence (0-100) among pages read by OCR
+        self.word_conf: dict[str, float] = {}   # token -> lowest OCR confidence it was read with
+        self.readings: dict[str, dict[str, float]] = {}
 
 
 def _ocr_info() -> _OcrInfo:
@@ -594,6 +597,33 @@ def _ocr_timeout() -> float:
     return max(1.0, min(float(OCR_TIMEOUT_SECONDS), remaining))
 
 
+def _token_key(token: str) -> str:
+    return re.sub(r"[^0-9a-z]", "", token.lower())
+
+
+OCR_FIELD_MIN_CONFIDENCE = float(os.getenv("OCR_FIELD_MIN_CONFIDENCE", "70"))
+
+
+def _low_confidence_fields(result: dict[str, Any], word_conf: dict[str, float]) -> list[str]:
+    """Key fields whose words were read by OCR with low confidence (any word under the threshold)."""
+    if not word_conf:
+        return []
+    fields = result.get("fields") or {}
+    low = []
+    for name in ("supplier_name", "invoice_number", "total", "subtotal", "tax"):
+        value = fields.get(name)
+        if value is None:
+            continue
+        if name in ("total", "subtotal", "tax"):
+            digits = re.sub(r"\D", "", str(value)).lstrip("0")
+            confs = [c for k, c in word_conf.items() if digits and re.sub(r"\D", "", k).lstrip("0") == digits]
+        else:
+            confs = [word_conf[k] for k in (_token_key(t) for t in str(value).split()) if k in word_conf]
+        if confs and min(confs) < OCR_FIELD_MIN_CONFIDENCE:
+            low.append(name)
+    return low
+
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
@@ -620,11 +650,22 @@ def _ocr_image(image: Image.Image) -> str:
                 raise
             if first_pass:
                 first_pass = False
+                confs0 = [w.conf for w in words if w.conf >= 0 and w.text.strip()]
+                if confs0:
+                    mean0 = sum(confs0) / len(confs0)
+                    info.confidence = mean0 if info.confidence is None else min(info.confidence, mean0)
                 heights = sorted(w.height for w in words if w.text.strip())
                 if heights and heights[len(heights) // 2] < OCR_MIN_TEXT_HEIGHT_PX:
                     info.small_text = True
             confs = [w.conf for w in words if w.conf >= 0]
-            return reconstruct(words), (sum(confs) / len(confs) if confs else 0.0)
+            text_out = reconstruct(words)
+            token_conf: dict[str, float] = {}
+            for w in words:
+                key = _token_key(w.text)
+                if key and w.conf >= 0:
+                    token_conf[key] = min(token_conf.get(key, 100.0), w.conf)
+            info.readings[text_out] = token_conf
+            return text_out, (sum(confs) / len(confs) if confs else 0.0)
 
         text, conf = read(prepared)
         remaining = _ocr_remaining()
@@ -638,6 +679,8 @@ def _ocr_image(image: Image.Image) -> str:
                 # The reading is doubtful and there is no time left to improve it.
                 info.budget_hit = True
         if text.strip():
+            for key, conf in (info.readings.get(text) or {}).items():
+                info.word_conf[key] = min(info.word_conf.get(key, 100.0), conf)
             return text
         return pytesseract.image_to_string(
             prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=_ocr_timeout()
@@ -940,6 +983,13 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             _add_warning(result, "The text in this image is very small"
                          + (f" (the image was reduced to {round(info.scale * 100)}% to fit the processing limit)" if info.scale < 0.8 else "")
                          + "; some details may be missing or misread. Check them against the original.")
+        low = [f for f in _low_confidence_fields(result, info.word_conf) if f not in (result.get("fields_needing_review") or [])]
+        if ocr_used and low:
+            result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | set(low))
+            if "review_required" in result:
+                result["review_required"] = True
+            _add_warning(result, "Some values were hard to read in the image (" + ", ".join(low)
+                         + "); check them against the original.")
         charged = page_count
         if info.budget_hit:
             # Kept on purpose because some details were found, but marked and not billed.
