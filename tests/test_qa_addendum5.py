@@ -82,3 +82,28 @@ def test_supplier_is_never_left_over_invoice_number_text(line):
     text = f"{line}\nNorthgate Trading Inc\n12 Harbor Way\nTotal: USD 10.00"
     assert extract(text)["fields"]["supplier_name"] == "Northgate Trading Inc"
     assert not (extract(f"{line}\nTotal: USD 10.00")["fields"]["supplier_name"] or "").lower().startswith("number")
+
+
+def test_fatura_style_total_with_currency_symbol_read_as_a_digit():
+    """QA addendum 6, Template11_Instance0: OCR read 'TOTAL : 264.25 $' as '264.255' (-> 264255.00).
+    FATURA's own amounts don't add up exactly (266.80 - 12.33 + 10.26 = 264.73), so a decimal
+    reading within 2% of the implied total is used, flagged and explained."""
+    text = ("Acme Ltd\nInvoice No: INV-11\nDISCOUNT(4.62%): (-) 12.33\nSUB_TOTAL : 266.80 $\n"
+            "TAX:VAT (3.85%): 10.26 $\nTOTAL : 264.255")
+    r = extract(text)
+    assert r["fields"]["total"] == "264.25" and "total" in r["fields_needing_review"]
+    assert any("misread decimal point" in w for w in r["warnings"])
+
+
+@pytest.mark.parametrize("text,field", [
+    ("Acme Ltd\nInvoice No: INV-14\nWidget 2 85.00 170.00\nDISCOUNT(3.36%): () 5.73\nTOTAL: 17200 $", "total"),
+    ("Acme Ltd\nInvoice No: INV-22\nDISCOUNT(2.56%):() 148\nTAX.VAT (3.70%): 21.38 EUR\nTOTAL: 571.99 EUR", "discount"),
+])
+def test_amount_printed_without_decimals_is_flagged(text, field):
+    r = extract(text)
+    assert field in r["fields_needing_review"] and any("without a decimal point" in w for w in r["warnings"])
+
+
+def test_whole_number_amounts_on_a_whole_number_invoice_are_not_flagged():
+    r = extract("Acme Ltd\nInvoice No: INV-30\nSubtotal: 100\nTax: 8\nTotal: 108 USD")
+    assert not any("without a decimal point" in w for w in r["warnings"])

@@ -27,7 +27,7 @@ _LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z0-9/.])N\$" + _MONEY_AFTER), "NAD"),
                   (re.compile(r"₦\s?\d"), "NGN"), (re.compile(r"(?<![A-Za-z])GH₵|₵\s?\d"), "GHS")]
 # Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
 # DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
-TAX_LABELS = (r"(?:tax\s*[:\-]?\s*(?:vat|gst|hst|iva|sales\s+tax)|sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
+TAX_LABELS = (r"(?:tax\s*[:.\-]?\s*(?:vat|gst|hst|iva|sales\s+tax)|sales\s+tax|tax|gst|hst|pst|qst|vat|iva|impuestos|impuesto|"
               r"mwst\.?|ust\.?|mehrwertsteuer|umsatzsteuer|tva|tps|tvq|tvh|btw|[cis]gst)")
 THREE_DECIMAL_CURRENCIES = {"KWD", "BHD", "OMR", "JOD", "TND"}
 _CODES = "|".join(sorted(_CURRENCY_CODES - {"BZD"})) + "|BZD"
@@ -150,7 +150,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # This prevents "Total Tax" and "Tax ID" from being mistaken for
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
-        rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:\([^\n)]*%\))?\s*(?:[:;?#\-]\s*|\s+)"
+        rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:[:.]?\s*\((?:[^\n)]*%|[\d.,:\s]{{1,8}})\))?\s*(?:[:;?#\-]\s*|\s+)"
         rf"(?=(?:BZ\$|{_CODES})\s*(?:N\$|US\$|R|K|[$€£])?\s*[(+-]?\d|(?:N\$|US\$|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
@@ -367,7 +367,7 @@ _DATE_LABEL = re.compile(
     r"^\s*(?:(?:tax\s+)?invoice\s+date|date\s+of\s+(?:invoice|issue|supply)|issue\s+date|date\s+issued|issued\s+on|"
     r"(?:credit|debit)(?:\s+note)?\s+date|document\s+date|statement\s+date|tax\s+point(?:\s+date)?|"
     r"fecha\s+de\s+(?:factura|emisi[oó]n)|rechnungsdatum|belegdatum|date\s+de\s+(?:la\s+)?facture|data\s+(?:da\s+)?fatura|"
-    r"date|dated|datum|fecha|data)\b\s*[:#\-.]?", re.I)
+    r"date|dated|datum|fecha|data|[bo]?ate(?=\s*:)|dete(?=\s*:)|dale(?=\s*:))\b\s*[:#\-.]?", re.I)
 _NOT_INVOICE_DATE = re.compile(r"due|vencimiento|f[äa]llig|[ée]ch[ée]ance|delivery|ship|order|period|from|to\b|until|valid",
                                re.I)
 _NUMERIC_DATE = re.compile(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})(?!\d)")
@@ -692,6 +692,35 @@ def _currency_on_line(line: str) -> str | None:
     return None
 
 
+_DECIMAL_FIELD_LABELS = {
+    "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva|in\s+words))", re.I),
+    "subtotal": re.compile(r"^\s*sub[\s_\-]*total\b", re.I),
+    "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst)(?![A-Za-z])(?!\.?\s*(?:-?\s*id|no\b|number|reg|invoice))", re.I),
+    "discount": re.compile(r"^\s*(?:less\s+)?discount\b", re.I),
+}
+
+
+def _no_decimal_amount_fields(segment_text: str) -> list[str]:
+    """Money fields printed as whole numbers ('148', '17200 $') on a document whose other amounts
+    carry decimals: the decimal point may have been lost by OCR."""
+    lines = segment_text.splitlines()
+    with_decimals = sum(1 for l in lines for t in _amounts_in_line(l) if re.search(r"[.,]\d{2}\b", t))
+    if with_decimals < 2:
+        return []
+    out = []
+    for name, label in _DECIMAL_FIELD_LABELS.items():
+        for line in lines:
+            m = label.match(line)
+            if not m:
+                continue
+            rest = re.sub(r"\([^)]*%?\)", " ", line[m.end():])
+            toks = [t for t in _amounts_in_line(rest) if any(ch.isdigit() for ch in t)]
+            if toks and not re.search(r"[.,]\d{1,2}\b", toks[-1]):
+                out.append(name)
+            break
+    return out
+
+
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     text = _clean_text(raw_text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -713,13 +742,19 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
 
-    subtotal = _label_amount(text, r"(?:sub[\s_\-]*total|sous[\s_\-]*total|zwischensumme|net\s+(?:amount|total))")
+    # Layout text puts columns side by side ("Total in words ...   SUB_TOTAL : 725.30 EUR"); a label
+    # in a right-hand column is not at the start of its line. Each column on its own line:
+    segment_text = "\n".join(seg.strip() for line in column_text.splitlines()
+                              for seg in re.split(r"\s{3,}", line) if seg.strip())
+
+    def _amount(labels: str) -> str | None:
+        return _label_amount(text, labels) or _label_amount(segment_text, labels)
+
+    subtotal = _amount(r"(?:sub[\s_\-]*total|sous[\s_\-]*total|zwischensumme|net\s+(?:amount|total))")
     # Prefer a plain tax line; fall back to "Total Tax"/"Total VAT" only when no
     # plain line exists. (The total label never matches "Total Tax".)
-    tax = _label_amount(text, TAX_LABELS) or _label_amount(
-        text, r"(?:total\s+(?:tax|vat|gst|iva|tva|mwst|ust|btw)|(?:tax|vat|gst)\s+total)"
-    )
-    discount = _label_amount(text, r"(?:less\s+discount|discount|descuento|rebate)")
+    tax = _amount(TAX_LABELS) or _amount(r"(?:total\s+(?:tax|vat|gst|iva|tva|mwst|ust|btw)|(?:tax|vat|gst)\s+total)")
+    discount = _amount(r"(?:less\s+discount|discount|descuento|rebate)")
     shipping = _label_amount(
         text, r"(?:shipping(?:\s+(?:and|&)\s+handling)?|freight|delivery(?:\s+charge)?|handling|env[ií]o|flete)"
     )
@@ -733,7 +768,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         r"(?:total\s+(?:invoice\s+)?amount\s+payable|(?:total\s+)?amount\s+payable|total\s+payable|"
         r"grand\s+total|invoice\s+total|total\s+due|amount\s+due|total\s+a\s+pagar|importe\s+total|"
         r"total\s+(?:credit|refund)|gesamtbetrag|rechnungsbetrag|total\s+ttc|net\s+[àa]\s+payer)",
-    ) or _label_amount(text, r"(?:total)") or _label_amount(text, r"(?:balance\s+due)")
+    ) or _label_amount(text, r"(?:total)") or _label_amount(segment_text, r"(?:total)") or _label_amount(text, r"(?:balance\s+due)")
     # Summary tables often print net, tax and gross on one "Total" line
     # ("Total $ 889,20 $ 88,92 $ 978,12"). Only when the last three amounts add up
     # (net + tax = gross) is that line read as subtotal, tax and total.
@@ -915,6 +950,14 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             fixed = None
             if same_digits(total, expected) and expected > 0:
                 fixed = ("total", total, str(expected.quantize(Decimal("0.01"))))
+            elif expected > 0 and Decimal(total) / expected >= Decimal("9.5"):
+                # "TOTAL : 264.25 $" OCR'd as "264.255" (the $ read as a 5) -> 264255.00. A decimal
+                # reading within 2% of what the other amounts imply is used instead (flagged).
+                for k in (1, 2, 3):
+                    candidate = (Decimal(total) / (10 ** k)).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+                    if abs(candidate - expected) <= expected * Decimal("0.02"):
+                        fixed = ("total", total, str(candidate))
+                        break
             elif discount is not None:
                 implied = Decimal(subtotal) + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tax or "0") - Decimal(total)
                 if implied > 0 and same_digits(abs(Decimal(discount)), implied):
@@ -942,6 +985,12 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                 "check discounts, shipping, fees, rounding, and the original invoice."
             )
             review_fields.update({"subtotal", "tax", "total"})
+
+    no_decimals = [name for name in _no_decimal_amount_fields(segment_text) if fields.get(name) is not None]
+    if no_decimals:
+        review_fields.update(no_decimals)
+        warnings.append("An amount was printed without a decimal point while the other amounts have one ("
+                        + ", ".join(no_decimals) + "); the decimal point may have been lost in reading. Check it.")
 
     document_type = "invoice"
     if re.search(r"\b(?:credit\s+(?:note|memo)|nota\s+de\s+cr[eé]dito)\b", text, re.I) or (
