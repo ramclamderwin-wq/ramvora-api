@@ -109,3 +109,18 @@ def test_review_required_only_with_a_reason():
     assert complete["review_required"] is False and complete["fields_needing_review"] == []
     missing = extract("Acme LLC\nInvoice No: A-9")
     assert missing["review_required"] is True and "total" in missing["fields_needing_review"]
+
+
+def test_currency_follows_the_payable_total_and_multi_currency_is_flagged():
+    """QA addendum 4: dual-currency invoices took the currency of the other total; a multi-currency
+    freight invoice's wrong currency was not flagged."""
+    dual = ("Acme (Pty) Ltd\nInvoice No: D-2\nCurrency:   EUR\nSubtotal   € 162.48\nTOTAL EUR   € 162.48\n"
+            "Exchange rate: 1 EUR = 19.9871 NAD\nTOTAL INVOICE AMOUNT PAYABLE   NAD   N$ 3,247.51")
+    r = extract(dual)
+    assert (r["fields"]["currency"], r["fields"]["total"]) == ("NAD", "3247.51") and "currency" in r["fields_needing_review"]
+    multi = ("Walvis Freight (Pty) Ltd\nInvoice No: F-1\nOcean freight   USD   1 803,93   18,4500   33 282,51\n"
+             "Port dues   ZAR   2 317,48\nSubtotal   R 35 600,00\nTOTAL   R 35 600,00")
+    r = extract(multi)
+    assert r["fields"]["currency"] == "ZAR" and "currency" in r["fields_needing_review"]
+    single = extract("Acme LLC\nInvoice No: S-1\nSubtotal: USD 10.00\nTotal: USD 10.00")
+    assert "currency" not in single["fields_needing_review"]

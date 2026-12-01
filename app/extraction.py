@@ -670,6 +670,21 @@ def _supplier_raw(lines: list[str]) -> str | None:
     return None
 
 
+def _currency_on_line(line: str) -> str | None:
+    """Currency printed on one line: a code, a local symbol (N$, R, K ...), € or £."""
+    m = re.search(r"(?<![A-Za-z])(" + "|".join(sorted(_CURRENCY_CODES)) + r")(?![A-Za-z])", line)
+    if m:
+        return m.group(1)
+    for pattern, code in _LOCAL_SYMBOLS:
+        if pattern.search(line):
+            return code
+    if "€" in line:
+        return "EUR"
+    if "£" in line:
+        return "GBP"
+    return None
+
+
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     text = _clean_text(raw_text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -778,6 +793,25 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                     currency = dollar_default
                     currency_inferred = True
 
+    # The currency of the amount actually used as the total wins (dual-currency invoices:
+    # "TOTAL USD US$ 179.62" ... "TOTAL INVOICE AMOUNT PAYABLE ZAR R 3 314,20").
+    multi_currency = False
+    if total is not None:
+        seen = {c for c in re.findall(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text)}
+        seen |= {code for pattern, code in _LOCAL_SYMBOLS if pattern.search(text)}
+        seen |= {"EUR"} if "€" in text else set()
+        seen |= {"GBP"} if "£" in text else set()
+        multi_currency = len(seen) > 1
+        for line in text.splitlines():
+            if not re.search(r"\b(?:total|amount\s+(?:due|payable)|balance\s+due|payable)\b", line, re.I):
+                continue
+            if total not in [_normalise_amount(a) for a in _amounts_in_line(line)]:
+                continue
+            on_line = _currency_on_line(line)
+            if on_line and on_line != currency:
+                currency, currency_inferred = on_line, False
+            break
+
     fields = {
         "supplier_name": supplier,
         "invoice_number": invoice_number,
@@ -819,6 +853,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                      if fields[name] is None}
     if currency_inferred:
         review_fields.add("currency")
+    if multi_currency:
+        review_fields.add("currency")
+        warnings.append(f"More than one currency appears on this document; {currency} was taken from the total. Confirm it.")
     if date_inferred:
         review_fields.add("invoice_date")
     if invoice_number and re.search(r"^[A-Za-z]{1,2}[01][-/._]|[A-Za-z][01][A-Za-z]|^[A-Za-z]{0,2}[IO]\d", invoice_number):
