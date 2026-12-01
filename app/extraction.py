@@ -601,8 +601,13 @@ def _looks_like_a_name(cand: str) -> bool:
     if not alpha or sum(len(w) for w in alpha) < 6:
         return False
     lower = [i for i, w in enumerate(alpha) if not w[0].isupper()]
-    # A short lowercase last word after capitalised ones is an OCR-garbled ending ("Supplies ple").
-    if lower and not (lower == [len(alpha) - 1] and len(alpha) >= 3 and len(alpha[-1]) <= 3):
+    # A short lowercase last word after capitalised ones is an OCR-garbled ending ("Supplies ple");
+    # in a firm-style name ("X, Y and Z") one OCR-garbled word is tolerated ("king, Richards and Roy",
+    # "Duran, Morgan andl Lopez").
+    firm_style = "," in cand and re.search(r"\ban[dl]\w?\b|&", cand, re.I) is not None
+    ok_ending = lower == [len(alpha) - 1] and len(alpha) >= 3 and len(alpha[-1]) <= 3
+    ok_firm = firm_style and len(lower) == 1 and len(alpha) - 1 >= 2
+    if lower and not (ok_ending or ok_firm):
         return False
     if sum(len(w) for w in alpha) / len(alpha) < 3:
         return False

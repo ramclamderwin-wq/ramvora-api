@@ -126,3 +126,9 @@ def test_non_name_supplier_text_is_returned_as_empty(junk):
 @pytest.mark.parametrize("name", ["Buchanan and Sons", "Foster, Wells and Martin", "Global Trade 01", "Wolds Workshop Supplies ple"])
 def test_real_names_without_a_company_ending_still_count(name):
     assert extract(f"{name}\nInvoice No: INV-51\nTotal: USD 10.00")["fields"]["supplier_name"] == name
+
+
+@pytest.mark.parametrize("name", ["king, Richards and Roy", "Duran, Morgan andl Lopez"])
+def test_firm_names_with_one_ocr_garbled_word_are_kept(name):
+    """QA addendum 8 (N4): these two real names were blanked by the junk filter."""
+    assert extract(f"{name}\nInvoice No: INV-52\nTotal: USD 10.00")["fields"]["supplier_name"] == name

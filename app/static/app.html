@@ -139,7 +139,10 @@ function h(tag, attrs = {}, ...kids) {
 }
 const svg = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = ICON[name] || ""; return s; };
 const fmt = n => Number(n || 0).toLocaleString("en-US");
-const day = iso => iso ? new Date(iso).toLocaleDateString("en-US", {year: "numeric", month: "short", day: "numeric"}) : "—";
+// A bare date ("2027-01-01") is a calendar day, not a moment: show it as-is (in UTC), or viewers
+// west of UTC see the day before. Full timestamps keep the viewer's local time.
+const day = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", Object.assign({year: "numeric", month: "short", day: "numeric"},
+  /^\d{4}-\d{2}-\d{2}$/.test(String(iso)) ? {timeZone: "UTC"} : {}));
 const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000));
 const money = (v, cur) => v == null || v === "" ? "—" : (cur ? cur + " " : "") + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3800); }
