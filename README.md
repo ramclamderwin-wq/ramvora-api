@@ -136,6 +136,10 @@ measure, unit price, line total, origin and `hs_code_as_printed` only when print
 - `FILE_QUEUE_WAIT_SECONDS`: how long an upload waits for a free slot before `503` with `Retry-After: 15` (default 20).
 - `MAX_FILE_JOBS_PER_KEY`: files one account can process at the same time (default 1; more gets `429`).
 - `OCR_MIN_TEXT_HEIGHT_PX`: median OCR word height below which a "text is very small" warning is added (default 10).
+- `OCR_FIELD_MIN_CONFIDENCE`: values whose OCR words were read below this confidence (0-100) are flagged per field (default 70).
+- `AMBIGUOUS_DATE_ORDER`: how a date like 03/04/2026 is read when nothing on the document settles day vs month
+  (due date + terms, another unambiguous date, language or country clues). **Owner decision 2026-12-01: `MDY` (US style),
+  always flagged for review.** `DMY` reads day first; an empty value returns no date instead.
 
 What a scanned upload can return (never "200 with nothing"):
 - `200`: fields found; `source.pages_charged` says what was billed. If the time budget cut the reading short but some details were found, `extraction_metadata.status` is `partial`, a "Reading stopped at the time limit" warning is added and **no pages are charged**.
