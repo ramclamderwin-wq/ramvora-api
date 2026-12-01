@@ -222,6 +222,9 @@ def test_a_statement_is_labelled_statement_not_invoice():
     r = extract_invoice_fields(statement)
     assert r["extraction_metadata"]["document_type"] == "statement"
     assert any("statement of account" in w for w in r["warnings"])
+    # Recheck 11: a statement has no invoice number; that alone must not send it for review.
+    assert r["fields"]["invoice_number"] is None and r["review_required"] is False
+    assert not any("Invoice number was not confidently identified" in w for w in r["warnings"])
     # An invoice is still an invoice, even when it mentions a statement.
     inv = "\n".join(A + ["Your monthly statement will follow."])
     assert extract_invoice_fields(inv)["extraction_metadata"]["document_type"] == "invoice"

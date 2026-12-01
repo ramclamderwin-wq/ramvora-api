@@ -1063,6 +1063,14 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     if _is_statement(column_text):
         # A statement of account lists invoices and a balance; it is not an invoice to post.
         document_type = "statement"
+        # A statement has no invoice number and its "total" is a running balance, not a bill:
+        # missing either is expected, not a reason to send it for review (recheck 11).
+        if fields.get("invoice_number") is None:
+            review_fields.discard("invoice_number")
+        if fields.get("total") is None:
+            review_fields.discard("total")
+        warnings[:] = [w for w in warnings if w not in ("Invoice number was not confidently identified.",
+                                                        "Invoice total was not confidently identified.")]
         warnings.append("This looks like a statement of account, not an invoice: the total is the account "
                         "balance, and the invoices it lists are not read one by one.")
     if re.search(r"\b(?:credit\s+(?:note|memo)|nota\s+de\s+cr[eé]dito)\b", text, re.I) or (
