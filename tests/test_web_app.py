@@ -488,3 +488,17 @@ def test_billing_page_shows_a_scheduled_downgrade_and_it_can_be_cancelled(stripe
     r = c.post("/web/api/billing/keep-plan")
     assert r.status_code == 200 and r.json()["action"] == "kept"
     assert ("schedules", "release", "sub_sched_1") in stripe_env.fake.calls
+
+
+def test_billing_page_shows_a_pending_cancellation_and_it_can_be_undone(stripe_env):
+    from app.security import attach_subscription_to_account
+    c = register(stripe_env)
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users").fetchone()["account_id"]
+    attach_subscription_to_account(account_id, "business", "cus_1", "sub_1", 20000, None, None)
+    stripe_env.fake.subscription = {"status": "active", "cancel_at_period_end": True,
+                                    "items": {"data": [{"id": "si_1", "price": {"id": "price_biz"}, "current_period_end": 4102444800}]}}
+    sc = c.get("/web/api/billing/history").json()["scheduled_change"]
+    assert sc["plan"] == "free" and sc["kind"] == "cancel" and sc["effective_at"] == "2100-01-01"
+    assert c.post("/web/api/billing/keep-plan").json()["action"] == "kept"
+    assert ("subscriptions", "update", {"cancel_at_period_end": False}) in stripe_env.fake.calls

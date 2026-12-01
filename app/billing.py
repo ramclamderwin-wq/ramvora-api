@@ -585,6 +585,14 @@ def scheduled_change(account: dict[str, Any]) -> dict[str, str] | None:
         return None
     client = _configure()
     sub = client.v1.subscriptions.retrieve(str(subscription_id))
+    if sub.get("cancel_at_period_end") or sub.get("cancel_at"):
+        # Cancelled in the billing portal: paid access continues until the period ends, then Free.
+        items = (sub.get("items") or {}).get("data") or [{}]
+        ends = sub.get("cancel_at") or items[0].get("current_period_end") or sub.get("current_period_end")
+        free = default_product().free_plan
+        if ends and free is not None:
+            return {"plan": free.id, "plan_name": free.name, "kind": "cancel",
+                    "effective_at": datetime.fromtimestamp(int(ends), tz=timezone.utc).date().isoformat()}
     schedule_id = sub.get("schedule")
     if isinstance(schedule_id, dict):
         schedule_id = schedule_id.get("id")
@@ -610,12 +618,19 @@ def keep_current_plan(account: dict[str, Any]) -> dict[str, str]:
     if not subscription_id:
         return {"action": "none", "message": "There is no scheduled plan change."}
     client = _configure()
-    schedule_id = client.v1.subscriptions.retrieve(str(subscription_id)).get("schedule")
+    sub = client.v1.subscriptions.retrieve(str(subscription_id))
+    changed = False
+    if sub.get("cancel_at_period_end") or sub.get("cancel_at"):
+        client.v1.subscriptions.update(str(subscription_id), params={"cancel_at_period_end": False})
+        changed = True
+    schedule_id = sub.get("schedule")
     if isinstance(schedule_id, dict):
         schedule_id = schedule_id.get("id")
-    if not schedule_id:
+    if schedule_id:
+        client.v1.subscription_schedules.release(str(schedule_id))
+        changed = True
+    if not changed:
         return {"action": "none", "message": "There is no scheduled plan change."}
-    client.v1.subscription_schedules.release(str(schedule_id))
     return {"action": "kept", "message": "Done. The scheduled change was cancelled; your current plan continues."}
 
 
