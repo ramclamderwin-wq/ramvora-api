@@ -180,3 +180,17 @@ def test_deleting_the_account_removes_its_supplier_memory(env):
     assert c.post("/web/api/account/delete", json={"password": PASSWORD, "confirm": "DELETE"}).status_code == 200
     with sqlite3.connect(os.environ["DATABASE_PATH"]) as conn:
         assert conn.execute("SELECT COUNT(*) FROM supplier_categories").fetchone()[0] == 0
+
+
+def test_a_statement_gets_no_expense_category():
+    """Recheck 12: hard-statement-za was suggested 'Car & truck' (word 'Tyre')."""
+    r = res("Vaalrand Tyre & Parts CC", ("Invoice TI096007", "6810.75"))
+    r["extraction_metadata"] = {"document_type": "statement"}
+    block = suggest(r, remembered="car_truck")
+    assert (block["category"], block["status"]) == ("uncategorised", "not_applicable")
+    assert "statement of account" in block["reason"]
+    assert r["line_items"][0]["tax_category"]["status"] == "not_applicable"
+
+
+def test_software_says_it_belongs_under_other_expenses():
+    assert "Other expenses (line 27a)" in suggest(res("Adobe Inc", ("Creative Cloud subscription", "659.88")))["note"]

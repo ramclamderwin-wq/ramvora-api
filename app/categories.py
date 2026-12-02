@@ -135,7 +135,8 @@ CATEGORIES: tuple[Category, ...] = (
                  r"hubspot", r"godaddy", r"squarespace", r"\bwix\b", r"\bcanva\b", r"notion", r"openai", r"anthropic",
                  r"mailchimp", r"docusign"),
        words=(r"software", r"subscription", r"\bsaas\b", r"software licen[cs]e", r"\bcloud\b", r"hosting", r"domain",
-              r"membership", r"\bdues\b", r"training", r"\bcourse\b", r"webinar", r"seats?\b.*\bmonth")),
+              r"membership", r"\bdues\b", r"training", r"\bcourse\b", r"webinar", r"seats?\b.*\bmonth"),
+       note="Reported under Other expenses (line 27a): list it in Part V of Schedule C."),
     _c("inventory", "Inventory / goods for resale", "Part III (36)",
        words=(r"for resale", r"\bresale\b", r"wholesale", r"inventory", r"merchandise", r"raw materials?",
               r"stock (?:items?|purchase)")),
@@ -200,6 +201,15 @@ def suggest(result: dict[str, Any], remembered: str | None = None) -> dict[str, 
             cat, words = found
             item["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "suggested"}
             weights[cat.id] = weights.get(cat.id, Decimal(0)) + (_money(item.get("line_total")) or Decimal(1))
+    if (result.get("extraction_metadata") or {}).get("document_type") == "statement":
+        # A statement's total is an account balance, not a purchase (recheck 12): no category.
+        block = _block(UNCATEGORISED, "not_applicable",
+                       "This is a statement of account, not a purchase. Categorise the invoices it lists instead.")
+        for item in lines:
+            item["tax_category"] = {"category": UNCATEGORISED.id, "schedule_c_line": UNCATEGORISED.line,
+                                    "status": "not_applicable"}
+        result["tax_category"] = block
+        return block
     if remembered and remembered in BY_ID:
         block = _block(BY_ID[remembered], "remembered", "You chose this category for this supplier before.")
     else:

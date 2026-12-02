@@ -352,7 +352,7 @@ function invoiceTable(items, selectable, sel, onSel) {
 }
 
 // Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
-const CAT_STATUS = {suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
+const CAT_STATUS = {not_applicable: "Not a purchase", suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
 function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id); return c ? c.name : ""; }
 function catLabel(id, status) {
   if (!id) return h("span", {class: "muted"}, "—");
@@ -368,7 +368,7 @@ function taxCategoryCard(d, r) {
   const tc = r.tax_category;
   if (!tc) return null;
   const remember = h("input", {type: "checkbox", checked: true});
-  const status = h("span", {class: "badge " + (tc.status === "check" || tc.status === "uncategorised" ? "warn" : "info")}, CAT_STATUS[tc.status] || tc.status);
+  const status = h("span", {class: "badge " + (tc.status === "check" || tc.status === "uncategorised" ? "warn" : tc.status === "not_applicable" ? "ok" : "info")}, CAT_STATUS[tc.status] || tc.status);
   const save = async value => {
     try {
       const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked}});
