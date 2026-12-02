@@ -54,6 +54,8 @@ def init_monitoring() -> bool:
             traces_sample_rate=0.0,
             before_send=scrub_event,
         )
+        # One harmless message per start, so the owner can see in Sentry that reports arrive.
+        sentry_sdk.capture_message(f"RAMVORA monitoring connected ({os.getenv('SENTRY_ENVIRONMENT', 'staging')})", level="info")
         return True
     except Exception:  # monitoring must never stop RAMVORA from starting
         logger.exception("monitoring_init_failed")
