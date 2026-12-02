@@ -31,7 +31,8 @@ def test_init_with_a_dsn_uses_privacy_settings(monkeypatch):
     import sentry_sdk
     monkeypatch.setattr(sentry_sdk, "init", lambda **kw: seen.update(kw))
     sent = []
-    monkeypatch.setattr(sentry_sdk, "capture_message", lambda msg, level=None: sent.append(msg))
+    monkeypatch.setattr(sentry_sdk, "capture_message", lambda msg, level=None: sent.append(msg) or "e1")
+    monkeypatch.setattr(sentry_sdk, "flush", lambda timeout=None: None)
     monkeypatch.setenv("SENTRY_DSN", "https://key@o0.ingest.sentry.io/0")
     assert monitoring.init_monitoring() is True
     assert seen["send_default_pii"] is False and seen["include_local_variables"] is False

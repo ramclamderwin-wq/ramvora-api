@@ -41,6 +41,7 @@ def init_monitoring() -> bool:
     """Start Sentry when SENTRY_DSN is configured. Never fails the app."""
     dsn = os.getenv("SENTRY_DSN", "").strip()
     if not dsn:
+        logger.warning("monitoring_off reason=no_sentry_dsn")
         return False
     try:
         import sentry_sdk
@@ -55,7 +56,12 @@ def init_monitoring() -> bool:
             before_send=scrub_event,
         )
         # One harmless message per start, so the owner can see in Sentry that reports arrive.
-        sentry_sdk.capture_message(f"RAMVORA monitoring connected ({os.getenv('SENTRY_ENVIRONMENT', 'staging')})", level="info")
+        event_id = sentry_sdk.capture_message(
+            f"RAMVORA monitoring connected ({os.getenv('SENTRY_ENVIRONMENT', 'staging')})", level="info")
+        sentry_sdk.flush(timeout=5)
+        host = dsn.rsplit("@", 1)[-1].split("/", 1)[0]
+        logger.warning("monitoring_on environment=%s sentry_host=%s test_event=%s", os.getenv("SENTRY_ENVIRONMENT", "staging"),
+                       host, event_id or "not_sent")
         return True
     except Exception:  # monitoring must never stop RAMVORA from starting
         logger.exception("monitoring_init_failed")
