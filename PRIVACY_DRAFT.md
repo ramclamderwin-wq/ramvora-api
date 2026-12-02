@@ -92,21 +92,21 @@ It would be enabled only after customer notice and any required consent, and add
 | Recovery codes | Expire after 10 minutes |
 | Account, usage and billing-event records | While the account exists; deleted when you delete the account (except as below) |
 | Admin audit log | [PERIOD, e.g. 2 years]: currently kept indefinitely |
-| Encrypted backups | Server copies: 7 daily, 4 weekly, 12 monthly. Off-site copies: deleted automatically after 400 days |
+| Encrypted backups | Kept at most 90 days, on the server and off-site (owner decision 2026-12-02). Original files are never in backups |
 
 > **Reviewer note (backups and the 90-day rule):** saved web-app results are deleted from the live
-> database after 90 days or when the customer deletes them, but a copy can remain inside encrypted
-> backups until those backups expire (currently up to 400 days off-site, 12 months on the server).
-> Backups are encrypted with a separate key and used only for disaster recovery. Owner decision
-> pending: shorten backup retention to 90 days so deletion is complete everywhere within 90 days.
+> database after 90 days or when the customer deletes them; a copy can remain inside encrypted
+> backups until those backups expire, which is at most 90 days (owner decision 2026-12-02). Server
+> copies older than 90 days are deleted automatically (BACKUP_MAX_AGE_DAYS). **Before launch the
+> owner must change the off-site Cloudflare R2 lifecycle rule from 400 to 90 days** (see
+> BACKUP_RUNBOOK.md); until then off-site copies can last up to 400 days.
 | Stripe payment records | Kept by Stripe as required by law |
 
 **Deleted accounts in backups:** after deletion, an account's records can remain inside encrypted
-backups until those backups expire (up to 400 days). Backups are used only to restore the
+backups until those backups expire (at most 90 days). Backups are used only to restore the
 Service after a failure.
 
-> **Reviewer note:** decide a fixed audit-log period, and whether 400 days of backup retention is
-> acceptable or should be shortened (e.g. 90 days).
+> **Reviewer note:** decide a fixed audit-log period. Backup retention is 90 days (owner decision 2026-12-02).
 
 ## 6. Security
 

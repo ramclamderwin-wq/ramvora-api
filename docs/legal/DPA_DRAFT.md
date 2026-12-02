@@ -89,9 +89,8 @@ ADVISES].
 - **Documents:** processed in memory, not written to storage. Logs exclude document contents and secrets.
 - **Credentials:** API keys stored only as hashes; short-lived encrypted copies for delivery and
   recovery (recovery codes expire after 10 minutes).
-- **Backups:** encrypted before upload with a dedicated key. Server copies kept 7 daily, 4 weekly,
-  12 monthly; off-site copies (Cloudflare R2, private bucket, bucket-scoped credentials) deleted
-  after 400 days. Restore tested on 2026-11-26.
+- **Backups:** encrypted before upload with a dedicated key. Kept at most 90 days on the server
+  and off-site (Cloudflare R2, private bucket, bucket-scoped credentials). Restore tested on 2026-11-26.
 - **Access control:** admin functions need a secret of 32+ characters and a named actor, with
   lockout after failures, rate limits and an append-only audit log. Infrastructure accounts are
   limited to authorised personnel.

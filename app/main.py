@@ -55,7 +55,7 @@ APP_NAME = "RAMVORA API"
 APP_VERSION = "0.6.0"
 APP_TAGLINE = "Built for what's next."
 logger = logging.getLogger("invoice_api")
-MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))  # owner decision 2026-12-02: 25 MB
 MAX_WEBHOOK_BODY_BYTES = int(os.getenv("MAX_WEBHOOK_BODY_BYTES", str(1024 * 1024)))
 # Every other endpoint (JSON bodies such as /v1/extract-text, at most 200,000
 # characters) is capped too, so oversized bodies are never buffered in memory.
@@ -67,7 +67,7 @@ def _is_upload_path(path: str) -> bool:
     """File-upload routes get the large body limit: legacy paths and any product's */extract-file."""
     return (path in _UPLOAD_PATHS or path == "/web/api/invoices"
             or (path.startswith("/v1/") and path.endswith("/extract-file")))
-MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "20"))
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "50"))  # owner decision 2026-12-02 (scanned pages stay at MAX_OCR_PAGES)
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "5"))

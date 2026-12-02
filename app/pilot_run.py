@@ -30,7 +30,7 @@ from typing import Any
 from app.pilot_export import write_pilot_csvs
 
 SUPPORTED = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
-MAX_FILE_BYTES = 15 * 1024 * 1024
+MAX_FILE_BYTES = 25 * 1024 * 1024
 
 
 def _slug(text: str) -> str:
@@ -86,7 +86,7 @@ def process_folder(input_dir: str | Path, output_dir: str | Path, customer: str,
                 raise ValueError(f"unsupported file type {suffix}")
             data = path.read_bytes()
             if len(data) > MAX_FILE_BYTES:
-                raise ValueError("file larger than 15 MB")
+                raise ValueError("file larger than 25 MB")
             if engine == "rules":
                 result, pages = _rules_extract(data, suffix, path.name)
                 row["pages"] = pages

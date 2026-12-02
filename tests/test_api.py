@@ -226,7 +226,8 @@ def test_security_headers_are_present(client):
 
 def test_oversized_request_is_rejected_before_multipart_parsing(client):
     headers = _auth_headers("oversized-request")
-    headers["Content-Length"] = str(16 * 1024 * 1024)
+    from app.main import MAX_UPLOAD_BYTES
+    headers["Content-Length"] = str(MAX_UPLOAD_BYTES + 1024 * 1024)  # just over the limit (25 MB since 2026-12-02)
     response = client.post(
         "/v1/extract-file",
         headers=headers,

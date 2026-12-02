@@ -32,7 +32,7 @@ import os
 import sqlite3
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -161,10 +161,18 @@ def select_retained(paths: list[Path], keep_daily: int, keep_weekly: int, keep_m
 
 
 def prune_backups(backup_dir: str | Path, keep_daily: int = 7, keep_weekly: int = 4,
-                  keep_monthly: int = 12) -> list[str]:
+                  keep_monthly: int = 3, max_age_days: int | None = 90,
+                  now: datetime | None = None) -> list[str]:
+    """Grandfather-father-son retention, and (owner decision 2026-12-02) nothing older than
+    ``max_age_days`` (90): deleted results are then gone from server backups within 90 days.
+    The newest backup is always kept."""
     backup_dir = Path(backup_dir)
     backups = [p for pre in _ALL_PREFIXES for p in backup_dir.glob(f"{pre}*{SUFFIX}") if _backup_time(p)]
     keep = select_retained(backups, keep_daily, keep_weekly, keep_monthly)
+    if max_age_days:
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=max_age_days)
+        newest = max(backups, key=lambda p: _backup_time(p)) if backups else None
+        keep = {p for p in keep if _backup_time(p) >= cutoff or p == newest}
     removed = []
     for path in backups:
         if path not in keep:
@@ -216,7 +224,8 @@ def run_backup(client: Any | None = None) -> BackupResult:
         backup_dir,
         int(os.getenv("BACKUP_KEEP_DAILY", "7")),
         int(os.getenv("BACKUP_KEEP_WEEKLY", "4")),
-        int(os.getenv("BACKUP_KEEP_MONTHLY", "12")),
+        int(os.getenv("BACKUP_KEEP_MONTHLY", "3")),
+        int(os.getenv("BACKUP_MAX_AGE_DAYS", "90")),
     )
     _record_run(True, result.as_dict())
     logger.info("backup_complete file=%s size=%s uploaded=%s", result.path.name,

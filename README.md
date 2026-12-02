@@ -122,10 +122,10 @@ measure, unit price, line total, origin and `hs_code_as_printed` only when print
 
 ## Configuration
 
-- `MAX_UPLOAD_BYTES`: maximum invoice file size (default 15 MiB).
+- `MAX_UPLOAD_BYTES`: maximum invoice file size (default 25 MiB).
 - `MAX_WEBHOOK_BODY_BYTES`: maximum Stripe webhook request body (default 1 MiB).
 - `MAX_LINE_ITEMS`: maximum line items returned by the beta commercial-invoice endpoints (default 500).
-- `MAX_PDF_PAGES`: maximum PDF pages (default 20).
+- `MAX_PDF_PAGES`: maximum PDF pages (default 50).
 - `MAX_IMAGE_PIXELS`: maximum image pixels (default 25 million).
 - `MAX_PDF_PAGE_PIXELS`: maximum rasterized pixels per scanned PDF page (default 16 million).
 - `MAX_OCR_PAGES`: maximum pages requiring OCR in one PDF (default 5).
@@ -147,7 +147,7 @@ What a scanned upload can return (never "200 with nothing"):
 - `422`: no readable text, or text with no invoice details (with a "too small to read" explanation when the image had to be reduced); not charged.
 - Amounts: a trailing minus (`50.00-`) is negative; KWD, BHD, OMR, JOD and TND keep three decimals.
 
-Scanned PDFs: at most `MAX_OCR_PAGES` (5) pages that need OCR per file, within the overall `MAX_PDF_PAGES` (20) limit; a file over either limit is refused with `413` and is not charged.
+Scanned PDFs: at most `MAX_OCR_PAGES` (5) pages that need OCR per file, within the overall `MAX_PDF_PAGES` (50) limit; a file over either limit is refused with `413` and is not charged.
 - `OCR_LANGUAGES`: Tesseract language codes (default `eng+spa`).
 - `MAX_CONCURRENT_FILE_JOBS`: concurrent file decode/OCR jobs (default 1).
 - `TESSERACT_CMD`: optional absolute path to the Tesseract executable.

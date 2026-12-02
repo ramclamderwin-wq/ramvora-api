@@ -118,8 +118,8 @@ does not classify goods. At most 500 line items are returned per document.
 
 | Limit | Value |
 |---|---|
-| Upload size | 15 MB |
-| PDF pages | 20 per file |
+| Upload size | 25 MB |
+| PDF pages | 50 per file |
 | Scanned (image) pages per PDF | 5 |
 | Pasted text | 200,000 characters |
 | Billing unit | 1 page per PDF page, image or text request |

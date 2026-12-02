@@ -38,8 +38,8 @@ filing and trademark clearance are still pending.
 7. **Privacy roles:** confirm RAMVORA is a processor for uploaded documents and a controller for
    account data. Do we need an EU/UK representative (GDPR Art. 27) before accepting EU/UK customers?
 8. **International transfers:** SCCs and UK Addendum, or reliance on providers' frameworks?
-9. **Retention:** backups are kept up to 400 days off-site (deleted accounts can persist in backups
-   that long). Admin audit logs are currently kept indefinitely. Recommend periods.
+9. **Retention:** backups are kept at most 90 days (owner decision 2026-12-02; the off-site R2
+   lifecycle rule must be changed from 400 to 90 days before launch). Admin audit logs are currently kept indefinitely. Recommend periods.
 10. **Sanctions and export:** with worldwide B2B customers, what screening (e.g. OFAC) and
     restricted-country terms should be added?
 11. **Customs disclaimers:** is section 1.3 (no classification, duty calculation, origin, valuation

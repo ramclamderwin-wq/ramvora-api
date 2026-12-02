@@ -66,8 +66,10 @@ must differ from `API_KEY_ENCRYPTION_KEY`; the code refuses to run if they match
 
 1. Create a bucket with an S3-compatible provider (for example AWS S3,
    Backblaze B2 or Cloudflare R2) in a region approved for customer data.
-2. Enable bucket versioning and (if offered) object lock. Add lifecycle rules
-   that keep daily backups 30 days and monthly backups 12 months.
+2. Enable bucket versioning and (if offered) object lock. Add a lifecycle rule that deletes
+   objects after **90 days** (owner decision 2026-12-02: backups are kept at most 90 days so a
+   deleted result is gone everywhere within 90 days). Server copies are pruned to the same
+   limit automatically (BACKUP_MAX_AGE_DAYS=90; 7 daily, 4 weekly, 3 monthly).
 3. Create **write-only** credentials limited to that bucket and prefix
    (`PutObject`; no delete or list). If the server is compromised, existing
    backups cannot be deleted.
@@ -87,7 +89,7 @@ must differ from `API_KEY_ENCRYPTION_KEY`; the code refuses to run if they match
 ### Choosing a provider (cost comparison, 2026-11)
 
 The database is tiny: one encrypted, compressed backup of staging is about 7 KB, and
-with 7 daily + 4 weekly + 12 monthly copies the bucket stays well under 1 GB even with
+with 7 daily + 4 weekly + 3 monthly copies the bucket stays well under 1 GB even with
 thousands of customers. At this size every option below is **free or a few cents a
 month**. Prices are list prices as last known; **check the provider's pricing page
 before creating an account.**
