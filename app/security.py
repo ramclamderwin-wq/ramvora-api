@@ -17,8 +17,9 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 6  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
-# v6: several invoices from one uploaded file share one stored original (original_of)
+SCHEMA_VERSION = 7  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
+# v6: several invoices from one uploaded file share one stored original (original_of);
+# v7: supplier_categories (a customer's tax-category choice per supplier, keyed by a hash)
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
@@ -211,6 +212,11 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         # v6: a multi-invoice upload becomes one row per invoice; the extra rows point at the
         # row that holds the stored original file (deleted only when no row needs it any more).
         conn.execute("ALTER TABLE invoice_documents ADD COLUMN original_of TEXT")
+    # v7: suggested US tax categories. The supplier is stored only as a keyed hash.
+    conn.execute("""CREATE TABLE IF NOT EXISTS supplier_categories (
+        account_id INTEGER NOT NULL, supplier_key TEXT NOT NULL, category_id TEXT NOT NULL,
+        updated_at TEXT NOT NULL, PRIMARY KEY(account_id, supplier_key),
+        FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account
@@ -733,6 +739,7 @@ def delete_customer_local_data(key_id: int) -> int:
         doc_ids = [r["id"] for r in conn.execute(
             f"SELECT id FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids).fetchall()]
         conn.execute(f"DELETE FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids)
+        conn.execute(f"DELETE FROM supplier_categories WHERE account_id IN ({placeholders})", key_ids)
         user_ids = [int(r["id"]) for r in conn.execute(
             f"SELECT id FROM users WHERE account_id IN ({placeholders})", key_ids).fetchall()]
         if user_ids:

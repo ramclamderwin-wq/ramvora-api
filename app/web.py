@@ -244,8 +244,14 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "plans": [{"id": p.id, "name": p.name, "price_usd_month": p.price_usd_month, "monthly_quota": p.quota,
                    "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
+        "tax_categories": _tax_categories(),
         "csrf": me.csrf,
     }
+
+
+def _tax_categories() -> dict[str, Any]:
+    from app.categories import DISCLAIMER, catalogue
+    return {"items": catalogue(), "disclaimer": DISCLAIMER}
 
 
 class ProfileBody(BaseModel):
@@ -366,6 +372,31 @@ def _original_or_404(me: "WebSession", doc_id: str) -> tuple[bytes, str, str]:
     if not found:
         raise ApiError(404, "not_found", "The original file for this invoice is not available.")
     return found
+
+
+class CategoryBody(BaseModel):
+    category: str = Field(min_length=1, max_length=40)
+    line_no: int | None = Field(default=None, ge=1, le=10000)
+    remember: bool = True
+
+
+@router.post("/invoices/{doc_id}/category")
+def set_invoice_category(doc_id: str, body: CategoryBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """The customer sets the suggested tax category of an invoice, or of one line. Setting the
+    invoice's category also remembers it for that supplier (unless remember is false)."""
+    from app import categories
+    account_id = int(me.account["id"])
+    try:
+        doc = invoice_store.set_tax_category(account_id, doc_id, body.category, body.line_no)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not doc:
+        raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
+    remembered = False
+    if body.line_no is None and body.remember:
+        remembered = categories.remember_category(account_id, doc.get("supplier_name"), body.category)
+    doc["remembered_for_supplier"] = remembered
+    return doc
 
 
 @router.get("/invoices/{doc_id}/original")

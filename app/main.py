@@ -38,6 +38,7 @@ from app.billing import (
 )
 from app.extraction import extract_invoice_fields
 from app.bundles import Split, split_pages
+from app.categories import categorise
 from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
 from app.net import client_ip
@@ -1094,6 +1095,11 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             charged = 0
         result["source"] = {"type": source_type, "filename": filename, "ocr_used": ocr_used,
                             "pages": page_count, "pages_charged": charged}
+        # Suggested US tax category (owner-approved 2026-12-02); never fails an upload.
+        try:
+            categorise(result, int(key_record["id"]))
+        except Exception:
+            logger.exception("tax_category_failed")
         return result
     except Exception:
         release_usage_reservation(key_record["id"], reservation_id)

@@ -122,6 +122,8 @@ def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
         "line_items": len(result.get("line_items") or []),
         "document_type": (result.get("extraction_metadata") or {}).get("document_type", "invoice"),
         "source_type": (result.get("source") or {}).get("type"),
+        "tax_category": (result.get("tax_category") or {}).get("category"),
+        "tax_category_status": (result.get("tax_category") or {}).get("status"),
         **({k: result["_bundle"][k] for k in ("page_start", "page_end", "file_pages", "index", "count")}
            if isinstance(result.get("_bundle"), dict) else {}),
     }
@@ -209,6 +211,7 @@ def _row_view(row) -> dict[str, Any]:
         "page_start": summary.get("page_start"), "page_end": summary.get("page_end"),
         "file_pages": summary.get("file_pages"), "bundle_index": summary.get("index"),
         "bundle_count": summary.get("count"),
+        "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},
@@ -260,6 +263,40 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
     view = _row_view(row)
     view["result"] = _dec(row["result_enc"])
     return view
+
+
+def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None) -> dict[str, Any] | None:
+    """The customer sets the category of an invoice (or of one line). Returns the updated document."""
+    from app.categories import BY_ID, DISCLAIMER
+    cat = BY_ID.get(category_id)
+    if cat is None:
+        raise ValueError("Unknown category.")
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    result, summary = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
+    lines = result.get("line_items") or []
+    if line_no is None:
+        block = {"category": cat.id, "name": cat.name, "schedule_c_line": cat.line, "status": "customer_set",
+                 "reason": "You set this category.", "disclaimer": DISCLAIMER}
+        if cat.note:
+            block["note"] = cat.note
+        result["tax_category"] = block
+        for item in lines:   # lines that followed the invoice keep following it
+            if (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
+                item["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "from_invoice"}
+        summary["tax_category"], summary["tax_category_status"] = cat.id, "customer_set"
+    else:
+        target = next((i for i in lines if i.get("line_no") == line_no), None)
+        if target is None:
+            raise ValueError("That line was not found on this invoice.")
+        target["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "customer_set"}
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=? AND account_id=?",
+                     (_enc(summary), _enc(result), doc_id, account_id))
+    return get_document(account_id, doc_id)
 
 
 def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
@@ -439,10 +476,19 @@ def purge_expired() -> dict[str, int]:
 
 # --------------------------------------------------------------------------- export
 
+# New columns are added at the END so spreadsheets and imports built on the old layout keep working.
 _CSV_FIELDS = ["filename", "supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
-               "total", "needs_review", "document_type", "processed_at", "delete_after", "id"]
+               "total", "needs_review", "document_type", "processed_at", "delete_after", "id",
+               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note"]
 _ITEM_FIELDS = ["invoice_id", "filename", "supplier_name", "invoice_number", "line_no", "description", "sku",
-                "quantity", "unit_of_measure", "unit_price", "line_total", "needs_review"]
+                "quantity", "unit_of_measure", "unit_price", "line_total", "needs_review",
+                "tax_category", "schedule_c_line", "tax_category_status"]
+_CATEGORY_NOTE = "Suggested category, not tax advice. Confirm with your tax professional."
+
+
+def _cat_name(category_id: str | None) -> str:
+    from app.categories import BY_ID
+    return BY_ID[category_id].name if category_id in BY_ID else ""
 
 
 def _safe(value: Any) -> str:
@@ -467,9 +513,12 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
     w.writerow(_CSV_FIELDS)
     for d in docs:
         f = (d.get("result") or {}).get("fields") or {}
+        tc = (d.get("result") or {}).get("tax_category") or {}
         w.writerow([_safe(v) for v in [d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
                     f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
-                    d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id")]])
+                    d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
+                    _cat_name(tc.get("category")), tc.get("schedule_c_line"), tc.get("status"),
+                    _CATEGORY_NOTE if tc else ""]])
     return buf.getvalue()
 
 
@@ -484,7 +533,10 @@ def export_items_csv(docs: list[dict[str, Any]]) -> str:
             w.writerow([_safe(v) for v in [d.get("id"), d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
                         item.get("line_no"), item.get("description"), item.get("sku"), item.get("quantity"),
                         item.get("unit_of_measure"), item.get("unit_price"), item.get("line_total"),
-                        item.get("fields_needing_review") or []]])
+                        item.get("fields_needing_review") or [],
+                        _cat_name((item.get("tax_category") or {}).get("category")),
+                        (item.get("tax_category") or {}).get("schedule_c_line"),
+                        (item.get("tax_category") or {}).get("status")]])
     return buf.getvalue()
 
 

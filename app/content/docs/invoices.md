@@ -87,6 +87,25 @@ the invoice before them, so multi-page invoices are not split.
   cannot be read has `"status": "unreadable"` with the page range in `error`, and its pages
   are not charged. Page limits and the reading time limit apply to the whole file.
 
+# Suggested US tax category
+
+Every result includes a `tax_category`: a suggested category from the IRS Schedule C expense
+lines, for example `{"category": "car_truck", "name": "Car & truck (fuel, parking, tolls)",
+"schedule_c_line": "9", "status": "suggested", "reason": "...", "disclaimer": "..."}`. Line
+items carry their own `tax_category` when a line clearly points elsewhere (for example an office
+chair on a stationery invoice).
+
+- `status` is `suggested` (the rules agree), `check` (mixed or weak evidence), `uncategorised`
+  (nothing clear; never guessed), `remembered` (this account chose it for this supplier before)
+  or `customer_set`.
+- Categories: Advertising (8), Car & truck (9), Commissions & fees (10), Contract labor (11),
+  Equipment (13), Insurance (15), Legal & professional (17), Office expense (18), Rent of
+  vehicles & equipment (20a), Rent of building & space (20b), Repairs & maintenance (21),
+  Supplies (22), Taxes & licenses (23), Travel (24a), Meals (24b), Utilities (25), Software &
+  subscriptions (27a), Inventory / goods for resale (Part III), Uncategorised.
+- Rules only: supplier name and line descriptions. No AI and no extra cost per page.
+- **Suggested category, not tax advice. Confirm with your tax professional.**
+
 # Line items (beta)
 
 The commercial-invoice endpoints add `seller`, `buyer`, `incoterm` and a `line_items` list

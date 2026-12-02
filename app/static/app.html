@@ -343,12 +343,46 @@ function invoiceTable(items, selectable, sel, onSel) {
         d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
         d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null),
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
-      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {}, statusBadge(d)),
+      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d)),
       h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days") : null);
   });
   return h("div", {class: "table-wrap"}, h("table", {},
-    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
+    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Tax category"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
     h("tbody", {}, rows)));
+}
+
+// Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
+const CAT_STATUS = {suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
+function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id); return c ? c.name : ""; }
+function catLabel(id, status) {
+  if (!id) return h("span", {class: "muted"}, "—");
+  return h("span", {}, catName(id), status === "check" || status === "uncategorised" ? h("span", {class: "badge warn", style: "margin-left:6px"}, "Check") : null);
+}
+function catSelect(current, onchange, label) {
+  const sel = h("select", {"aria-label": label}, ...((ME.tax_categories || {}).items || []).map(c =>
+    h("option", {value: c.id, selected: c.id === current ? true : null}, c.schedule_c_line === "-" ? c.name : `${c.name} (Sch. C ${c.schedule_c_line})`)));
+  sel.addEventListener("change", () => onchange(sel.value, sel));
+  return sel;
+}
+function taxCategoryCard(d, r) {
+  const tc = r.tax_category;
+  if (!tc) return null;
+  const remember = h("input", {type: "checkbox", checked: true});
+  const status = h("span", {class: "badge " + (tc.status === "check" || tc.status === "uncategorised" ? "warn" : "info")}, CAT_STATUS[tc.status] || tc.status);
+  const save = async value => {
+    try {
+      const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked}});
+      toast(out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.");
+      route();
+    } catch (e) { toast(e.message); }
+  };
+  return h("div", {class: "card grid", style: "gap:10px"},
+    h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Tax category (suggested)"), status),
+    h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, save, "Tax category for this invoice"),
+      d.supplier_name ? h("label", {class: "small row", style: "gap:6px"}, remember, `Use for future invoices from ${d.supplier_name}`) : null),
+    h("p", {class: "muted small"}, tc.reason || ""),
+    tc.note ? h("p", {class: "small"}, tc.note) : null,
+    h("p", {class: "muted small"}, (ME.tax_categories || {}).disclaimer || tc.disclaimer));
 }
 
 const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["total", "Total"]];
@@ -362,9 +396,12 @@ VIEWS.invoice = async id => {
   });
   const items = r.line_items || [];
   const itemTable = items.length ? h("div", {class: "table-wrap"}, h("table", {},
-    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, ""))),
+    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, "Tax category"), h("th", {}, ""))),
     h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—"), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
       h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
+      h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
+        try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
+        catch (e) { toast(e.message); } }, "Tax category for line " + it.line_no) : "—"),
       h("td", {}, (it.fields_needing_review || []).length ? h("span", {class: "badge warn"}, "Check") : h("span", {class: "badge ok"}, "Adds up"))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
   const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
   const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
@@ -380,6 +417,7 @@ VIEWS.invoice = async id => {
     flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     originalCard(d),
     h("div", {class: "card grid", style: "gap:14px"}, h("h2", {}, "Invoice details"), h("div", {class: "fields"}, fields)),
+    taxCategoryCard(d, r),
     warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
     h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Line items"), itemTable,
       r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),

@@ -42,6 +42,7 @@ def extract_text(request: TextRequest, key_record: dict[str, Any] = Depends(_wri
     core._reserve_page_usage(key_record, 1, PRODUCT_ID)
     result = core.extract_invoice_fields(request.text)
     result["source"] = {"type": "text", "ocr_used": False}
+    core.categorise(result, int(key_record["id"]))
     return result
 
 
@@ -61,6 +62,7 @@ def commercial_invoice_text(request: TextRequest, key_record: dict[str, Any] = D
     core._reserve_page_usage(key_record, 1, PRODUCT_ID)
     result = core._commercial_invoice_result(request.text)
     result["source"] = {"type": "text", "ocr_used": False}
+    core.categorise(result, int(key_record["id"]))
     return result
 
 
