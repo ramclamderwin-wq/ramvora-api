@@ -131,17 +131,19 @@ def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- write
 
-def start_document(account_id: int, user_id: int | None, source: str, filename: str) -> str:
-    """Create a 'processing' record before work starts, so the customer sees its status."""
+def start_document(account_id: int, user_id: int | None, source: str, filename: str,
+                   folder_id: str | None = None) -> str:
+    """Create a 'processing' record before work starts, so the customer sees its status.
+    ``folder_id`` must already be checked as this account's (see ``get_folder``)."""
     _fernet()  # refuse early if results cannot be stored encrypted
     doc_id = uuid.uuid4().hex
     now = _now()
     with _connect() as conn:
         conn.execute(
-            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,created_at,expires_at,summary_enc)
-               VALUES (?,?,?,?, 'processing', ?, ?, ?)""",
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,created_at,expires_at,summary_enc,folder_id)
+               VALUES (?,?,?,?, 'processing', ?, ?, ?, ?)""",
             (doc_id, account_id, user_id, source, now.isoformat(),
-             (now + timedelta(days=retention_days())).isoformat(), _enc({"filename": filename})))
+             (now + timedelta(days=retention_days())).isoformat(), _enc({"filename": filename}), folder_id))
     return doc_id
 
 
@@ -163,7 +165,7 @@ def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: 
     first row's stored original file instead of a second copy.
     """
     with _connect() as conn:
-        first = conn.execute("SELECT account_id,user_id,source,created_at,expires_at FROM invoice_documents WHERE id=?",
+        first = conn.execute("SELECT account_id,user_id,source,created_at,expires_at,folder_id FROM invoice_documents WHERE id=?",
                              (first_id,)).fetchone()
     doc_id = uuid.uuid4().hex
     now = _now().isoformat()
@@ -172,9 +174,9 @@ def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: 
         with _connect() as conn:
             conn.execute(
                 """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,created_at,completed_at,
-                   expires_at,summary_enc,error,original_of) VALUES (?,?,?,?, 'failed', ?, ?, ?, ?, ?, ?, ?)""",
+                   expires_at,summary_enc,error,original_of,folder_id) VALUES (?,?,?,?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (doc_id, first["account_id"], first["user_id"], first["source"], pages, first["created_at"], now,
-                 first["expires_at"], _enc(summary), (error or "Processing failed.")[:300], first_id))
+                 first["expires_at"], _enc(summary), (error or "Processing failed.")[:300], first_id, first["folder_id"]))
         return doc_id
     result = {**result, "_bundle": bundle}
     summary = summarise(result, filename)
@@ -182,9 +184,9 @@ def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: 
     with _connect() as conn:
         conn.execute(
             """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,review_count,created_at,
-               completed_at,expires_at,summary_enc,result_enc,original_of) VALUES (?,?,?,?, 'done', ?,?,?,?,?,?,?,?)""",
+               completed_at,expires_at,summary_enc,result_enc,original_of,folder_id) VALUES (?,?,?,?, 'done', ?,?,?,?,?,?,?,?,?)""",
             (doc_id, first["account_id"], first["user_id"], first["source"], pages, len(summary["needs_review"]),
-             first["created_at"], now, first["expires_at"], _enc(summary), _enc(result), first_id))
+             first["created_at"], now, first["expires_at"], _enc(summary), _enc(result), first_id, first["folder_id"]))
     return doc_id
 
 
@@ -192,6 +194,129 @@ def fail_document(doc_id: str, message: str) -> None:
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET status='failed', completed_at=?, error=? WHERE id=?",
                      (_now().isoformat(), message[:300], doc_id))
+
+
+# --------------------------------------------------------------------------- folders
+# One person can keep invoices for several clients apart. Names are encrypted at rest
+# (they are often client names). Deleting a folder never deletes invoices: they become Unfiled.
+
+MAX_FOLDERS = 200
+MAX_FOLDER_NAME = 60
+
+
+class FolderError(ValueError):
+    """A plain message the customer sees."""
+
+
+def _clean_folder_name(name: Any) -> str:
+    text = " ".join(str(name or "").split())
+    if not text:
+        raise FolderError("Give the folder a name.")
+    if len(text) > MAX_FOLDER_NAME:
+        raise FolderError(f"Folder names can be up to {MAX_FOLDER_NAME} characters.")
+    if text.lower() == "unfiled":
+        raise FolderError("\"Unfiled\" is reserved for invoices in no folder. Pick another name.")
+    return text
+
+
+def list_folders(account_id: int) -> list[dict[str, Any]]:
+    """This account's folders, A to Z, each with how many saved invoices it holds."""
+    now = _now().isoformat()
+    with _connect() as conn:
+        rows = conn.execute("SELECT id, name_enc, created_at FROM folders WHERE account_id=?", (account_id,)).fetchall()
+        counts = {r["folder_id"]: r["n"] for r in conn.execute(
+            "SELECT folder_id, COUNT(*) AS n FROM invoice_documents WHERE account_id=? AND expires_at>? "
+            "GROUP BY folder_id", (account_id, now))}
+    out = [{"id": r["id"], "name": (_dec(r["name_enc"]) or {}).get("name") or "Folder",
+            "created_at": r["created_at"], "count": counts.get(r["id"], 0)} for r in rows]
+    return sorted(out, key=lambda f: f["name"].lower())
+
+
+def _unfiled_count(account_id: int) -> int:
+    with _connect() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM invoice_documents WHERE account_id=? AND expires_at>? "
+                                "AND folder_id IS NULL", (account_id, _now().isoformat())).fetchone()[0])
+
+
+def get_folder(account_id: int, folder_id: str | None) -> dict[str, Any] | None:
+    if not folder_id:
+        return None
+    return next((f for f in list_folders(account_id) if f["id"] == folder_id), None)
+
+
+def _check_unique(account_id: int, name: str, except_id: str | None = None) -> None:
+    for f in list_folders(account_id):
+        if f["id"] != except_id and f["name"].lower() == name.lower():
+            raise FolderError(f"You already have a folder called \"{f['name']}\".")
+
+
+def create_folder(account_id: int, name: Any) -> dict[str, Any]:
+    _fernet()
+    clean = _clean_folder_name(name)
+    if len(list_folders(account_id)) >= MAX_FOLDERS:
+        raise FolderError(f"You can have up to {MAX_FOLDERS} folders.")
+    _check_unique(account_id, clean)
+    folder_id = uuid.uuid4().hex
+    now = _now().isoformat()
+    with _connect() as conn:
+        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at) VALUES (?,?,?,?)",
+                     (folder_id, account_id, _enc({"name": clean}), now))
+    return {"id": folder_id, "name": clean, "created_at": now, "count": 0}
+
+
+def rename_folder(account_id: int, folder_id: str, name: Any) -> dict[str, Any] | None:
+    clean = _clean_folder_name(name)
+    if not get_folder(account_id, folder_id):
+        return None
+    _check_unique(account_id, clean, except_id=folder_id)
+    with _connect() as conn:
+        conn.execute("UPDATE folders SET name_enc=? WHERE id=? AND account_id=?",
+                     (_enc({"name": clean}), folder_id, account_id))
+    return get_folder(account_id, folder_id)
+
+
+def delete_folder(account_id: int, folder_id: str) -> int | None:
+    """Remove the folder; its invoices move to Unfiled (never deleted). Returns how many moved."""
+    if not get_folder(account_id, folder_id):
+        return None
+    from app.categories import forget_folder
+    with _connect() as conn:
+        moved = conn.execute("UPDATE invoice_documents SET folder_id=NULL WHERE account_id=? AND folder_id=?",
+                             (account_id, folder_id)).rowcount
+        conn.execute("DELETE FROM folders WHERE id=? AND account_id=?", (folder_id, account_id))
+    forget_folder(account_id, folder_id)
+    return int(moved)
+
+
+def move_documents(account_id: int, ids: Iterable[str], folder_id: str | None) -> int:
+    """Put these saved invoices in a folder (None = Unfiled). Invoices from one uploaded file
+    move together, so a bundle is never split across folders."""
+    if folder_id is not None and not get_folder(account_id, folder_id):
+        raise FolderError("That folder was not found. It may have been deleted.")
+    ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
+    if not ids:
+        return 0
+    marks = ",".join("?" for _ in ids)
+    with _connect() as conn:
+        groups = {_file_id(r) for r in conn.execute(
+            f"SELECT id, original_of FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))}
+        if not groups:
+            return 0
+        gm = ",".join("?" for _ in groups)
+        cur = conn.execute(
+            f"UPDATE invoice_documents SET folder_id=? WHERE account_id=? AND COALESCE(original_of, id) IN ({gm})",
+            (folder_id, account_id, *groups))
+    return int(cur.rowcount)
+
+
+def _with_folder_names(account_id: int, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if any(d.get("folder_id") for d in docs):
+        names = {f["id"]: f["name"] for f in list_folders(account_id)}
+    else:
+        names = {}
+    for d in docs:
+        d["folder_name"] = names.get(d.get("folder_id")) if d.get("folder_id") else None
+    return docs
 
 
 # --------------------------------------------------------------------------- read
@@ -213,6 +338,7 @@ def _row_view(row) -> dict[str, Any]:
         "bundle_count": summary.get("count"),
         "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
         "edited": summary.get("edited") or [],
+        "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},
@@ -220,16 +346,22 @@ def _row_view(row) -> dict[str, Any]:
 
 
 def list_documents(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
-                   date_from: str = "", date_to: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    """Newest first. Filters run on the decrypted summaries of this account only."""
+                   date_from: str = "", date_to: str = "", folder: str = "", limit: int = 50,
+                   offset: int = 0) -> dict[str, Any]:
+    """Newest first. Filters run on the decrypted summaries of this account only.
+    ``folder``: "" = all, "unfiled" = in no folder, otherwise a folder id."""
     with _connect() as conn:
         rows = conn.execute(
             "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? ORDER BY created_at DESC",
             (account_id, _now().isoformat())).fetchall()
-    items = [_row_view(r) for r in rows]
+    items = _with_folder_names(account_id, [_row_view(r) for r in rows])
     needle = q.strip().lower()
 
     def keep(d: dict[str, Any]) -> bool:
+        if folder == "unfiled" and d["folder_id"]:
+            return False
+        if folder and folder != "unfiled" and d["folder_id"] != folder:
+            return False
         if status and d["status"] != status:
             return False
         if review == "flagged" and not d["review_count"]:
@@ -244,7 +376,8 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
         if date_to and day > date_to:
             return False
         if needle:
-            hay = " ".join(str(d.get(k) or "") for k in ("supplier_name", "invoice_number", "filename", "total")).lower()
+            hay = " ".join(str(d.get(k) or "") for k in ("supplier_name", "invoice_number", "filename", "total",
+                                                          "folder_name")).lower()
             if needle not in hay:
                 return False
         return True
@@ -261,7 +394,7 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
                            (doc_id, account_id, _now().isoformat())).fetchone()
     if not row:
         return None
-    view = _row_view(row)
+    view = _with_folder_names(account_id, [_row_view(row)])[0]
     view["result"] = _dec(row["result_enc"])
     return view
 
@@ -399,7 +532,7 @@ def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
     with _connect() as conn:
         rows = conn.execute("SELECT * FROM invoice_documents WHERE account_id=? AND (id=? OR original_of=?) "
                             "AND expires_at>?", (account_id, first_id, first_id, _now().isoformat())).fetchall()
-    docs = [_row_view(r) for r in rows]
+    docs = _with_folder_names(account_id, [_row_view(r) for r in rows])
     return sorted(docs, key=lambda d: (d.get("page_start") or 0))
 
 
@@ -574,10 +707,11 @@ def purge_expired() -> dict[str, int]:
 # New columns are added at the END so spreadsheets and imports built on the old layout keep working.
 _CSV_FIELDS = ["filename", "supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
                "total", "needs_review", "document_type", "processed_at", "delete_after", "id",
-               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note", "edited_fields"]
+               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note", "edited_fields",
+               "folder"]
 _ITEM_FIELDS = ["invoice_id", "filename", "supplier_name", "invoice_number", "line_no", "description", "sku",
                 "quantity", "unit_of_measure", "unit_price", "line_total", "needs_review",
-                "tax_category", "schedule_c_line", "tax_category_status"]
+                "tax_category", "schedule_c_line", "tax_category_status", "folder"]
 _CATEGORY_NOTE = "Suggested category, not tax advice. Confirm with your tax professional."
 
 
@@ -613,7 +747,7 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
                     f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
                     d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
                     _cat_name(tc.get("category")), tc.get("schedule_c_line"), tc.get("status"),
-                    _CATEGORY_NOTE if tc else "", d.get("edited") or []]])
+                    _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]])
     return buf.getvalue()
 
 
@@ -631,11 +765,11 @@ def export_items_csv(docs: list[dict[str, Any]]) -> str:
                         item.get("fields_needing_review") or [],
                         _cat_name((item.get("tax_category") or {}).get("category")),
                         (item.get("tax_category") or {}).get("schedule_c_line"),
-                        (item.get("tax_category") or {}).get("status")]])
+                        (item.get("tax_category") or {}).get("status"), d.get("folder_name")]])
     return buf.getvalue()
 
 
 def export_json(docs: list[dict[str, Any]]) -> str:
     return json.dumps({"exported_at": _now().isoformat(), "count": len(docs), "invoices": [
-        {"id": d["id"], "filename": d.get("filename"), "processed_at": d.get("completed_at"),
+        {"id": d["id"], "filename": d.get("filename"), "folder": d.get("folder_name"), "processed_at": d.get("completed_at"),
          "delete_after": d.get("expires_at"), "result": d.get("result")} for d in docs]}, indent=2, default=str)

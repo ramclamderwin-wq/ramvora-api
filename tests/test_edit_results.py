@@ -65,7 +65,8 @@ def test_exports_use_corrected_values_and_list_edited_fields(env):
     c.post(f"/web/api/invoices/{doc['id']}/edit", json={"fields": {"total": "999.99"}})
     rows = list(csv.reader(io.StringIO(c.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "csv"}).text)))
     head, row = rows[0], rows[1]
-    assert row[head.index("total")] == "999.99" and head[-1] == "edited_fields" and "total" in row[-1]
+    assert row[head.index("total")] == "999.99" and "total" in row[head.index("edited_fields")]
+    assert head.index("edited_fields") == 17  # folders (v8) added "folder" after it, never before
 
 
 def test_an_invalid_date_is_refused_never_blanked(env):

@@ -14,7 +14,7 @@ import logging
 import os
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -280,19 +280,24 @@ def _web_result(text: str) -> dict[str, Any]:
 
 
 @router.post("/invoices")
-async def upload_invoice(file: UploadFile = File(...), me: WebSession = Depends(current)) -> dict[str, Any]:
+async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
+                         me: WebSession = Depends(current)) -> dict[str, Any]:
     from app import main as core
     from fastapi import HTTPException
     from app.main import enforce_account_access
     enforce_account_access(me.account)
+    folder_id = folder_id.strip() or None
+    if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
     try:
-        doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload")
+        doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload",
+                                              folder_id)
     except invoice_store.StorageNotConfigured as exc:
         logger.error("results_storage_unconfigured")
         raise ApiError(503, "unavailable", "Uploads are temporarily unavailable. Please try again later.") from exc
     filename = os.path.basename(file.filename or "upload")[:200]
     try:
-        result = await core._extract_upload(file, me.account, _web_result, default_product().id)
+        result = await core._extract_upload(file, me.account, _web_result, default_product().id, folder_id)
     except HTTPException as exc:
         if exc.status_code == 429 and "limit" in str(exc.detail).lower():
             invoice_store.delete_documents(int(me.account["id"]), [doc_id])
@@ -351,9 +356,65 @@ def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_leng
                   review: str = Query("", pattern="^(|flagged|clear)$"), currency: str = Query("", max_length=3),
                   date_from: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                   date_to: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                  folder: str = Query("", pattern="^(|unfiled|[0-9a-f]{32})$"),
                   limit: int = Query(25, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
     return invoice_store.list_documents(int(me.account["id"]), q=q, status=status, review=review, currency=currency,
-                                        date_from=date_from, date_to=date_to, limit=limit, offset=offset)
+                                        date_from=date_from, date_to=date_to, folder=folder, limit=limit, offset=offset)
+
+
+# --------------------------------------------------------------------------- folders
+
+class FolderBody(BaseModel):
+    name: str = Field(max_length=200)
+
+
+class MoveBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    folder_id: str | None = Field(default=None, max_length=64)  # null = Unfiled
+
+
+@router.get("/folders")
+def get_folders(me: WebSession = Depends(current)) -> dict[str, Any]:
+    account_id = int(me.account["id"])
+    return {"items": invoice_store.list_folders(account_id), "unfiled": invoice_store._unfiled_count(account_id),
+            "max": invoice_store.MAX_FOLDERS}
+
+
+@router.post("/folders")
+def create_folder(body: FolderBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    try:
+        return invoice_store.create_folder(int(me.account["id"]), body.name)
+    except invoice_store.FolderError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+
+
+@router.post("/folders/{folder_id}/rename")
+def rename_folder(folder_id: str, body: FolderBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    try:
+        folder = invoice_store.rename_folder(int(me.account["id"]), folder_id, body.name)
+    except invoice_store.FolderError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not folder:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    return folder
+
+
+@router.post("/folders/{folder_id}/delete")
+def delete_folder(folder_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Deletes the folder only. Its invoices move to Unfiled; no invoice is deleted."""
+    moved = invoice_store.delete_folder(int(me.account["id"]), folder_id)
+    if moved is None:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    return {"status": "deleted", "moved_to_unfiled": moved}
+
+
+@router.post("/invoices/move")
+def move_invoices(body: MoveBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    try:
+        moved = invoice_store.move_documents(int(me.account["id"]), body.ids, body.folder_id or None)
+    except invoice_store.FolderError as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+    return {"status": "moved", "moved": moved}
 
 
 @router.get("/invoices/{doc_id}")
@@ -420,7 +481,8 @@ def set_invoice_category(doc_id: str, body: CategoryBody, me: WebSession = Depen
         raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
     remembered = False
     if body.line_no is None and body.remember:
-        remembered = categories.remember_category(account_id, doc.get("supplier_name"), body.category)
+        remembered = categories.remember_category(account_id, doc.get("supplier_name"), body.category,
+                                                  doc.get("folder_id"))
     doc["remembered_for_supplier"] = remembered
     return doc
 

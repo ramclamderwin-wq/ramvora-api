@@ -271,8 +271,16 @@ def supplier_key(supplier: str | None) -> str | None:
     return base64.urlsafe_b64encode(hmac.new(key, norm.encode("utf-8"), hashlib.sha256).digest()).decode("ascii")
 
 
-def remembered_category(account_id: int | None, supplier: str | None) -> str | None:
-    key = supplier_key(supplier)
+def _scoped(key: str | None, folder_id: str | None) -> str | None:
+    """Folders keep their own memory (each client may book the same supplier differently).
+    Unfiled invoices use the plain key, so memory saved before folders existed still works."""
+    if key is None or not folder_id:
+        return key
+    return f"f:{folder_id}:{key}"
+
+
+def remembered_category(account_id: int | None, supplier: str | None, folder_id: str | None = None) -> str | None:
+    key = _scoped(supplier_key(supplier), folder_id)
     if account_id is None or key is None:
         return None
     from app.security import _connect
@@ -282,8 +290,8 @@ def remembered_category(account_id: int | None, supplier: str | None) -> str | N
     return row["category_id"] if row and row["category_id"] in BY_ID else None
 
 
-def remember_category(account_id: int, supplier: str | None, category_id: str) -> bool:
-    key = supplier_key(supplier)
+def remember_category(account_id: int, supplier: str | None, category_id: str, folder_id: str | None = None) -> bool:
+    key = _scoped(supplier_key(supplier), folder_id)
     if key is None or category_id not in BY_ID:
         return False
     from app.security import _connect
@@ -300,8 +308,16 @@ def _supplier_of(result: dict[str, Any]) -> str | None:
                                                                   if isinstance(result.get("seller"), dict) else None)
 
 
-def categorise(result: dict[str, Any], account_id: int | None) -> None:
+def forget_folder(account_id: int, folder_id: str) -> None:
+    """A deleted folder's supplier memory goes with it."""
+    from app.security import _connect
+    with _connect() as conn:
+        conn.execute("DELETE FROM supplier_categories WHERE account_id=? AND supplier_key LIKE ?",
+                     (int(account_id), f"f:{folder_id}:%"))
+
+
+def categorise(result: dict[str, Any], account_id: int | None, folder_id: str | None = None) -> None:
     """Add suggestions to an API/web result, including every invoice of a multi-invoice file."""
     parts = [result] + [p for p in (result.get("invoices") or []) if p.get("status") == "ok"]
     for part in parts:
-        suggest(part, remembered_category(account_id, _supplier_of(part)))
+        suggest(part, remembered_category(account_id, _supplier_of(part), folder_id))

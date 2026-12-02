@@ -1028,7 +1028,7 @@ def _build_info() -> dict[str, str | None]:
 
 
 async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extractor,
-                          product_id: str | None = None) -> dict[str, Any]:
+                          product_id: str | None = None, folder_id: str | None = None) -> dict[str, Any]:
     """Shared upload pipeline: validate, bill by page, OCR/parse off the event loop, extract.
 
     Rate-limit every attempt, but only reserve billable page units after the
@@ -1101,7 +1101,7 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
                             "pages": page_count, "pages_charged": charged}
         # Suggested US tax category (owner-approved 2026-12-02); never fails an upload.
         try:
-            categorise(result, int(key_record["id"]))
+            categorise(result, int(key_record["id"]), folder_id)
         except Exception:
             logger.exception("tax_category_failed")
         return result

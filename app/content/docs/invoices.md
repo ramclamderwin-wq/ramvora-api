@@ -110,6 +110,27 @@ chair on a stationery invoice).
 - Rules only: supplier name and line descriptions. No AI and no extra cost per page.
 - **Suggested category, not tax advice. Confirm with your tax professional.**
 
+# Folders (website)
+
+On the website you can keep invoices for different people or businesses apart, for example
+one folder per client if you do the books for several of them.
+
+- **Upload into a folder:** pick it under "Save to folder" on the Upload page (or choose
+  "+ New folder…"). Every file you upload stays in that folder until you change it.
+- **See one folder:** click the folder's button at the top of Invoice history. "Unfiled"
+  shows invoices that are in no folder.
+- **Move invoices:** tick them in Invoice history and choose "Move to folder…", or change
+  the folder on an invoice's own page. Invoices that came from the same PDF move together.
+- **Rename or delete:** "Manage folders" in Invoice history. Deleting a folder never deletes
+  invoices; they move to Unfiled.
+- **Exports** have a `folder` column at the end. To export one client, open their folder,
+  select the invoices and export.
+- **Tax categories:** a category you choose for a supplier is remembered inside that folder
+  only, so two clients can book the same supplier differently.
+- Folder names are stored encrypted, like your results. Up to 200 folders per account.
+
+The API does not use folders; API results are unchanged.
+
 # Line items (beta)
 
 The commercial-invoice endpoints add `seller`, `buyer`, `incoterm` and a `line_items` list

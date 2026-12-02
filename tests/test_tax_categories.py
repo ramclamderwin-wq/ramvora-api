@@ -166,7 +166,7 @@ def test_exports_add_category_columns_at_the_end(env):
     assert rows[1][13:16] == [BY_ID["car_truck"].name, "9", "suggested"] and "not tax advice" in rows[1][16]
     items = list(csv.reader(io.StringIO(
         c.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "items_csv"}).text)))
-    assert items[0][-3:] == ["tax_category", "schedule_c_line", "tax_category_status"]
+    assert items[0][12:15] == ["tax_category", "schedule_c_line", "tax_category_status"]
     me = c.get("/web/api/me").json()
     assert len(me["tax_categories"]["items"]) == 19 and me["tax_categories"]["disclaimer"] == DISCLAIMER
 
