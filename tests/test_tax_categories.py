@@ -27,7 +27,7 @@ def test_the_approved_list():
     lines = {c["id"]: c["schedule_c_line"] for c in catalogue()}
     assert (lines["advertising"], lines["car_truck"], lines["office_expense"], lines["meals"], lines["utilities"]) == \
         ("8", "9", "18", "24b", "25")
-    assert lines["rent_equipment"] == "20a" and lines["rent_property"] == "20b" and lines["software_subscriptions"] == "27a"
+    assert lines["rent_equipment"] == "20a" and lines["rent_property"] == "20b" and lines["software_subscriptions"] == "27b"  # recheck 13: 27a is the energy-efficient buildings deduction
 
 
 @pytest.mark.parametrize("supplier,lines,want,status", [
@@ -193,4 +193,4 @@ def test_a_statement_gets_no_expense_category():
 
 
 def test_software_says_it_belongs_under_other_expenses():
-    assert "Other expenses (line 27a)" in suggest(res("Adobe Inc", ("Creative Cloud subscription", "659.88")))["note"]
+    assert "Other expenses (line 27b)" in suggest(res("Adobe Inc", ("Creative Cloud subscription", "659.88")))["note"]

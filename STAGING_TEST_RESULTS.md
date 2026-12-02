@@ -184,6 +184,7 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 92 | Declined card (4000 0000 0000 0002) on a new account | PASS: Stripe declined the $19 Starter payment (generic_decline, $0 received); no subscription and no invoice were created; the account stays on Free. Found: ramvora.io mail rejects "+" addresses (derwin+decline@ bounced, then Resend suppressed it); the confirmation link was taken from Resend's copy. Not a customer-facing issue |
 | 93 | Backup retention 90 days (owner decision 2026-12-02) | PASS: server prunes backups older than 90 days (d84e35e, tests); R2 lifecycle rule `expire-old-backups` changed 400 -> 90 days in Cloudflare (verified by reload, Claude in Chrome); nothing deleted |
 | 94 | Upload limits 25 MB / 50 pages (owner decision 2026-12-02) | PASS on staging: upload box text; 51-page PDF refused with 'PDF exceeds the 50-page limit.' (413, not charged). 25 MB: tests only |
+| 95 | Schedule C line numbers vs the official 2025 form (Claude in Chrome, irs.gov) | 17 of 18 MATCH; Other expenses is line 27b (27a = energy efficient commercial buildings deduction). Fixed: Software & subscriptions now 27b. Meals 50% note confirmed |
 
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP

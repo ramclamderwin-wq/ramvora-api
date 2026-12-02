@@ -106,7 +106,7 @@ chair on a stationery invoice).
   Equipment (13), Insurance (15), Legal & professional (17), Office expense (18), Rent of
   vehicles & equipment (20a), Rent of building & space (20b), Repairs & maintenance (21),
   Supplies (22), Taxes & licenses (23), Travel (24a), Meals (24b), Utilities (25), Software &
-  subscriptions (27a), Inventory / goods for resale (Part III), Uncategorised.
+  subscriptions (27b, Other expenses), Inventory / goods for resale (Part III), Uncategorised.
 - Rules only: supplier name and line descriptions. No AI and no extra cost per page.
 - **Suggested category, not tax advice. Confirm with your tax professional.**
 
