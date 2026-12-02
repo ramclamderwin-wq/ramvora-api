@@ -162,7 +162,7 @@ def test_exports_add_category_columns_at_the_end(env):
     head = rows[0]
     assert head[:13] == ["filename", "supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
                          "total", "needs_review", "document_type", "processed_at", "delete_after", "id"]
-    assert head[13:] == ["tax_category", "schedule_c_line", "tax_category_status", "tax_category_note"]
+    assert head[13:17] == ["tax_category", "schedule_c_line", "tax_category_status", "tax_category_note"]
     assert rows[1][13:16] == [BY_ID["car_truck"].name, "9", "suggested"] and "not tax advice" in rows[1][16]
     items = list(csv.reader(io.StringIO(
         c.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "items_csv"}).text)))

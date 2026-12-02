@@ -364,6 +364,30 @@ function catSelect(current, onchange, label) {
   sel.addEventListener("change", () => onchange(sel.value, sel));
   return sel;
 }
+function lineItemsCard(d, items, itemTable, footer) {
+  const box = h("div", {class: "card grid", style: "gap:12px"});
+  const view = () => box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Line items"),
+    items.length ? h("button", {class: "btn light small", onclick: edit}, "Edit lines") : null), itemTable, footer);
+  const edit = () => {
+    const rows = items.map(it => ({it, el: Object.fromEntries(["description", "quantity", "unit_price", "line_total"].map(k =>
+      [k, h("input", {value: it[k] ?? "", "aria-label": `${k.replace("_", " ")} for line ${it.line_no}`, maxlength: k === "description" ? "300" : "30"})]))}));
+    const save = async () => {
+      const changes = rows.map(({it, el}) => { const c = {line_no: it.line_no};
+        Object.entries(el).forEach(([k, input]) => { if ((input.value.trim() || null) !== (it[k] == null ? null : String(it[k]))) c[k] = input.value.trim(); });
+        return c; }).filter(c => Object.keys(c).length > 1);
+      if (!changes.length) return view();
+      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast("Line items saved."); route(); }
+      catch (e) { toast(e.message); }
+    };
+    box.replaceChildren(h("h2", {}, "Edit line items"),
+      h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {}, "Qty"), h("th", {}, "Unit price"), h("th", {}, "Line total"))),
+        h("tbody", {}, rows.map(({it, el}) => h("tr", {}, h("td", {}, it.line_no), h("td", {}, el.description), h("td", {}, el.quantity), h("td", {}, el.unit_price), h("td", {}, el.line_total)))))),
+      h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
+  };
+  view();
+  return box;
+}
+
 function taxCategoryCard(d, r) {
   const tc = r.tax_category;
   if (!tc) return null;
@@ -390,14 +414,41 @@ VIEWS.invoice = async id => {
   const d = await api("/web/api/invoices/" + encodeURIComponent(id));
   const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
   const money2 = ["subtotal", "tax", "discount", "shipping", "total"];
+  const edits = r.edits || {};
+  const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
   const fields = FIELD_LABELS.map(([k, label]) => {
     const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
-    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (v == null ? " missing" : "")}, h("span", {}, label), h("b", {}, show));
+    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
+      edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null);
   });
+  // Correct the extracted values (the first reading of each value is kept and shown).
+  const detailsCard = () => {
+    const box = h("div", {class: "card grid", style: "gap:14px"});
+    const view = () => { box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Invoice details"),
+      h("button", {class: "btn light small", onclick: edit}, "Edit")), h("div", {class: "fields"}, fields)); };
+    const edit = () => {
+      const inputs = FIELD_LABELS.map(([k, label]) => [k, h("input", {value: f[k] ?? "", "aria-label": label,
+        placeholder: k === "invoice_date" ? "YYYY-MM-DD" : k === "currency" ? "e.g. USD" : money2.includes(k) ? "0.00" : "",
+        type: k === "invoice_date" ? "date" : "text", maxlength: k === "currency" ? "3" : "300"})]);
+      const save = async () => {
+        const changed = {};
+        inputs.forEach(([k, el]) => { if ((el.value.trim() || null) !== (f[k] ?? null)) changed[k] = el.value.trim(); });
+        if (!Object.keys(changed).length) return view();
+        try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {fields: changed}}); toast("Saved. Exports now use your corrections."); route(); }
+        catch (e) { toast(e.message); }
+      };
+      box.replaceChildren(h("h2", {}, "Edit invoice details"),
+        h("div", {class: "grid g2"}, ...inputs.map(([k, el]) => h("label", {class: "f"}, FIELD_LABELS.find(x => x[0] === k)[1], el))),
+        h("p", {class: "muted small"}, "Leave a box empty if the value is not on the invoice. RAMVORA keeps its first reading so you can always see what changed."),
+        h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
+    };
+    view();
+    return box;
+  };
   const items = r.line_items || [];
   const itemTable = items.length ? h("div", {class: "table-wrap"}, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, "Tax category"), h("th", {}, ""))),
-    h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—"), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
+    h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—", editedBadge(it.edits && Object.keys(it.edits).length ? {original: Object.entries(it.edits).map(([k, e]) => k + " " + (e.original ?? "nothing")).join(", ")} : null)), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
       h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
       h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
         try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
@@ -416,11 +467,10 @@ VIEWS.invoice = async id => {
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
     flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     originalCard(d),
-    h("div", {class: "card grid", style: "gap:14px"}, h("h2", {}, "Invoice details"), h("div", {class: "fields"}, fields)),
+    detailsCard(),
     taxCategoryCard(d, r),
     warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
-    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Line items"), itemTable,
-      r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
+    lineItemsCard(d, items, itemTable, r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
     h("div", {class: "card"}, h("h2", {}, "About this result"), h("dl", {class: "kv"},
       h("dt", {}, "File"), h("dd", {}, d.filename || "—"), h("dt", {}, "Pages"), h("dd", {}, d.bundle_count > 1 ? `${pagesLabel(d)} of ${d.file_pages}` : d.pages),
       h("dt", {}, "Read with"), h("dd", {}, (r.source && r.source.ocr_used) ? "Image reading (OCR)" : "Text in the PDF"),

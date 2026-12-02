@@ -374,6 +374,32 @@ def _original_or_404(me: "WebSession", doc_id: str) -> tuple[bytes, str, str]:
     return found
 
 
+class LineEdit(BaseModel):
+    line_no: int = Field(ge=1, le=10000)
+    description: str | None = Field(default=None, max_length=300)
+    quantity: str | None = Field(default=None, max_length=30)
+    unit_price: str | None = Field(default=None, max_length=30)
+    line_total: str | None = Field(default=None, max_length=30)
+
+
+class EditBody(BaseModel):
+    fields: dict[str, str | None] = Field(default_factory=dict)
+    line_items: list[LineEdit] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/invoices/{doc_id}/edit")
+def edit_invoice(doc_id: str, body: EditBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """The customer corrects extracted values (header fields and line items)."""
+    try:
+        doc = invoice_store.edit_document(int(me.account["id"]), doc_id, body.fields,
+                                          [l.model_dump(exclude_unset=True) for l in body.line_items])
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not doc:
+        raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
+    return doc
+
+
 class CategoryBody(BaseModel):
     category: str = Field(min_length=1, max_length=40)
     line_no: int | None = Field(default=None, ge=1, le=10000)

@@ -212,6 +212,7 @@ def _row_view(row) -> dict[str, Any]:
         "file_pages": summary.get("file_pages"), "bundle_index": summary.get("index"),
         "bundle_count": summary.get("count"),
         "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
+        "edited": summary.get("edited") or [],
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
                                         "warnings", "line_items", "document_type", "source_type")},
@@ -263,6 +264,100 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
     view = _row_view(row)
     view["result"] = _dec(row["result_enc"])
     return view
+
+
+EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
+                   "discount", "shipping", "total")
+_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "total"}
+EDITABLE_LINE_FIELDS = ("description", "quantity", "unit_price", "line_total")
+
+
+def _clean_value(name: str, value: Any) -> str | None:
+    """Validate one corrected value. Empty means 'not on the invoice'. Raises ValueError with a
+    plain message the customer sees."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    text = str(value).strip()
+    if name in _AMOUNT_FIELDS or name in ("quantity", "unit_price", "line_total"):
+        from decimal import Decimal, InvalidOperation
+        import re
+        cleaned = re.sub(r"^(-?)\s*(?:US\$|N\$|\$|€|£|R)\s*", r"\1", text).replace(",", "").replace(" ", "")
+        try:
+            number = Decimal(cleaned)
+        except InvalidOperation:
+            raise ValueError(f"{name.replace('_', ' ').capitalize()} must be a number, for example 1234.56.")
+        if abs(number) >= Decimal("1e12"):
+            raise ValueError(f"{name.replace('_', ' ').capitalize()} is too large.")
+        return str(number) if name == "quantity" else str(number.quantize(Decimal("0.01")))
+    if name == "invoice_date":
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            raise ValueError("Invoice date must be a real date in the form YYYY-MM-DD.")
+    if name == "currency":
+        if not (len(text) == 3 and text.isalpha()):
+            raise ValueError("Currency must be a 3-letter code, for example USD or ZAR.")
+        return text.upper()
+    if len(text) > 300:
+        raise ValueError(f"{name.replace('_', ' ').capitalize()} is too long (300 characters at most).")
+    return text
+
+
+def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = None,
+                  line_items: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """The customer corrects extracted values. The first reading of every changed value is kept
+    (result.edits) so nothing is lost; a corrected field no longer needs review; summaries and
+    exports use the corrected values."""
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    result, summary = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
+    current = result.setdefault("fields", {})
+    edits = result.setdefault("edits", {})
+    review = set(result.get("fields_needing_review") or [])
+    when = _now().isoformat()
+    for name, value in (fields or {}).items():
+        if name not in EDITABLE_FIELDS:
+            raise ValueError(f"{name} cannot be edited.")
+        new = _clean_value(name, value)
+        old = current.get(name)
+        if new == old:
+            continue
+        first = edits.get(name, {}).get("original", old)
+        edits[name] = {"original": first, "value": new, "edited_at": when}
+        current[name] = new
+        review.discard(name)
+    lines = result.get("line_items") or []
+    for change in line_items or []:
+        target = next((i for i in lines if i.get("line_no") == change.get("line_no")), None)
+        if target is None:
+            raise ValueError("That line was not found on this invoice.")
+        for name in EDITABLE_LINE_FIELDS:
+            if name not in change:
+                continue
+            new = _clean_value(name, change[name])
+            if new == target.get(name):
+                continue
+            line_edits = target.setdefault("edits", {})
+            first = line_edits.get(name, {}).get("original", target.get(name))
+            line_edits[name] = {"original": first, "value": new, "edited_at": when}
+            target[name] = new
+            target["fields_needing_review"] = [f for f in (target.get("fields_needing_review") or []) if f != name]
+    if lines and not any(i.get("fields_needing_review") for i in lines):
+        review.discard("line_items")
+    result["fields_needing_review"] = sorted(review)
+    if "review_required" in result:
+        result["review_required"] = bool(review)
+    for key in ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax", "total"):
+        summary[key] = current.get(key)
+    summary["needs_review"] = sorted(review)
+    summary["edited"] = sorted(edits) + (["line_items"] if any(i.get("edits") for i in lines) else [])
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
+                     (_enc(summary), _enc(result), len(review), doc_id, account_id))
+    return get_document(account_id, doc_id)
 
 
 def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None) -> dict[str, Any] | None:
@@ -479,7 +574,7 @@ def purge_expired() -> dict[str, int]:
 # New columns are added at the END so spreadsheets and imports built on the old layout keep working.
 _CSV_FIELDS = ["filename", "supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
                "total", "needs_review", "document_type", "processed_at", "delete_after", "id",
-               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note"]
+               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note", "edited_fields"]
 _ITEM_FIELDS = ["invoice_id", "filename", "supplier_name", "invoice_number", "line_no", "description", "sku",
                 "quantity", "unit_of_measure", "unit_price", "line_total", "needs_review",
                 "tax_category", "schedule_c_line", "tax_category_status"]
@@ -518,7 +613,7 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
                     f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
                     d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
                     _cat_name(tc.get("category")), tc.get("schedule_c_line"), tc.get("status"),
-                    _CATEGORY_NOTE if tc else ""]])
+                    _CATEGORY_NOTE if tc else "", d.get("edited") or []]])
     return buf.getvalue()
 
 
