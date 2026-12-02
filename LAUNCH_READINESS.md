@@ -1,0 +1,18 @@
+# Launch readiness checklist (owner list, 2026-12-02)
+
+Agreed with the owner on 2 Dec 2026: work through these one by one before selling to the public.
+Update the status column as each item is finished (with evidence). Order = order to work on them.
+
+| # | Blocker | Why it matters | Who | Status |
+|---|---|---|---|---|
+| 1 | **Production site** | Everything runs on staging. Customers need a real address, a production server and a clean database. | Owner approves; Claude Code sets up | In progress (started 2026-12-02) |
+| 2 | **Stripe live mode** | Real money needs Stripe live mode: business verification, bank account, live prices, live webhook. | Owner (Stripe dashboard); Claude Code wires keys | Not started |
+| 3 | **Accuracy on real invoices** | All numbers so far come from test/benchmark invoices. Real invoices are messier. | Owner collects 3-5 pilot users' invoices; Claude Code measures and fixes | Not started |
+| 4 | **Known accuracy gaps** | Wrong VAT amount not flagged (QA package Q18); two-currency subtotal (Q07); supplier from shadowed photo (Q10); over-flagging of clean invoices. | Claude Code | Not started |
+| 5 | **Legal review** | Privacy policy, terms, DPA and "not tax advice" wording are drafts. | Owner + lawyer | Not started |
+| 6 | **Monitoring** | Nobody is alerted if the site goes down or errors spike. Free Better Stack + Sentry. | Claude Code, owner OK | Not started |
+| 7 | **Bigger server** | 0.5 CPU is fine for a handful of users, slow for many scanned uploads at once. Render Standard ~$25/mo. | Owner OK (cost) | Not started |
+
+Recommended path: (1) pilot with 3-5 friendly businesses, free or discounted, while items 4-6 are done;
+(2) production + Stripe live + accuracy fixes from pilot invoices; (3) start selling.
+Related docs: COST_ESTIMATES.md, STAGING_TEST_RESULTS.md, BACKUP_RUNBOOK.md, PRIVACY_DRAFT.md.
