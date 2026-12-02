@@ -5,7 +5,7 @@ Update the status column as each item is finished (with evidence). Order = order
 
 | # | Blocker | Why it matters | Who | Status |
 |---|---|---|---|---|
-| 1 | **Production site** | Everything runs on staging. Customers need a real address, a production server and a clean database. | Owner approves; Claude Code sets up | **Paused 2026-12-02: no new spending until truly ready to launch.** Owner decisions so far: address app.ramvora.io; merge PR #12 and run production from main (merge held until production is set up); Stripe test mode until item 2; server size still to choose. |
+| 1 | **Production site** | Everything runs on staging. Customers need a real address, a production server and a clean database. | Owner approves; Claude Code sets up | **Paused 2026-12-02: no new spending until truly ready to launch.** Owner decisions so far: address **www.ramvora.com** (owner already owns ramvora.com on Cloudflare; emails still come from ramvora.io unless changed); merge PR #12 and run production from main (merge held until production is set up); Stripe test mode until item 2; server size still to choose. |
 | 2 | **Stripe live mode** | Real money needs Stripe live mode: business verification, bank account, live prices, live webhook. | Owner (Stripe dashboard); Claude Code wires keys | Not started |
 | 3 | **Accuracy on real invoices** | All numbers so far come from test/benchmark invoices. Real invoices are messier. | Owner collects 3-5 pilot users' invoices; Claude Code measures and fixes | Not started |
 | 4 | **Known accuracy gaps** | Wrong VAT amount not flagged (QA package Q18); two-currency subtotal (Q07); supplier from shadowed photo (Q10); over-flagging of clean invoices. | Claude Code | Not started |
