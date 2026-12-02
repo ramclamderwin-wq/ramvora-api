@@ -97,9 +97,8 @@ It would be enabled only after customer notice and any required consent, and add
 > **Reviewer note (backups and the 90-day rule):** saved web-app results are deleted from the live
 > database after 90 days or when the customer deletes them; a copy can remain inside encrypted
 > backups until those backups expire, which is at most 90 days (owner decision 2026-12-02). Server
-> copies older than 90 days are deleted automatically (BACKUP_MAX_AGE_DAYS). **Before launch the
-> owner must change the off-site Cloudflare R2 lifecycle rule from 400 to 90 days** (see
-> BACKUP_RUNBOOK.md); until then off-site copies can last up to 400 days.
+> copies older than 90 days are deleted automatically (BACKUP_MAX_AGE_DAYS), and the off-site
+> Cloudflare R2 lifecycle rule deletes copies after 90 days (changed from 400 on 2026-12-02).
 | Stripe payment records | Kept by Stripe as required by law |
 
 **Deleted accounts in backups:** after deletion, an account's records can remain inside encrypted
