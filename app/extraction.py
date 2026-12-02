@@ -24,6 +24,7 @@ _LOCAL_SYMBOLS = [(re.compile(r"(?<![A-Za-z0-9/.])N\$" + _MONEY_AFTER), "NAD"),
                   (re.compile(r"(?<![A-Za-z0-9/.$])R" + _MONEY_AFTER), "ZAR"),
                   (re.compile(r"(?<![A-Za-z0-9/.])K" + _MONEY_AFTER), "ZMW"),
                   (re.compile(r"(?<![A-Za-z0-9/.])KSh" + _MONEY_AFTER), "KES"),
+                  (re.compile(r"(?<![A-Za-z])US\$" + _MONEY_AFTER), "USD"),
                   (re.compile(r"₦\s?\d"), "NGN"), (re.compile(r"(?<![A-Za-z])GH₵|₵\s?\d"), "GHS")]
 # Tax line labels by language: EN sales tax/tax/GST/VAT/HST/PST, ES/PT/IT IVA/impuesto,
 # DE MwSt/USt/Mehrwertsteuer/Umsatzsteuer, FR TVA/TPS/TVQ/TVH, NL BTW, IN CGST/SGST/IGST.
@@ -151,7 +152,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
         rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:[:.]?\s*\((?:[^\n)]*%|[\d.,:\s]{{1,8}})\))?\s*(?:[:;?#\-]\s*|\s+)"
-        rf"(?=(?:BZ\$|{_CODES})\s*(?:N\$|US\$|R|K|[$€£])?\s*[(+-]?\d|(?:N\$|US\$|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
+        rf"(?=(?:BZ\$|{_CODES})\s*(?:N\$|US\$|R|K|[$€£])?\s*[(+-]?\d|(?:N\$\s?|US\$\s?|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
     lines = text.splitlines()
@@ -747,6 +748,46 @@ def _currency_on_line(line: str) -> str | None:
     return None
 
 
+_FX_RATE = re.compile(r"\b1\s*([A-Z]{3})\s*=\s*([A-Z]{0,3}\s*)?(\d+(?:[.,]\d+)?)\s*([A-Z]{3})?\b")
+
+
+def _convert_foreign_subtotal(text: str, subtotal: str | None, tax: str | None, total: str | None,
+                              currency: str | None) -> tuple[str, str] | None:
+    """Dual-currency invoice (QA package Q07): the subtotal line is in one currency and the total
+    payable in another, with the exchange rate printed. If subtotal (+ tax) x rate equals the total
+    to within 0.5%, report the subtotal in the total's currency. Otherwise do nothing (the
+    arithmetic check then flags it, as before)."""
+    if subtotal is None or total is None or currency is None:
+        return None
+    sub_line = next((ln for ln in text.splitlines()
+                     if re.search(r"sub[\s_\-]*total", ln, re.I)
+                     and subtotal in [_normalise_amount(a) for a in _amounts_in_line(ln)]), None)
+    sub_cur = _currency_on_line(sub_line) if sub_line else None
+    if not sub_cur or sub_cur == currency:
+        return None
+    for m in _FX_RATE.finditer(text):
+        base, rate_txt, quote = m.group(1), m.group(3), (m.group(4) or (m.group(2) or "").strip() or None)
+        try:
+            rate = Decimal(rate_txt.replace(",", "."))
+        except InvalidOperation:
+            continue
+        if rate <= 0:
+            continue
+        if base == sub_cur and quote == currency:
+            factor = rate
+        elif base == currency and quote == sub_cur:
+            factor = 1 / rate
+        else:
+            continue
+        converted = (Decimal(subtotal) * factor).quantize(Decimal("0.01"))
+        converted_total = converted + Decimal(tax or "0") * factor
+        if abs(converted_total - Decimal(total)) <= abs(Decimal(total)) * Decimal("0.005"):
+            return (str(converted), f"The subtotal was printed in {sub_cur} ({subtotal}); it was converted to {currency} "
+                    f"{converted} at the exchange rate printed on the invoice (1 {base} = {rate_txt} {quote}) so it "
+                    f"matches the total. Check it.")
+    return None
+
+
 _DECIMAL_FIELD_LABELS = {
     "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva|in\s+words))", re.I),
     "subtotal": re.compile(r"^\s*sub[\s_\-]*total\b", re.I),
@@ -776,6 +817,9 @@ def _no_decimal_amount_fields(segment_text: str) -> list[str]:
     return out
 
 
+_US_STATES = ("AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|"
+              "NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY")
+_US_ADDRESS = re.compile(r"\b(?:" + _US_STATES + r")\s+\d{5}(?:-\d{4})?\b|\bUnited States\b|\bU\.?S\.?A\.?\b")
 _STATEMENT_TITLE = re.compile(r"^(?:customer\s+)?(?:statement(?:\s+of\s+account)?|account\s+statement)$", re.I)
 _INVOICE_TITLE = re.compile(r"^(?:tax\s+)?invoice$|^credit\s+(?:note|memo)$", re.I)
 
@@ -786,6 +830,67 @@ def _is_statement(column_text: str) -> bool:
     # An invoice title is a heading in capitals ("TAX INVOICE"); a statement's table rows start with "Invoice".
     return (any(_STATEMENT_TITLE.match(seg) for seg in segments)
             and not any(_INVOICE_TITLE.match(seg) and seg.isupper() for seg in segments))
+
+
+_TAX_LINE = re.compile(r"(?<![a-z])" + TAX_LABELS + r"(?![a-z])", re.I)
+_RATE = re.compile(r"(?<![\d.,])(\d{1,2}(?:[.,]\d{1,3})?)\s*%")
+_NOT_A_RATE_CHECK = re.compile(r"withholding|\bwht\b|retenci|retained|exempt|included|incl\.?|inclusive", re.I)
+
+
+_PART_TAXED = re.compile(r"%\s*on\b|\bon\s+(?:fees|services|taxable)|\btaxable\b", re.I)
+
+
+def _stated_tax_rates(segment_text: str) -> list[Decimal]:
+    """Rates printed on tax lines ("VAT 15%", "Sales Tax (8.25%)"). Empty when the check must not
+    judge: withholding/exempt/'VAT included' lines, tax on part of the invoice only ("VAT 15% on
+    fees", a taxable amount), or other rates elsewhere (per-line VAT columns such as 0% lines)."""
+    rates, other = [], set()
+    for line in segment_text.splitlines():
+        found = [Decimal(m.group(1).replace(",", ".")) for m in _RATE.finditer(line)]
+        if not _TAX_LINE.search(line):
+            other.update(found)
+            continue
+        if _NOT_A_RATE_CHECK.search(line) or (found and _PART_TAXED.search(line)):
+            return []
+        rates.extend(found)
+    if rates and other - set(rates):
+        return []   # another rate appears on the invoice (line-level VAT, a discount %): not judged
+    return rates
+
+
+def _tax_rate_mismatch(segment_text: str, subtotal: str | None, tax: str | None, total: str | None,
+                       discount: str | None, shipping: str | None) -> str | None:
+    """QA package Q18 (rule written from invoice logic, not fitted to the file): the tax amount must
+    match the rate printed next to it. Any plausible taxable base counts (subtotal, less discount,
+    plus shipping, or a tax-inclusive total); rounding up to 1% (min 0.05) is allowed."""
+    if subtotal is None or tax is None:
+        return None
+    rates = sorted(set(_stated_tax_rates(segment_text)))
+    if len(rates) != 1:
+        return None   # no rate, or several different rates: not judged
+    rate = rates[0]
+    if rate > 30:
+        return None
+    try:
+        sub, tx = abs(Decimal(subtotal)), Decimal(tax)   # credit notes carry negative amounts
+        disc, ship = Decimal(discount or "0"), Decimal(shipping or "0")
+        tot = abs(Decimal(total)) if total else None
+    except InvalidOperation:
+        return None
+    bases = {sub, sub - abs(disc), sub + ship, sub - abs(disc) + ship}
+    expected = [b * rate / 100 for b in bases if b > 0]
+    if tot is not None and tot > 0:
+        expected.append(tot - tot / (1 + rate / 100))   # prices that already include the tax
+    tolerance = max(Decimal("0.05"), abs(tx) * Decimal("0.01"))
+    if rate == 0:
+        return None if abs(tx) <= Decimal("0.05") else (
+            f"The tax line says 0% but shows {tax}; check the tax rate and amount on the invoice.")
+    if any(abs(abs(tx) - e) <= tolerance for e in expected):
+        return None
+    rate_txt = format(rate.normalize(), "f")
+    return (f"The tax ({tax}) does not match the {rate_txt}% rate printed on the invoice: {rate_txt}% of the "
+            f"subtotal ({subtotal}) would be about {(sub * rate / 100).quantize(Decimal('0.01'))}. "
+            "Check the tax rate and amount.")
 
 
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
@@ -900,7 +1005,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                     dollar_default = "NAD"      # a '$' on a Namibian invoice is the Namibian dollar
                 if dollar_default:
                     currency = dollar_default
-                    currency_inferred = True
+                    # A US address (state code + ZIP) or "USA" makes a bare '$' US dollars
+                    # (item 4d, over-flagging): read as USD without a review flag.
+                    currency_inferred = not (dollar_default == "USD" and _US_ADDRESS.search(text))
 
     # The currency of the amount actually used as the total wins (dual-currency invoices:
     # "TOTAL USD US$ 179.62" ... "TOTAL INVOICE AMOUNT PAYABLE ZAR R 3 314,20").
@@ -920,6 +1027,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             if on_line and on_line != currency:
                 currency, currency_inferred = on_line, False
             break
+    converted = _convert_foreign_subtotal(text, subtotal, tax, total, currency) if multi_currency else None
+    fx_note = None
+    if converted:
+        subtotal, fx_note = converted
 
     fields = {
         "supplier_name": supplier,
@@ -940,6 +1051,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                 fields[name] = str((Decimal(value) / 1000).quantize(Decimal("0.001")))
         subtotal, tax, total = fields["subtotal"], fields["tax"], fields["total"]
     warnings: list[str] = []
+    if fx_note:
+        warnings.append(fx_note)
     if not supplier:
         warnings.append("Supplier name was not confidently identified.")
     if not invoice_number:
@@ -1053,6 +1166,11 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             )
             review_fields.update({"subtotal", "tax", "total"})
 
+    rate_problem = _tax_rate_mismatch(segment_text, subtotal, tax, total, discount, shipping)
+    if rate_problem:
+        review_fields.add("tax")
+        warnings.append(rate_problem)
+
     no_decimals = [name for name in _no_decimal_amount_fields(segment_text) if fields.get(name) is not None]
     if no_decimals:
         review_fields.update(no_decimals)
@@ -1078,7 +1196,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     ):
         document_type = "credit_note"
         warnings.append("This looks like a credit note or refund; amounts may be negative. Verify before posting.")
-        review_fields.add("total")
+        # Labelled credit_note; only sent for review when its total is missing or does not add up
+        # (item 4d: clear, consistent credit notes were always flagged before).
 
     # Confidence is intentionally unavailable until calibrated against a
     # representative, labelled invoice corpus. Do not fabricate a score.

@@ -43,7 +43,7 @@ from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
-from app.photo import best_reading, is_believable
+from app.photo import best_reading, is_believable, is_complete
 from app.products import default_product, get_product, visible_products
 from app.platform import ApiError, install_error_handlers, mount_products, quota_for
 from app.security import (
@@ -672,7 +672,7 @@ def _ocr_image(image: Image.Image) -> str:
 
         text, conf = read(prepared)
         remaining = _ocr_remaining()
-        if PHOTO_RESCUE and not is_believable(text):
+        if PHOTO_RESCUE and not is_complete(text):
             if remaining is None or remaining > 8:
                 # Hard photo (shadows, stamps, small text): try cleaned-up versions and keep
                 # the most self-consistent reading, within what is left of the time budget.

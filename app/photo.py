@@ -120,6 +120,21 @@ def is_believable(text: str) -> bool:
     return consistency(text)[0] >= 6
 
 
+def header_fields(text: str) -> int:
+    """How many of supplier, invoice number and date a reading found (0-3). A shadow over the top of
+    a photo can wipe out the header while the totals still add up (QA package Q10)."""
+    try:
+        f = extract_invoice_fields(text).get("fields") or {}
+    except Exception:
+        return 0
+    return sum(1 for k in ("supplier_name", "invoice_number", "invoice_date") if f.get(k))
+
+
+def is_complete(text: str) -> bool:
+    """Believable totals AND at least two header fields: no rescue pass needed."""
+    return is_believable(text) and header_fields(text) >= 2
+
+
 def best_reading(image: Image.Image, first_text: str, read: Callable[[Image.Image], tuple[str, float]],
                  first_conf: float = 0.0) -> tuple[str, str]:
     """Return (text, version_name). ``read`` OCRs an image -> (text, mean confidence)."""
@@ -130,12 +145,13 @@ def best_reading(image: Image.Image, first_text: str, read: Callable[[Image.Imag
         except Exception:  # a failed extra pass must never break the request
             continue
         candidates.append((name, text, conf))
-        if is_believable(text):
+        if is_complete(text):
             break
     scored = []
     for name, text, conf in candidates:
         score, total = consistency(text)
-        scored.append([score, total, conf, name, text])
+        # A reading that also found the header (supplier, number, date) is preferred.
+        scored.append([score + header_fields(text), total, conf, name, text])
     # Agreement: a total read the same way from different versions is more trustworthy.
     for item in scored:
         if item[1] is not None:
