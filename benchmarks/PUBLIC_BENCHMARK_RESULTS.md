@@ -40,3 +40,17 @@ page's own text).
 | Files flagged for review | 116/181 | 117/181 (the 3-invoice file is now flagged) |
 | Multi-page invoices (10 files), totals | 10/10 | 10/10 (none split) |
 | FATURA reviewer instances (200 images), total | 94% | 94% (images are never split) |
+
+## Launch checklist item 4: known accuracy gaps (2 Dec 2026, commits 8fced63, 0cbd418)
+
+Rules written from invoice logic and tuned on the dev half only; held-out reported separately.
+
+| Change | Result |
+|---|---|
+| 4a Tax checked against the printed rate ("VAT 15%") | hard-wrong-vat-amount (held-out) and hard-lines-vs-subtotal (dev) now flagged. Skips partial VAT ("on fees"), withholding, VAT-inclusive prices and several rates. Known false alarm: one FATURA image whose rate was misread (3.13% read as 9.13%) |
+| 4b Dual-currency subtotal converted at the printed exchange rate | 3 of 4 dual-currency files now consistent; currency-dual-usd-zar-3 (held-out; VAT in the other currency) still flagged, not tuned |
+| 4c Photos whose header is missing get the shadow-flattening pass | photo-shadow-moderate fully read. OCR re-run, same extraction code: held-out invoice number 78.7 -> 79.8%, date 91.3 -> 93.5%, other fields unchanged (one held-out photo lost its currency). FATURA (reviewer's 200, fresh OCR): total 94 -> 96%, subtotal 87 -> 89%, tax 74 -> 83%, date 87 -> 95%, supplier empty 112 -> 98. Speed unchanged on a 15-image sample |
+| 4d Fewer false flags ('$' with a US address and no other dollar country; clear credit notes) | Clean documents flagged: dev 54 -> 29 of 84, held-out 55 -> 37 of 89; should-flag documents missed: dev 1 -> 0, held-out 2 -> 1 (the 3-invoice bundle, which the API flags as a bundle) |
+
+Main table after item 4 (fresh OCR, 181 documents): total 88.8%, subtotal 83.2%, tax 82.7%, invoice number
+80.2%, date 91.7%, currency 94.5%, supplier 94.5%.
