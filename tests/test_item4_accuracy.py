@@ -93,3 +93,9 @@ def test_credit_note_that_does_not_add_up_is_still_flagged():
     r = x("\n".join(["Severn Workshop Supplies plc", "CREDIT NOTE", "Credit Note No: CN1", "Date: 23 June 2026",
                      "Subtotal   GBP -3,154.44", "VAT 20%   GBP -630.89", "TOTAL   GBP -4,785.33"]))
     assert r["review_required"] is True and "total" in r["fields_needing_review"]
+
+
+def test_us_customer_of_a_canadian_supplier_keeps_the_dollar_flag():
+    text = "\n".join(["Maple Parts Ltd", "55 Bay St, Toronto, ON M5J 2T3, Canada", "Bill To: Acme Inc, Austin, TX 78701",
+                     "INVOICE", "Invoice No: MP-1", "Date: March 15, 2026", "Subtotal $100.00", "Total $100.00"])
+    assert "currency" in x(text)["fields_needing_review"]

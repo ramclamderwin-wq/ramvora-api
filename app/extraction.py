@@ -820,6 +820,9 @@ def _no_decimal_amount_fields(segment_text: str) -> list[str]:
 _US_STATES = ("AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|"
               "NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY")
 _US_ADDRESS = re.compile(r"\b(?:" + _US_STATES + r")\s+\d{5}(?:-\d{4})?\b|\bUnited States\b|\bU\.?S\.?A\.?\b")
+# Another dollar country on the page (e.g. a Canadian supplier billing a US customer): '$' stays flagged.
+_OTHER_DOLLAR_COUNTRY = re.compile(r"\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b|\b(?:Canada|Australia|New Zealand|Singapore|Hong Kong|"
+                                   r"Mexico|Jamaica|Bahamas|Barbados|Trinidad|Belize|Guyana|Taiwan)\b", re.I)
 _STATEMENT_TITLE = re.compile(r"^(?:customer\s+)?(?:statement(?:\s+of\s+account)?|account\s+statement)$", re.I)
 _INVOICE_TITLE = re.compile(r"^(?:tax\s+)?invoice$|^credit\s+(?:note|memo)$", re.I)
 
@@ -1007,7 +1010,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                     currency = dollar_default
                     # A US address (state code + ZIP) or "USA" makes a bare '$' US dollars
                     # (item 4d, over-flagging): read as USD without a review flag.
-                    currency_inferred = not (dollar_default == "USD" and _US_ADDRESS.search(text))
+                    currency_inferred = not (dollar_default == "USD" and _US_ADDRESS.search(text)
+                                             and not _OTHER_DOLLAR_COUNTRY.search(text))
 
     # The currency of the amount actually used as the total wins (dual-currency invoices:
     # "TOTAL USD US$ 179.62" ... "TOTAL INVOICE AMOUNT PAYABLE ZAR R 3 314,20").
@@ -1196,8 +1200,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     ):
         document_type = "credit_note"
         warnings.append("This looks like a credit note or refund; amounts may be negative. Verify before posting.")
-        # Labelled credit_note; only sent for review when its total is missing or does not add up
-        # (item 4d: clear, consistent credit notes were always flagged before).
+        # Labelled credit_note; sent for review only when its total cannot be checked (no subtotal)
+        # or does not add up (item 4d: clear, consistent credit notes were always flagged before).
+        if subtotal is None:
+            review_fields.add("total")
 
     # Confidence is intentionally unavailable until calibrated against a
     # representative, labelled invoice corpus. Do not fabricate a score.

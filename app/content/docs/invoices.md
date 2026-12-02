@@ -54,8 +54,12 @@ curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-file \
 - Dates are ISO `YYYY-MM-DD`.
 - `fields_needing_review` lists anything missing, guessed or inconsistent, for example when
   subtotal + tax does not equal total. `warnings` explains why in plain language.
-- RAMVORA never invents values. A bare `$` is read as USD and a date like 05/11/2021 is read
-  month-first (US), and both are always flagged for review.
+- RAMVORA never invents values. A bare `$` is read as USD; it is flagged for review unless the
+  invoice shows a US address (state + ZIP, or "USA") and no other dollar country. A date like
+  05/11/2021 is read month-first (US) and always flagged.
+- The tax is checked against the rate printed next to it (e.g. "VAT 15%"); a mismatch is flagged.
+- Credit notes are labelled `credit_note`; they are flagged only when the total cannot be checked
+  or does not add up.
 
 # Several invoices in one PDF
 

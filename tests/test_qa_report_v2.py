@@ -104,7 +104,10 @@ def test_payable_total_wins_on_dual_currency_invoices():
 
 def test_review_required_only_with_a_reason():
     clean = extract(US)
-    assert clean["fields_needing_review"] == ["currency"] and clean["review_required"] is True   # '$' alone is inferred
+    # Item 4d (2026-12-02): '$' on an invoice with US addresses (IL 60603, GA 30309) is USD without a flag.
+    assert clean["fields"]["currency"] == "USD" and clean["review_required"] is False
+    abroad = extract(US.replace("Chicago, IL 60603", "Toronto, ON M5V 3L9"))   # another dollar country present
+    assert "currency" in abroad["fields_needing_review"] and abroad["review_required"] is True
     complete = extract(US.replace("$", "USD "))
     assert complete["review_required"] is False and complete["fields_needing_review"] == []
     missing = extract("Acme LLC\nInvoice No: A-9")
