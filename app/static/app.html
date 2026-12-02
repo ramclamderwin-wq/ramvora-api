@@ -429,7 +429,9 @@ VIEWS.invoice = async id => {
     const edit = () => {
       const inputs = FIELD_LABELS.map(([k, label]) => [k, h("input", {value: f[k] ?? "", "aria-label": label,
         placeholder: k === "invoice_date" ? "YYYY-MM-DD" : k === "currency" ? "e.g. USD" : money2.includes(k) ? "0.00" : "",
-        type: k === "invoice_date" ? "date" : "text", maxlength: k === "currency" ? "3" : "300"})]);
+        // A plain text box: the browser's date picker silently turns an invalid date into "" (blank),
+        // which would erase the date (recheck 14). The server checks the date and explains any problem.
+        type: "text", inputmode: k === "invoice_date" ? "numeric" : null, maxlength: k === "currency" ? "3" : k === "invoice_date" ? "10" : "300"})]);
       const save = async () => {
         const changed = {};
         inputs.forEach(([k, el]) => { if ((el.value.trim() || null) !== (f[k] ?? null)) changed[k] = el.value.trim(); });

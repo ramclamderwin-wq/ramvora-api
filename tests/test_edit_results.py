@@ -66,3 +66,18 @@ def test_exports_use_corrected_values_and_list_edited_fields(env):
     rows = list(csv.reader(io.StringIO(c.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "csv"}).text)))
     head, row = rows[0], rows[1]
     assert row[head.index("total")] == "999.99" and head[-1] == "edited_fields" and "total" in row[-1]
+
+
+def test_an_invalid_date_is_refused_never_blanked(env):
+    """Recheck 14: the browser date picker turned 2024-13-45 into '' and the date was erased.
+    The edit box is now plain text, so the server sees what was typed and refuses it."""
+    import os
+    c = register(env)
+    doc = upload(c).json()
+    before = doc["result"]["fields"]["invoice_date"]
+    for bad in ("2024-13-45", "2024-02-30", "banana"):
+        r = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"fields": {"invoice_date": bad}})
+        assert r.status_code == 422 and "real date" in r.json()["error"]["message"], bad
+    assert c.get(f"/web/api/invoices/{doc['id']}").json()["result"]["fields"]["invoice_date"] == before
+    html = open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "app.html")).read()
+    assert 'type: k === "invoice_date" ? "date"' not in html   # no browser date picker in the edit form
