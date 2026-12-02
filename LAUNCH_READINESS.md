@@ -5,13 +5,15 @@ Update the status column as each item is finished (with evidence). Order = order
 
 | # | Blocker | Why it matters | Who | Status |
 |---|---|---|---|---|
-| 1 | **Production site** | Everything runs on staging. Customers need a real address, a production server and a clean database. | Owner approves; Claude Code sets up | In progress (started 2026-12-02) |
+| 1 | **Production site** | Everything runs on staging. Customers need a real address, a production server and a clean database. | Owner approves; Claude Code sets up | **Paused 2026-12-02: no new spending until truly ready to launch.** Owner decisions so far: address app.ramvora.io; merge PR #12 and run production from main (merge held until production is set up); Stripe test mode until item 2; server size still to choose. |
 | 2 | **Stripe live mode** | Real money needs Stripe live mode: business verification, bank account, live prices, live webhook. | Owner (Stripe dashboard); Claude Code wires keys | Not started |
 | 3 | **Accuracy on real invoices** | All numbers so far come from test/benchmark invoices. Real invoices are messier. | Owner collects 3-5 pilot users' invoices; Claude Code measures and fixes | Not started |
 | 4 | **Known accuracy gaps** | Wrong VAT amount not flagged (QA package Q18); two-currency subtotal (Q07); supplier from shadowed photo (Q10); over-flagging of clean invoices. | Claude Code | Not started |
 | 5 | **Legal review** | Privacy policy, terms, DPA and "not tax advice" wording are drafts. | Owner + lawyer | Not started |
 | 6 | **Monitoring** | Nobody is alerted if the site goes down or errors spike. Free Better Stack + Sentry. | Claude Code, owner OK | Not started |
 | 7 | **Bigger server** | 0.5 CPU is fine for a handful of users, slow for many scanned uploads at once. Render Standard ~$25/mo. | Owner OK (cost) | Not started |
+
+Owner rule (2026-12-02): no new paid services until truly ready to launch; do the free items first (3, 4, 5, 6 free tier) and run the pilot on staging.
 
 Recommended path: (1) pilot with 3-5 friendly businesses, free or discounted, while items 4-6 are done;
 (2) production + Stripe live + accuracy fixes from pilot invoices; (3) start selling.
