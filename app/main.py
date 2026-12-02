@@ -153,6 +153,10 @@ def _openapi_tags() -> list[dict[str, str]]:
     return tags
 
 
+from app.monitoring import init_monitoring  # noqa: E402
+
+MONITORING_ON = init_monitoring()
+
 app = FastAPI(
     title=APP_NAME,
     lifespan=lifespan,
