@@ -10,7 +10,7 @@ Update the status column as each item is finished (with evidence). Order = order
 | 3 | **Accuracy on real invoices** | All numbers so far come from test/benchmark invoices. Real invoices are messier. | Owner collects 3-5 pilot users' invoices; Claude Code measures and fixes | Not started |
 | 4 | **Known accuracy gaps** | Wrong VAT amount not flagged (QA package Q18); two-currency subtotal (Q07); supplier from shadowed photo (Q10); over-flagging of clean invoices. | Claude Code | **Done 2026-12-02** (staging, commit 0cbd418): wrong-VAT flagged, dual-currency subtotal, shadowed photo, false flags 54 -> 29 of 84 (dev). Details: benchmarks/PUBLIC_BENCHMARK_RESULTS.md. Awaiting re-check 13 |
 | 5 | **Legal review** | Privacy policy, terms, DPA and "not tax advice" wording are drafts. | Owner + lawyer | Not started |
-| 6 | **Monitoring** | Nobody is alerted if the site goes down or errors spike. Free Better Stack + Sentry. | Claude Code, owner OK | Not started |
+| 6 | **Monitoring** | Nobody is alerted if the site goes down or errors spike. Free Better Stack + Sentry. | Claude Code, owner OK | **Done 2026-12-02** (staging): Better Stack uptime check every 3 min, email alert (free plan); Sentry error reports with privacy scrubbing, test event received, email on every new issue (free Developer plan after trial; no card). Production will need its own monitors |
 | 7 | **Bigger server** | 0.5 CPU is fine for a handful of users, slow for many scanned uploads at once. Render Standard ~$25/mo. | Owner OK (cost) | Not started |
 
 Owner rule (2026-12-02): no new paid services until truly ready to launch; do the free items first (3, 4, 5, 6 free tier) and run the pilot on staging.

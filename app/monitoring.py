@@ -53,6 +53,7 @@ def init_monitoring() -> bool:
             include_local_variables=False,
             max_breadcrumbs=0,
             traces_sample_rate=0.0,
+            send_client_reports=False,   # not even counts of discarded performance data
             before_send=scrub_event,
         )
         # One harmless message per start, so the owner can see in Sentry that reports arrive.

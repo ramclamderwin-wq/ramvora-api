@@ -185,6 +185,7 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 | 93 | Backup retention 90 days (owner decision 2026-12-02) | PASS: server prunes backups older than 90 days (d84e35e, tests); R2 lifecycle rule `expire-old-backups` changed 400 -> 90 days in Cloudflare (verified by reload, Claude in Chrome); nothing deleted |
 | 94 | Upload limits 25 MB / 50 pages (owner decision 2026-12-02) | PASS on staging: upload box text; 51-page PDF refused with 'PDF exceeds the 50-page limit.' (413, not charged). 25 MB: tests only |
 | 95 | Schedule C line numbers vs the official 2025 form (Claude in Chrome, irs.gov) | 17 of 18 MATCH; Other expenses is line 27b (27a = energy efficient commercial buildings deduction). Fixed: Software & subscriptions now 27b. Meals 50% note confirmed |
+| 96 | Monitoring (Better Stack + Sentry) | PASS: uptime monitor on /health every 3 min, Up; Sentry test event e7e970b2 received 22:45 UTC (staging, info); alert 'Email on every new issue (staging)'; both free plans, no card. Request bodies, cookies, headers, IPs, local variables and breadcrumbs are never sent (tests) |
 
 **Admin IP allowlist:** not set. The owner's current address is a mobile-carrier IP that changes,
 so an allowlist would risk lockouts. Recommended: a fixed office IP or a VPN with a static exit IP
