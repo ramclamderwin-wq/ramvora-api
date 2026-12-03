@@ -305,8 +305,9 @@ async function process(files, queue) {
       sp.classList.add("hidden");
       if (doc.job) {
         // Too big to read while you wait: it is read in the background (see "Large files" below).
-        status.className = "badge info"; status.textContent = `Reading in the background · ${fmt(doc.job.pages_total)} pages`;
-        item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Invoices appear in your history as they are found. You can leave this page; we'll email you when it's done."));
+        // This line is not updated later, so it only says what stays true; progress is in the card.
+        status.className = "badge info"; status.textContent = `Sent to be read in the background · ${fmt(doc.job.pages_total)} pages`;
+        item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Follow its progress under \"Large files\" below. Invoices appear in your history as they are found; we'll email you when it's done."));
         refreshJobs();
       } else if (doc.bundle && doc.bundle.length > 1) {
         // Several invoices in one file: one saved result per invoice.
@@ -329,7 +330,7 @@ async function process(files, queue) {
 
 const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;
 const JOB_WORDS = {queued: "Waiting its turn", running: "Reading", done: "Finished", cancelled: "Cancelled", failed: "Stopped"};
-let JOBS_BOX = null, JOBS_TIMER = null;
+let JOBS_BOX = null, JOBS_TIMER = null, JOBS_ACTIVE = new Set();
 function showJobInvoices(job) { FILTERS = {...NO_FILTERS(), job: job.id, job_name: job.filename}; location.hash = "#invoices"; route(); }
 function jobRow(j) {
   const active = j.status === "queued" || j.status === "running";
@@ -356,6 +357,11 @@ async function refreshJobs() {
   const recent = data.items.slice(0, 8);
   JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
   JOBS_BOX.replaceChildren(...recent.map(jobRow));
+  // A file that just finished or was stopped gives back pages it did not use: refresh "pages left".
+  const active = new Set(data.items.filter(j => j.status === "queued" || j.status === "running").map(j => j.id));
+  const ended = [...JOBS_ACTIVE].some(id => !active.has(id));
+  JOBS_ACTIVE = active;
+  if (ended) loadMe().catch(() => {});
   clearTimeout(JOBS_TIMER);
   if (recent.some(j => j.status === "queued" || j.status === "running")) JOBS_TIMER = setTimeout(refreshJobs, 5000);
 }

@@ -310,3 +310,46 @@ def test_large_bodies_are_allowed_only_on_the_background_routes():
     import app.main as main
     assert main._is_job_upload_path("/v1/invoices/jobs") and main._is_job_upload_path("/web/api/jobs")
     assert not main._is_job_upload_path("/v1/extract-file") and not main._is_job_upload_path("/web/api/invoices")
+
+
+# --- Recheck 17 findings -----------------------------------------------------------
+
+def _capture_done_email(monkeypatch, env):
+    import app.accounts as accounts_mod
+    import app.email_delivery as email_mod
+    for name in ("APP_BASE_URL", "PUBLIC_BASE_URL", "RENDER_EXTERNAL_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    monkeypatch.setenv("FROM_EMAIL", "no-reply@example.test")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(accounts_mod, "get_user", lambda uid: {"email": "a@example.test", "email_verified_at": "x"})
+    sent = []
+    monkeypatch.setattr(email_mod, "send_email", lambda *a, **k: sent.append(a))
+    jobs._email_done({"user_id": 1, "invoices": 17, "unreadable": 1, "pages_total": 18})
+    assert len(sent) == 1
+    return sent[0]
+
+
+def test_done_email_link_includes_the_site_address(monkeypatch):
+    # Staging sent href="/app#invoices", which does nothing when clicked in an inbox.
+    _to, _subject, text, _title, body = _capture_done_email(monkeypatch, {"RENDER_EXTERNAL_URL": "https://ramvora.example.test"})
+    assert 'href="https://ramvora.example.test/app#invoices"' in body
+    assert "https://ramvora.example.test/app#invoices" in text
+    assert "page group" not in text
+
+
+def test_done_email_without_a_known_address_has_no_broken_link(monkeypatch):
+    _to, _subject, text, _title, body = _capture_done_email(monkeypatch, {})
+    assert 'href="/' not in body and "href" not in body
+    assert "Sign in to RAMVORA" in text
+
+
+def test_upload_page_does_not_keep_saying_reading_after_a_file_ends():
+    # The upload list line is never updated, so it must not claim the file is still being read,
+    # and the "pages left" figure is refreshed when a background file finishes or is stopped.
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert "`Reading in the background ·" not in html
+    start = html.index("async function refreshJobs()")
+    assert "loadMe()" in html[start:html.index("function jobsCard()")]

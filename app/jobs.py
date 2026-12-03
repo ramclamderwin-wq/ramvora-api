@@ -673,6 +673,15 @@ def _finish(row, status: str, error: str | None = None) -> None:
         _email_done(_row(job_id))
 
 
+def _public_base_url() -> str:
+    """The site's public address, e.g. https://app.ramvora.io ("" if not known)."""
+    for name in ("APP_BASE_URL", "PUBLIC_BASE_URL", "RENDER_EXTERNAL_URL"):
+        value = os.getenv(name, "").strip().rstrip("/")
+        if value.startswith(("https://", "http://")):
+            return value
+    return ""
+
+
 def _email_done(row) -> None:
     """Tell the person their large file is ready (never fails the job)."""
     try:
@@ -683,15 +692,21 @@ def _email_done(row) -> None:
         user = get_user(int(row["user_id"]))
         if not user or not user.get("email_verified_at"):
             return
-        base = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
-        link = f"{base}/app#invoices" if base else "/app#invoices"
+        # The worker has no web request to take the address from, so the link must come from
+        # settings. A link without the site address does not work in an email, so leave it out.
+        base = _public_base_url()
         found, bad = row["invoices"], row["unreadable"]
         line = (f"Your file of {row['pages_total']} pages has been read: {found} invoice(s) found"
-                + (f", {bad} page group(s) could not be read (not charged)" if bad else "") + ".")
+                + (f", {bad} could not be read (not charged)" if bad else "") + ".")
         import html
-        send_email(user["email"], "Your large file is ready", line + f"\n\nSee the results: {link}",
-                   "Your large file is ready",
-                   f"<p>{html.escape(line)}</p><p><a href=\"{html.escape(link, quote=True)}\">See the results</a></p>")
+        if base:
+            link = f"{base}/app#invoices"
+            text = line + f"\n\nSee the results: {link}"
+            body = f"<p>{html.escape(line)}</p><p><a href=\"{html.escape(link, quote=True)}\">See the results</a></p>"
+        else:
+            text = line + "\n\nSign in to RAMVORA to see the results."
+            body = f"<p>{html.escape(line)}</p><p>Sign in to RAMVORA to see the results.</p>"
+        send_email(user["email"], "Your large file is ready", text, "Your large file is ready", body)
     except Exception:
         logger.exception("job_email_failed")
 
