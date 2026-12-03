@@ -1,0 +1,815 @@
+"""Saved invoice results for the web app (approved policy, 2026-11-30).
+
+- The extracted RESULT is saved, and (owner decision, 2026-11-30) the ORIGINAL uploaded
+  file too, so customers can look at it again next to the result. Originals are
+  encrypted with their own key (HKDF label "ramvora:originals:v1"), stored as files
+  under ORIGINALS_DIR (next to the database by default), and deleted together with
+  their result: by the customer, with the account, or at the retention date. API
+  uploads (/v1/...) are never saved; only uploads made in the web app are.
+- Every saved result is encrypted (Fernet: AES-128-CBC + HMAC) with
+  RESULTS_ENCRYPTION_KEY, a key kept apart from the database. Search fields are
+  encrypted too; searching decrypts only the signed-in account's own records.
+- Every record belongs to exactly one account; every read, export and delete is
+  filtered by that account. Another account's record id simply returns "not found".
+- Records are deleted automatically 90 days after processing (RESULTS_RETENTION_DAYS),
+  and customers can delete any record, or all of them, at any time.
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import json
+import os
+import shutil
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable
+
+from cryptography.fernet import Fernet, InvalidToken
+
+from app.security import _connect
+
+RETENTION_DAYS_DEFAULT = 90
+MAX_LIST = 200
+
+
+class StorageNotConfigured(RuntimeError):
+    pass
+
+
+def retention_days() -> int:
+    try:
+        return max(1, int(os.getenv("RESULTS_RETENTION_DAYS", str(RETENTION_DAYS_DEFAULT))))
+    except ValueError:
+        return RETENTION_DAYS_DEFAULT
+
+
+def _derive(secret: str, label: bytes) -> bytes:
+    """A separate 256-bit key for saved results, derived with HKDF-SHA256 (domain-separated)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=label).derive(secret.encode("utf-8"))
+    return base64.urlsafe_b64encode(raw)
+
+
+def _fernet() -> Fernet:
+    """Key for saved results.
+
+    RESULTS_ENCRYPTION_KEY if set (any strong secret; a Fernet key is used as-is).
+    Otherwise derived from API_KEY_ENCRYPTION_KEY with HKDF and a label unique to saved
+    results, so the two keys are independent and no extra secret has to be handled.
+    """
+    own = os.getenv("RESULTS_ENCRYPTION_KEY", "").strip()
+    if own:
+        try:
+            return Fernet(own.encode("ascii"))
+        except (ValueError, TypeError):
+            if len(own) < 32:
+                raise StorageNotConfigured("RESULTS_ENCRYPTION_KEY must be at least 32 characters.")
+            return Fernet(_derive(own, b"ramvora:saved-results:custom:v1"))
+    base = os.getenv("API_KEY_ENCRYPTION_KEY", "").strip()
+    if len(base) >= 32:
+        return Fernet(_derive(base, b"ramvora:saved-results:v1"))
+    raise StorageNotConfigured("Saving results is not configured (RESULTS_ENCRYPTION_KEY or API_KEY_ENCRYPTION_KEY).")
+
+
+def _originals_fernet() -> Fernet:
+    """Key for original files, independent of the results key (same secret, different HKDF label)."""
+    own = os.getenv("RESULTS_ENCRYPTION_KEY", "").strip()
+    if own:
+        return Fernet(_derive(own, b"ramvora:originals:custom:v1"))
+    base = os.getenv("API_KEY_ENCRYPTION_KEY", "").strip()
+    if base:
+        return Fernet(_derive(base, b"ramvora:originals:v1"))
+    raise StorageNotConfigured("Original files cannot be stored encrypted.")
+
+
+def storage_ready() -> bool:
+    try:
+        _fernet()
+        return True
+    except StorageNotConfigured:
+        return False
+
+
+def _enc(obj: Any) -> str:
+    return _fernet().encrypt(json.dumps(obj, separators=(",", ":"), default=str).encode("utf-8")).decode("ascii")
+
+
+def _dec(token: str | None) -> Any:
+    if not token:
+        return None
+    try:
+        return json.loads(_fernet().decrypt(token.encode("ascii")))
+    except (InvalidToken, ValueError):
+        return None
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
+    f = result.get("fields") or {}
+    return {
+        "filename": filename,
+        "supplier_name": f.get("supplier_name"), "invoice_number": f.get("invoice_number"),
+        "invoice_date": f.get("invoice_date"), "currency": f.get("currency"),
+        "subtotal": f.get("subtotal"), "tax": f.get("tax"), "total": f.get("total"),
+        "needs_review": list(result.get("fields_needing_review") or []),
+        "warnings": len(result.get("warnings") or []),
+        "line_items": len(result.get("line_items") or []),
+        "document_type": (result.get("extraction_metadata") or {}).get("document_type", "invoice"),
+        "source_type": (result.get("source") or {}).get("type"),
+        "tax_category": (result.get("tax_category") or {}).get("category"),
+        "tax_category_status": (result.get("tax_category") or {}).get("status"),
+        **({k: result["_bundle"][k] for k in ("page_start", "page_end", "file_pages", "index", "count")}
+           if isinstance(result.get("_bundle"), dict) else {}),
+    }
+
+
+# --------------------------------------------------------------------------- write
+
+def start_document(account_id: int, user_id: int | None, source: str, filename: str,
+                   folder_id: str | None = None) -> str:
+    """Create a 'processing' record before work starts, so the customer sees its status.
+    ``folder_id`` must already be checked as this account's (see ``get_folder``)."""
+    _fernet()  # refuse early if results cannot be stored encrypted
+    doc_id = uuid.uuid4().hex
+    now = _now()
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,created_at,expires_at,summary_enc,folder_id)
+               VALUES (?,?,?,?, 'processing', ?, ?, ?, ?)""",
+            (doc_id, account_id, user_id, source, now.isoformat(),
+             (now + timedelta(days=retention_days())).isoformat(), _enc({"filename": filename}), folder_id))
+    return doc_id
+
+
+def complete_document(doc_id: str, result: dict[str, Any], filename: str, pages: int) -> None:
+    summary = summarise(result, filename)
+    result = {k: v for k, v in result.items() if k != "_bundle"}
+    with _connect() as conn:
+        conn.execute(
+            """UPDATE invoice_documents SET status='done', completed_at=?, pages=?, review_count=?,
+               summary_enc=?, result_enc=? WHERE id=?""",
+            (_now().isoformat(), pages, len(summary["needs_review"]), _enc(summary), _enc(result), doc_id))
+
+
+def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: str, pages: int,
+                        bundle: dict[str, Any], error: str | None = None) -> str:
+    """Another invoice from the same uploaded file as ``first_id`` (QA addendum 9).
+
+    It gets its own row (own fields, own review flags, own delete button) and shares the
+    first row's stored original file instead of a second copy.
+    """
+    with _connect() as conn:
+        first = conn.execute("SELECT account_id,user_id,source,created_at,expires_at,folder_id FROM invoice_documents WHERE id=?",
+                             (first_id,)).fetchone()
+    doc_id = uuid.uuid4().hex
+    now = _now().isoformat()
+    if result is None:
+        summary = {"filename": filename, **{k: bundle[k] for k in ("page_start", "page_end", "file_pages", "index", "count")}}
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,created_at,completed_at,
+                   expires_at,summary_enc,error,original_of,folder_id) VALUES (?,?,?,?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (doc_id, first["account_id"], first["user_id"], first["source"], pages, first["created_at"], now,
+                 first["expires_at"], _enc(summary), (error or "Processing failed.")[:300], first_id, first["folder_id"]))
+        return doc_id
+    result = {**result, "_bundle": bundle}
+    summary = summarise(result, filename)
+    result.pop("_bundle")
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,review_count,created_at,
+               completed_at,expires_at,summary_enc,result_enc,original_of,folder_id) VALUES (?,?,?,?, 'done', ?,?,?,?,?,?,?,?,?)""",
+            (doc_id, first["account_id"], first["user_id"], first["source"], pages, len(summary["needs_review"]),
+             first["created_at"], now, first["expires_at"], _enc(summary), _enc(result), first_id, first["folder_id"]))
+    return doc_id
+
+
+def add_job_document(job, result: dict[str, Any] | None, filename: str, pages: int,
+                     bundle: dict[str, Any], error: str | None = None) -> str:
+    """One invoice found in a large file read in the background (app/jobs.py).
+    It keeps only its own pages as its original, so it is a row of its own (no original_of)."""
+    doc_id = uuid.uuid4().hex
+    now = _now()
+    expires = (now + timedelta(days=retention_days())).isoformat()
+    if result is None:
+        summary = {"filename": filename, **bundle}
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,created_at,completed_at,
+                   expires_at,summary_enc,error,folder_id,job_id) VALUES (?,?,?, 'web', 'failed', ?,?,?,?,?,?,?,?)""",
+                (doc_id, job["account_id"], job["user_id"], pages, now.isoformat(), now.isoformat(), expires,
+                 _enc(summary), (error or "Processing failed.")[:300], job["folder_id"], job["id"]))
+        return doc_id
+    summary = {**summarise({**result, "_bundle": bundle}, filename), "original_first": bundle.get("original_first")}
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,review_count,created_at,
+               completed_at,expires_at,summary_enc,result_enc,folder_id,job_id) VALUES (?,?,?, 'web', 'done', ?,?,?,?,?,?,?,?,?)""",
+            (doc_id, job["account_id"], job["user_id"], pages, len(summary["needs_review"]), now.isoformat(),
+             now.isoformat(), expires, _enc(summary), _enc(result), job["folder_id"], job["id"]))
+    return doc_id
+
+
+def set_job_count(job_id: str) -> None:
+    """When a large file is finished, every invoice from it learns how many there were in all."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT id, summary_enc FROM invoice_documents WHERE job_id=?", (job_id,)).fetchall()
+        for row in rows:
+            summary = _dec(row["summary_enc"]) or {}
+            summary["count"] = len(rows)
+            conn.execute("UPDATE invoice_documents SET summary_enc=? WHERE id=?", (_enc(summary), row["id"]))
+
+
+def fail_document(doc_id: str, message: str) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET status='failed', completed_at=?, error=? WHERE id=?",
+                     (_now().isoformat(), message[:300], doc_id))
+
+
+# --------------------------------------------------------------------------- folders
+# One person can keep invoices for several clients apart. Names are encrypted at rest
+# (they are often client names). Deleting a folder never deletes invoices: they become Unfiled.
+
+MAX_FOLDERS = 200
+MAX_FOLDER_NAME = 60
+
+
+class FolderError(ValueError):
+    """A plain message the customer sees."""
+
+
+def _clean_folder_name(name: Any) -> str:
+    text = " ".join(str(name or "").split())
+    if not text:
+        raise FolderError("Give the folder a name.")
+    if len(text) > MAX_FOLDER_NAME:
+        raise FolderError(f"Folder names can be up to {MAX_FOLDER_NAME} characters.")
+    if text.lower() == "unfiled":
+        raise FolderError("\"Unfiled\" is reserved for invoices in no folder. Pick another name.")
+    return text
+
+
+def list_folders(account_id: int) -> list[dict[str, Any]]:
+    """This account's folders, A to Z, each with how many saved invoices it holds."""
+    now = _now().isoformat()
+    with _connect() as conn:
+        rows = conn.execute("SELECT id, name_enc, created_at FROM folders WHERE account_id=?", (account_id,)).fetchall()
+        counts = {r["folder_id"]: r["n"] for r in conn.execute(
+            "SELECT folder_id, COUNT(*) AS n FROM invoice_documents WHERE account_id=? AND expires_at>? "
+            "GROUP BY folder_id", (account_id, now))}
+    out = [{"id": r["id"], "name": (_dec(r["name_enc"]) or {}).get("name") or "Folder",
+            "created_at": r["created_at"], "count": counts.get(r["id"], 0)} for r in rows]
+    return sorted(out, key=lambda f: f["name"].lower())
+
+
+def _unfiled_count(account_id: int) -> int:
+    with _connect() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM invoice_documents WHERE account_id=? AND expires_at>? "
+                                "AND folder_id IS NULL", (account_id, _now().isoformat())).fetchone()[0])
+
+
+def get_folder(account_id: int, folder_id: str | None) -> dict[str, Any] | None:
+    if not folder_id:
+        return None
+    return next((f for f in list_folders(account_id) if f["id"] == folder_id), None)
+
+
+def _check_unique(account_id: int, name: str, except_id: str | None = None) -> None:
+    for f in list_folders(account_id):
+        if f["id"] != except_id and f["name"].lower() == name.lower():
+            raise FolderError(f"You already have a folder called \"{f['name']}\".")
+
+
+def create_folder(account_id: int, name: Any) -> dict[str, Any]:
+    _fernet()
+    clean = _clean_folder_name(name)
+    if len(list_folders(account_id)) >= MAX_FOLDERS:
+        raise FolderError(f"You can have up to {MAX_FOLDERS} folders.")
+    _check_unique(account_id, clean)
+    folder_id = uuid.uuid4().hex
+    now = _now().isoformat()
+    with _connect() as conn:
+        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at) VALUES (?,?,?,?)",
+                     (folder_id, account_id, _enc({"name": clean}), now))
+    return {"id": folder_id, "name": clean, "created_at": now, "count": 0}
+
+
+def rename_folder(account_id: int, folder_id: str, name: Any) -> dict[str, Any] | None:
+    clean = _clean_folder_name(name)
+    if not get_folder(account_id, folder_id):
+        return None
+    _check_unique(account_id, clean, except_id=folder_id)
+    with _connect() as conn:
+        conn.execute("UPDATE folders SET name_enc=? WHERE id=? AND account_id=?",
+                     (_enc({"name": clean}), folder_id, account_id))
+    return get_folder(account_id, folder_id)
+
+
+def delete_folder(account_id: int, folder_id: str) -> int | None:
+    """Remove the folder; its invoices move to Unfiled (never deleted). Returns how many moved."""
+    if not get_folder(account_id, folder_id):
+        return None
+    from app.categories import forget_folder
+    with _connect() as conn:
+        moved = conn.execute("UPDATE invoice_documents SET folder_id=NULL WHERE account_id=? AND folder_id=?",
+                             (account_id, folder_id)).rowcount
+        conn.execute("DELETE FROM folders WHERE id=? AND account_id=?", (folder_id, account_id))
+    forget_folder(account_id, folder_id)
+    return int(moved)
+
+
+def move_documents(account_id: int, ids: Iterable[str], folder_id: str | None) -> int:
+    """Put these saved invoices in a folder (None = Unfiled). Invoices from one uploaded file
+    move together, so a bundle is never split across folders."""
+    if folder_id is not None and not get_folder(account_id, folder_id):
+        raise FolderError("That folder was not found. It may have been deleted.")
+    ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
+    if not ids:
+        return 0
+    marks = ",".join("?" for _ in ids)
+    with _connect() as conn:
+        groups = {_file_id(r) for r in conn.execute(
+            f"SELECT id, original_of FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))}
+        if not groups:
+            return 0
+        gm = ",".join("?" for _ in groups)
+        cur = conn.execute(
+            f"UPDATE invoice_documents SET folder_id=? WHERE account_id=? AND COALESCE(original_of, id) IN ({gm})",
+            (folder_id, account_id, *groups))
+    return int(cur.rowcount)
+
+
+def _with_folder_names(account_id: int, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if any(d.get("folder_id") for d in docs):
+        names = {f["id"]: f["name"] for f in list_folders(account_id)}
+    else:
+        names = {}
+    for d in docs:
+        d["folder_name"] = names.get(d.get("folder_id")) if d.get("folder_id") else None
+    return docs
+
+
+# --------------------------------------------------------------------------- read
+
+def _row_view(row) -> dict[str, Any]:
+    summary = _dec(row["summary_enc"]) or {}
+    return {
+        "id": row["id"], "status": row["status"], "source": row["source"], "pages": row["pages"],
+        "review_count": row["review_count"], "created_at": row["created_at"],
+        "completed_at": row["completed_at"], "expires_at": row["expires_at"], "error": row["error"],
+        # Only offer the original if its file is really there: originals are not in backups,
+        # so after a restore the database still lists files the disk no longer has.
+        "original": ({"type": row["original_type"], "bytes": row["original_bytes"]}
+                     if "original_type" in row.keys() and row["original_type"]
+                     and os.path.exists(_original_path(_file_id(row))) else None),
+        # Several invoices in one uploaded file: where this one is, and how many there were.
+        "page_start": summary.get("page_start"), "page_end": summary.get("page_end"),
+        "file_pages": summary.get("file_pages"), "bundle_index": summary.get("index"),
+        "bundle_count": summary.get("count"),
+        "original_first": summary.get("original_first"),
+        "job_id": row["job_id"] if "job_id" in row.keys() else None,
+        "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
+        "edited": summary.get("edited") or [],
+        "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
+        **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
+                                        "currency", "total", "subtotal", "tax", "needs_review",
+                                        "warnings", "line_items", "document_type", "source_type")},
+    }
+
+
+def list_documents(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
+                   date_from: str = "", date_to: str = "", folder: str = "", job: str = "", limit: int = 50,
+                   offset: int = 0) -> dict[str, Any]:
+    """Newest first. Filters run on the decrypted summaries of this account only.
+    ``folder``: "" = all, "unfiled" = in no folder, otherwise a folder id."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? ORDER BY created_at DESC",
+            (account_id, _now().isoformat())).fetchall()
+    items = _with_folder_names(account_id, [_row_view(r) for r in rows])
+    needle = q.strip().lower()
+
+    def keep(d: dict[str, Any]) -> bool:
+        if job and d.get("job_id") != job:
+            return False
+        if folder == "unfiled" and d["folder_id"]:
+            return False
+        if folder and folder != "unfiled" and d["folder_id"] != folder:
+            return False
+        if status and d["status"] != status:
+            return False
+        if review == "flagged" and not d["review_count"]:
+            return False
+        if review == "clear" and (d["review_count"] or d["status"] != "done"):
+            return False
+        if currency and (d.get("currency") or "").upper() != currency.upper():
+            return False
+        day = d.get("invoice_date") or d["created_at"][:10]
+        if date_from and day < date_from:
+            return False
+        if date_to and day > date_to:
+            return False
+        if needle:
+            hay = " ".join(str(d.get(k) or "") for k in ("supplier_name", "invoice_number", "filename", "total",
+                                                          "folder_name")).lower()
+            if needle not in hay:
+                return False
+        return True
+
+    filtered = [d for d in items if keep(d)]
+    limit = max(1, min(MAX_LIST, limit))
+    return {"total": len(filtered), "items": filtered[offset: offset + limit],
+            "currencies": sorted({d["currency"] for d in items if d.get("currency")})}
+
+
+def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    view = _with_folder_names(account_id, [_row_view(row)])[0]
+    view["result"] = _dec(row["result_enc"])
+    return view
+
+
+EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
+                   "discount", "shipping", "total")
+_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "total"}
+EDITABLE_LINE_FIELDS = ("description", "quantity", "unit_price", "line_total")
+
+
+def _clean_value(name: str, value: Any) -> str | None:
+    """Validate one corrected value. Empty means 'not on the invoice'. Raises ValueError with a
+    plain message the customer sees."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    text = str(value).strip()
+    if name in _AMOUNT_FIELDS or name in ("quantity", "unit_price", "line_total"):
+        from decimal import Decimal, InvalidOperation
+        import re
+        cleaned = re.sub(r"^(-?)\s*(?:US\$|N\$|\$|€|£|R)\s*", r"\1", text).replace(",", "").replace(" ", "")
+        try:
+            number = Decimal(cleaned)
+        except InvalidOperation:
+            raise ValueError(f"{name.replace('_', ' ').capitalize()} must be a number, for example 1234.56.")
+        if abs(number) >= Decimal("1e12"):
+            raise ValueError(f"{name.replace('_', ' ').capitalize()} is too large.")
+        return str(number) if name == "quantity" else str(number.quantize(Decimal("0.01")))
+    if name == "invoice_date":
+        try:
+            return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            raise ValueError("Invoice date must be a real date in the form YYYY-MM-DD.")
+    if name == "currency":
+        if not (len(text) == 3 and text.isalpha()):
+            raise ValueError("Currency must be a 3-letter code, for example USD or ZAR.")
+        return text.upper()
+    if len(text) > 300:
+        raise ValueError(f"{name.replace('_', ' ').capitalize()} is too long (300 characters at most).")
+    return text
+
+
+def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = None,
+                  line_items: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """The customer corrects extracted values. The first reading of every changed value is kept
+    (result.edits) so nothing is lost; a corrected field no longer needs review; summaries and
+    exports use the corrected values."""
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    result, summary = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
+    current = result.setdefault("fields", {})
+    edits = result.setdefault("edits", {})
+    review = set(result.get("fields_needing_review") or [])
+    when = _now().isoformat()
+    for name, value in (fields or {}).items():
+        if name not in EDITABLE_FIELDS:
+            raise ValueError(f"{name} cannot be edited.")
+        new = _clean_value(name, value)
+        old = current.get(name)
+        if new == old:
+            continue
+        first = edits.get(name, {}).get("original", old)
+        edits[name] = {"original": first, "value": new, "edited_at": when}
+        current[name] = new
+        review.discard(name)
+    lines = result.get("line_items") or []
+    for change in line_items or []:
+        target = next((i for i in lines if i.get("line_no") == change.get("line_no")), None)
+        if target is None:
+            raise ValueError("That line was not found on this invoice.")
+        for name in EDITABLE_LINE_FIELDS:
+            if name not in change:
+                continue
+            new = _clean_value(name, change[name])
+            if new == target.get(name):
+                continue
+            line_edits = target.setdefault("edits", {})
+            first = line_edits.get(name, {}).get("original", target.get(name))
+            line_edits[name] = {"original": first, "value": new, "edited_at": when}
+            target[name] = new
+            target["fields_needing_review"] = [f for f in (target.get("fields_needing_review") or []) if f != name]
+    if lines and not any(i.get("fields_needing_review") for i in lines):
+        review.discard("line_items")
+    result["fields_needing_review"] = sorted(review)
+    if "review_required" in result:
+        result["review_required"] = bool(review)
+    for key in ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax", "total"):
+        summary[key] = current.get(key)
+    summary["needs_review"] = sorted(review)
+    summary["edited"] = sorted(edits) + (["line_items"] if any(i.get("edits") for i in lines) else [])
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
+                     (_enc(summary), _enc(result), len(review), doc_id, account_id))
+    return get_document(account_id, doc_id)
+
+
+def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None) -> dict[str, Any] | None:
+    """The customer sets the category of an invoice (or of one line). Returns the updated document."""
+    from app.categories import BY_ID, DISCLAIMER
+    cat = BY_ID.get(category_id)
+    if cat is None:
+        raise ValueError("Unknown category.")
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    result, summary = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
+    lines = result.get("line_items") or []
+    if line_no is None:
+        block = {"category": cat.id, "name": cat.name, "schedule_c_line": cat.line, "status": "customer_set",
+                 "reason": "You set this category.", "disclaimer": DISCLAIMER}
+        if cat.note:
+            block["note"] = cat.note
+        result["tax_category"] = block
+        for item in lines:   # lines that followed the invoice keep following it
+            if (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
+                item["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "from_invoice"}
+        summary["tax_category"], summary["tax_category_status"] = cat.id, "customer_set"
+    else:
+        target = next((i for i in lines if i.get("line_no") == line_no), None)
+        if target is None:
+            raise ValueError("That line was not found on this invoice.")
+        target["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "customer_set"}
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=? AND account_id=?",
+                     (_enc(summary), _enc(result), doc_id, account_id))
+    return get_document(account_id, doc_id)
+
+
+def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
+    """All invoices saved from one uploaded file, in page order."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT * FROM invoice_documents WHERE account_id=? AND (id=? OR original_of=?) "
+                            "AND expires_at>?", (account_id, first_id, first_id, _now().isoformat())).fetchall()
+    docs = _with_folder_names(account_id, [_row_view(r) for r in rows])
+    return sorted(docs, key=lambda d: (d.get("page_start") or 0))
+
+
+def get_documents(account_id: int, ids: Iterable[str]) -> list[dict[str, Any]]:
+    out = []
+    for doc_id in list(dict.fromkeys(ids))[:MAX_LIST]:
+        doc = get_document(account_id, doc_id)
+        if doc and doc["status"] == "done":
+            out.append(doc)
+    return out
+
+
+# --------------------------------------------------------------------------- original files
+
+ORIGINAL_TYPES = {
+    ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".tif": "image/tiff", ".tiff": "image/tiff", ".bmp": "image/bmp",
+}
+
+
+def keep_originals() -> bool:
+    return os.getenv("KEEP_ORIGINAL_FILES", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def originals_dir() -> str:
+    from app.security import _db_path
+    return os.getenv("ORIGINALS_DIR") or os.path.join(os.path.dirname(os.path.abspath(_db_path())), "originals")
+
+
+def _file_id(row) -> str:
+    """The row whose id names the stored original (itself, or the first invoice of its file)."""
+    return (row["original_of"] if "original_of" in row.keys() and row["original_of"] else row["id"])
+
+
+def _original_path(doc_id: str) -> str:
+    if not doc_id or not all(c in "0123456789abcdef" for c in doc_id):
+        raise ValueError("bad document id")
+    return os.path.join(originals_dir(), doc_id + ".bin")
+
+
+def save_original(doc_id: str, data: bytes, filename: str) -> str | None:
+    """Encrypt and store the uploaded file. Returns None (and never fails the upload) when it
+    is switched off, the type is unknown, or the disk is too full (ORIGINALS_MIN_FREE_MB)."""
+    if not keep_originals() or not data:
+        return None
+    content_type = ORIGINAL_TYPES.get(os.path.splitext(filename)[1].lower())
+    if not content_type:
+        return None
+    folder = originals_dir()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    token = _originals_fernet().encrypt(data)
+    min_free = int(os.getenv("ORIGINALS_MIN_FREE_MB", "200")) * 1024 * 1024
+    if shutil.disk_usage(folder).free - len(token) < min_free:
+        return "disk_full"
+    path = _original_path(doc_id)
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(token)
+    os.replace(tmp, path)
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET original_type=?, original_bytes=? WHERE id=? OR original_of=?",
+                     (content_type, len(data), doc_id, doc_id))
+    return "saved"
+
+
+def load_original(account_id: int, doc_id: str) -> tuple[bytes, str, str] | None:
+    """(data, content_type, filename) for this account's document, or None."""
+    with _connect() as conn:
+        row = conn.execute("SELECT id, original_of, original_type, summary_enc FROM invoice_documents "
+                           "WHERE id=? AND account_id=? AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row or not row["original_type"]:
+        return None
+    try:
+        with open(_original_path(_file_id(row)), "rb") as fh:
+            data = _originals_fernet().decrypt(fh.read())
+    except (OSError, ValueError, InvalidToken):
+        return None
+    filename = (_dec(row["summary_enc"]) or {}).get("filename") or "invoice"
+    return data, row["original_type"], filename
+
+
+def remove_original_files(doc_ids: Iterable[str]) -> int:
+    removed = 0
+    for doc_id in doc_ids:
+        try:
+            os.remove(_original_path(doc_id))
+            removed += 1
+        except (OSError, ValueError):
+            pass
+    return removed
+
+
+def sweep_orphan_originals() -> int:
+    """Delete stored originals whose result no longer exists (crash, account deletion, expiry)."""
+    folder = originals_dir()
+    if not os.path.isdir(folder):
+        return 0
+    with _connect() as conn:
+        live = {_file_id(r) for r in conn.execute(
+            "SELECT id, original_of FROM invoice_documents WHERE original_type IS NOT NULL")}
+    stale = []
+    for name in os.listdir(folder):
+        doc_id = name.split(".", 1)[0]
+        if doc_id not in live:
+            stale.append(doc_id)
+            if name.endswith(".tmp"):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+    return remove_original_files(stale)
+
+
+# --------------------------------------------------------------------------- delete and retention
+
+def _unneeded_files(conn, file_ids: set[str]) -> list[str]:
+    """Of these stored originals, the ones no remaining row points at (safe to delete)."""
+    if not file_ids:
+        return []
+    marks = ",".join("?" for _ in file_ids)
+    still = {r["f"] for r in conn.execute(
+        f"SELECT COALESCE(original_of, id) AS f FROM invoice_documents WHERE COALESCE(original_of, id) IN ({marks})",
+        tuple(file_ids))}
+    return sorted(file_ids - still)
+
+
+def delete_documents(account_id: int, ids: Iterable[str] | None = None) -> int:
+    """Delete some (ids) or all (ids=None) of this account's saved results."""
+    with _connect() as conn:
+        if ids is None:
+            files = {_file_id(r) for r in conn.execute(
+                "SELECT id, original_of FROM invoice_documents WHERE account_id=?", (account_id,))}
+            cur = conn.execute("DELETE FROM invoice_documents WHERE account_id=?", (account_id,))
+        else:
+            ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
+            if not ids:
+                return 0
+            marks = ",".join("?" for _ in ids)
+            files = {_file_id(r) for r in conn.execute(
+                f"SELECT id, original_of FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))}
+            cur = conn.execute(f"DELETE FROM invoice_documents WHERE account_id=? AND id IN ({marks})", (account_id, *ids))
+        # One file can serve several invoices from the same upload: keep it while any of them remain.
+        gone = _unneeded_files(conn, files)
+    remove_original_files(gone)
+    return int(cur.rowcount)
+
+
+def purge_expired() -> dict[str, int]:
+    """Delete results past their retention date, plus expired sessions and email links."""
+    now = _now().isoformat()
+    with _connect() as conn:
+        expired_files = {_file_id(r) for r in conn.execute(
+            "SELECT id, original_of FROM invoice_documents WHERE expires_at<=?", (now,))}
+        docs = conn.execute("DELETE FROM invoice_documents WHERE expires_at<=?", (now,)).rowcount
+        expired = _unneeded_files(conn, expired_files)
+        sessions = conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,)).rowcount
+        tokens = conn.execute("DELETE FROM email_tokens WHERE expires_at<=?", (now,)).rowcount
+        # Raw usage rows are only needed for the current period and recent history:
+        # keep 400 days so the table cannot grow forever.
+        conn.execute("DELETE FROM api_usage WHERE used_at<?", ((_now() - timedelta(days=400)).isoformat(),))
+        # A crash mid-processing must not leave a record stuck at 'processing' forever.
+        stale = (_now() - timedelta(minutes=15)).isoformat()
+        conn.execute("UPDATE invoice_documents SET status='failed', error='Processing did not finish.' "
+                     "WHERE status='processing' AND created_at<?", (stale,))
+    originals = remove_original_files(expired) + sweep_orphan_originals()
+    return {"results": int(docs), "sessions": int(sessions), "email_links": int(tokens), "original_files": originals}
+
+
+# --------------------------------------------------------------------------- export
+
+# New columns are added at the END so spreadsheets and imports built on the old layout keep working.
+_CSV_FIELDS = ["filename", "supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
+               "total", "needs_review", "document_type", "processed_at", "delete_after", "id",
+               "tax_category", "schedule_c_line", "tax_category_status", "tax_category_note", "edited_fields",
+               "folder"]
+_ITEM_FIELDS = ["invoice_id", "filename", "supplier_name", "invoice_number", "line_no", "description", "sku",
+                "quantity", "unit_of_measure", "unit_price", "line_total", "needs_review",
+                "tax_category", "schedule_c_line", "tax_category_status", "folder"]
+_CATEGORY_NOTE = "Suggested category, not tax advice. Confirm with your tax professional."
+
+
+def _cat_name(category_id: str | None) -> str:
+    from app.categories import BY_ID
+    return BY_ID[category_id].name if category_id in BY_ID else ""
+
+
+def _safe(value: Any) -> str:
+    """Stop spreadsheet formula injection: text starting with = + - @ is prefixed with '."""
+    text = "" if value is None else (", ".join(value) if isinstance(value, list) else str(value))
+    if text and text[0] in "=+-@\t\r" and not _looks_numeric(text):
+        return "'" + text
+    return text
+
+
+def _looks_numeric(text: str) -> bool:
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def export_csv(docs: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(_CSV_FIELDS)
+    for d in docs:
+        f = (d.get("result") or {}).get("fields") or {}
+        tc = (d.get("result") or {}).get("tax_category") or {}
+        w.writerow([_safe(v) for v in [d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
+                    f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
+                    d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
+                    _cat_name(tc.get("category")), tc.get("schedule_c_line"), tc.get("status"),
+                    _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]])
+    return buf.getvalue()
+
+
+def export_items_csv(docs: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(_ITEM_FIELDS)
+    for d in docs:
+        res = d.get("result") or {}
+        f = res.get("fields") or {}
+        for item in res.get("line_items") or []:
+            w.writerow([_safe(v) for v in [d.get("id"), d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
+                        item.get("line_no"), item.get("description"), item.get("sku"), item.get("quantity"),
+                        item.get("unit_of_measure"), item.get("unit_price"), item.get("line_total"),
+                        item.get("fields_needing_review") or [],
+                        _cat_name((item.get("tax_category") or {}).get("category")),
+                        (item.get("tax_category") or {}).get("schedule_c_line"),
+                        (item.get("tax_category") or {}).get("status"), d.get("folder_name")]])
+    return buf.getvalue()
+
+
+def export_json(docs: list[dict[str, Any]]) -> str:
+    return json.dumps({"exported_at": _now().isoformat(), "count": len(docs), "invoices": [
+        {"id": d["id"], "filename": d.get("filename"), "folder": d.get("folder_name"), "processed_at": d.get("completed_at"),
+         "delete_after": d.get("expires_at"), "result": d.get("result")} for d in docs]}, indent=2, default=str)
