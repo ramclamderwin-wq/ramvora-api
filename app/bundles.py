@@ -8,6 +8,9 @@ and the file is cut into invoices where a new one clearly starts:
   "(continued)" or "Page 2 of 3" always continue the current invoice.
 * A page with no number, or the same number, continues the current invoice. This keeps
   multi-page invoices (totals on the last page) in one piece.
+* Till receipts (fuel stops, shops) are one per page: once a receipt has shown its total,
+  the next page starts a new document, and a receipt from another shop (or after an
+  unreadable page) does too, even when no invoice number could be read.
 * When the signals disagree (the same number on two pages that each carry their own,
   different total; or a "continued" page with a different number) the file is NOT cut:
   it stays one result, marked as possibly holding several invoices, for a person to check.
@@ -20,6 +23,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from app.receipts import is_receipt
 
 _CONTINUED = re.compile(r"\(\s*continued\s*\)|\bcontinued\s+from\b|\bcont(?:inued|'d|\.)\s+(?:from\s+)?(?:page|p\.)", re.I)
 _PAGE_OF = re.compile(r"\bpage\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
@@ -36,6 +41,8 @@ class PageFacts:
     continued: bool
     page_of: tuple[int, int] | None
     statement: bool
+    receipt: bool = False   # a till receipt (fuel stop, shop): one per page, finished once it shows a total
+    blank: bool = False     # nothing readable on the page
 
 
 @dataclass
@@ -68,6 +75,9 @@ def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFac
         continued=bool(_CONTINUED.search(text)) or bool(page_of and int(page_of.group(1)) > 1),
         page_of=(int(page_of.group(1)), int(page_of.group(2))) if page_of else None,
         statement=is_statement or bool(_STATEMENT.search(text)),
+        receipt=is_receipt(text),
+        blank=not (fields.get("invoice_number") or fields.get("supplier_name") or fields.get("invoice_date")
+                   or fields.get("total")),
     )
 
 
@@ -82,7 +92,10 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
     current = facts[0]
     current_number = current.number
     totals_in_current = [current.total] if current.total else []
+    text_on = [bool(t.strip()) for t in page_texts]
+    current_blank = current.blank
     for i, f in enumerate(facts[1:], start=1):
+        receipt_done = bool(current.receipt and totals_in_current)
         new_number = bool(f.number and f.number != current_number)
         if f.statement and not current.statement:
             # A statement after an invoice is a separate document.
@@ -99,6 +112,14 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
                 reasons.append(f"page {i + 1} says it continues the previous page but shows another invoice number")
         elif new_number and (f.has_header or f.total):
             new = True
+        elif receipt_done and text_on[i]:
+            # A till receipt that already showed its total is finished: the next page is another
+            # document (photos of several receipts scanned into one PDF), unless it says it continues.
+            new = True
+        elif f.receipt and (f.has_header or f.total) and (current_blank or (
+                f.supplier and current.supplier and f.supplier.lower() != current.supplier.lower())):
+            # A receipt from another shop, or one after an unreadable page, starts its own document.
+            new = True
         elif f.page_of and f.page_of[0] == 1 and (f.has_header or f.total) and totals_in_current:
             # "Page 1 of N" after a finished invoice: a new document even without a readable number.
             new = True
@@ -112,7 +133,9 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
             starts.append(i)
             current, current_number = f, f.number
             totals_in_current = [f.total] if f.total else []
+            current_blank = f.blank
         else:
+            current_blank = current_blank and f.blank
             if f.number and not current_number:
                 current_number = f.number
             if f.total:

@@ -19,6 +19,7 @@ from typing import Any
 from datetime import datetime, timezone, timedelta
 
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 import pytesseract
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -70,12 +71,17 @@ def _is_upload_path(path: str) -> bool:
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "50"))  # owner decision 2026-12-02 (scanned pages stay at MAX_OCR_PAGES)
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
-MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "5"))
+MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "15"))  # was 5; owner request 2026-12-02 (11-page receipt scan)
+PDF_SCAN_MAX_SCALE = float(os.getenv("PDF_SCAN_MAX_SCALE", "4.17"))  # 300 dpi
 OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "30"))
 # One wall-clock budget per upload covering EVERY OCR pass (pages, photo clean-up
 # versions, fallbacks). Each Tesseract call gets only the time that is left, and
 # Tesseract runs as a child process that pytesseract kills when its time is up.
 OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "30"))
+# A PDF with several scanned pages gets more time: each extra scanned page adds this much, up to
+# the maximum. Each page gets a fair share, so one hard page cannot use up the others' time.
+OCR_SECONDS_PER_EXTRA_PAGE = float(os.getenv("OCR_SECONDS_PER_EXTRA_PAGE", "20"))
+OCR_MAX_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_MAX_REQUEST_BUDGET_SECONDS", "240"))
 # Very large images are scaled down before OCR (faster, bounded memory). 12 MP keeps
 # an A4 page at about 340 dpi, more than OCR needs.
 OCR_MAX_PIXELS = int(os.getenv("OCR_MAX_PIXELS", "12000000"))
@@ -575,6 +581,13 @@ class _OcrInfo:
         self.word_conf: dict[str, float] = {}   # token -> lowest OCR confidence it was read with
         self.readings: dict[str, dict[str, float]] = {}
         self.page_texts: list[str] | None = None   # text of each PDF page, for finding invoice boundaries
+        self.failed_pages: set[int] = set()        # 1-based scanned pages that ran out of time (not read)
+        self.budget_seconds: float | None = None   # this upload's time budget (more for multi-page scans)
+
+
+def _budget_seconds() -> float:
+    info = getattr(_OCR_DEADLINE, "info", None)
+    return getattr(info, "budget_seconds", None) or OCR_REQUEST_BUDGET_SECONDS
 
 
 def _ocr_info() -> _OcrInfo:
@@ -586,7 +599,7 @@ def _ocr_info() -> _OcrInfo:
 
 def _budget_exhausted() -> HTTPException:
     _ocr_info().budget_hit = True
-    return HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+    return HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=_budget_seconds()))
 
 
 def _ocr_remaining() -> float | None:
@@ -704,6 +717,26 @@ def _ocr_image(image: Image.Image) -> str:
         raise HTTPException(status_code=500, detail="OCR processing failed.") from exc
 
 
+def _scan_scale(page, width: float, height: float) -> float:
+    """Render a scanned page at the resolution it was scanned at (at least 144 dpi, at most 300 dpi).
+
+    Phone scans (CamScanner etc.) are stored at about 200-250 dpi; rendering them at 144 dpi threw
+    away a third of the detail on small receipt print (owner test, 2026-12-02).
+    """
+    scale = 2.0
+    try:
+        for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=1):
+            px_w, _px_h = obj.get_px_size()
+            left, _bottom, right, _top = obj.get_bounds()
+            if right - left > 1:
+                scale = max(scale, px_w / (right - left))
+    except Exception:  # an unusual image object must never fail the upload: keep the old scale
+        return 2.0
+    scale = min(scale, PDF_SCAN_MAX_SCALE)
+    fits = (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5
+    return max(2.0, min(scale, fits))
+
+
 def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
     """Text layer per page; image-only pages are rendered (inside the PDFium lock) and OCR'd outside it."""
     pages: list[str | Image.Image] = []
@@ -745,7 +778,7 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
                         if estimated_pixels > MAX_PDF_PAGE_PIXELS:
                             raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
                         _require_tesseract()
-                        bitmap = page.render(scale=2)
+                        bitmap = page.render(scale=_scan_scale(page, width, height))
                         try:
                             if bitmap.width * bitmap.height > MAX_PDF_PAGE_PIXELS:
                                 raise HTTPException(status_code=413, detail="A PDF page exceeds the OCR pixel limit.")
@@ -768,15 +801,41 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
         # PDFium is closed and unlocked; OCR the image-only pages.
         chunks: list[str] = []
         used_ocr = False
-        for item in pages:
+        scans = sum(1 for item in pages if not isinstance(item, str))
+        info = _ocr_info()
+        whole_at = getattr(_OCR_DEADLINE, "at", None)
+        if whole_at is not None and scans > 1:
+            extra = min(OCR_SECONDS_PER_EXTRA_PAGE * (scans - 1),
+                        max(0.0, OCR_MAX_REQUEST_BUDGET_SECONDS - OCR_REQUEST_BUDGET_SECONDS))
+            whole_at += extra
+            info.budget_seconds = OCR_REQUEST_BUDGET_SECONDS + extra
+        left = scans
+        for number, item in enumerate(pages, start=1):
             if isinstance(item, str):
                 chunks.append(item)
-            else:
+                continue
+            used_ocr = True
+            if whole_at is None or scans == 1:
+                _OCR_DEADLINE.at = whole_at
                 chunks.append(_ocr_image(item))
-                used_ocr = True
-        info = getattr(_OCR_DEADLINE, "info", None)
-        if info is not None:
-            info.page_texts = list(chunks)
+                left -= 1
+                continue
+            # Fair share of what is left, so each later page still gets its turn.
+            now = time.monotonic()
+            _OCR_DEADLINE.at = min(whole_at, now + max(0.0, whole_at - now) / left)
+            left -= 1
+            try:
+                chunks.append(_ocr_image(item))
+            except HTTPException as exc:
+                if exc.status_code != 408:
+                    raise
+                # This page ran out of its time: it is reported as not readable (and not charged),
+                # the other pages are still read.
+                info.failed_pages.add(number)
+                chunks.append("")
+            finally:
+                _OCR_DEADLINE.at = whole_at
+        info.page_texts = list(chunks)
         return "\n".join(chunks), used_ocr, page_count
     finally:
         for item in pages:
@@ -847,11 +906,28 @@ def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, b
     return text, True, 1, "image"
 
 
-def _find_invoices(page_texts: list[str] | None) -> Split:
-    """Where each invoice starts in a PDF (QA addendum 9). Images and 1-page files: one invoice."""
+def _find_invoices(page_texts: list[str] | None, failed: set[int] | None = None) -> Split:
+    """Where each invoice starts in a PDF (QA addendum 9). Images and 1-page files: one invoice.
+
+    A scanned page that could not be read in time is its own entry (reported as not readable),
+    never silently merged into the invoice before it."""
     if not page_texts or len(page_texts) < 2:
         return Split([(1, 1)])
-    return split_pages(page_texts, extract_invoice_fields)
+    split = split_pages(page_texts, extract_invoice_fields)
+    if failed and not split.uncertain:
+        ranges: list[tuple[int, int]] = []
+        for start, end in split.ranges:
+            run = start
+            for page in range(start, end + 1):
+                if page in failed:
+                    if run < page:
+                        ranges.append((run, page - 1))
+                    ranges.append((page, page))
+                    run = page + 1
+            if run <= end:
+                ranges.append((run, end))
+        split = Split(ranges, split.uncertain, split.reasons)
+    return split
 
 
 def _unreadable_detail(info: _OcrInfo) -> str:
@@ -868,7 +944,7 @@ def _check_readable(result: dict[str, Any], ocr_used: bool, info: _OcrInfo) -> N
     """Never "200 with nothing": an OCR reading with no invoice details is refused, not billed."""
     if ocr_used and not _fields_found(result):
         if info.budget_hit:
-            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=_budget_seconds()))
         raise HTTPException(status_code=422, detail=_unreadable_detail(info))
 
 
@@ -917,8 +993,11 @@ def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, oc
         entry: dict[str, Any] = {"index": index, "page_start": start, "page_end": end, "pages": end - start + 1}
         if ocr_used and not _fields_found(part):
             unreadable += end - start + 1
-            entry.update({"status": "unreadable", "error": "No invoice details could be read on "
-                          + _pages_label(start, end) + ". These pages were not charged."})
+            timed_out = any(p in info.failed_pages for p in range(start, end + 1))
+            entry.update({"status": "unreadable", "error": (
+                "Reading " + _pages_label(start, end) + " took longer than its share of the time limit, so it was "
+                "not read. Upload it again on its own. Not charged." if timed_out else
+                "No invoice details could be read on " + _pages_label(start, end) + ". These pages were not charged.")})
         else:
             _finish_result(part, ocr_used, info)
             entry.update({"status": "ok", **part})
@@ -926,7 +1005,7 @@ def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, oc
     readable = [e for e in invoices if e["status"] == "ok"]
     if not readable:
         if info.budget_hit:
-            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+            raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=_budget_seconds()))
         raise HTTPException(status_code=422, detail=_unreadable_detail(info))
     first = readable[0]
     result = {k: v for k, v in first.items() if k not in ("index", "page_start", "page_end", "pages", "status")}
@@ -1075,9 +1154,9 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
                 _FILE_JOBS_BY_KEY.pop(key_id, None)
         if not text.strip():
             if info.budget_hit:
-                raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=OCR_REQUEST_BUDGET_SECONDS))
+                raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=_budget_seconds()))
             raise HTTPException(status_code=422, detail="No readable text was found. Try a clearer scan or higher-resolution photo.")
-        split = await run_in_threadpool(_find_invoices, info.page_texts)
+        split = await run_in_threadpool(_find_invoices, info.page_texts, info.failed_pages)
         if not split.multiple:
             result = await run_in_threadpool(extractor, text)
             _check_readable(result, ocr_used, info)

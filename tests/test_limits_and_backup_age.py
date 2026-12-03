@@ -1,5 +1,5 @@
 """Owner decisions of 2026-12-02: backups kept at most 90 days; uploads up to 25 MB and 50 PDF
-pages (scanned pages stay at 5). Each test failed before (12-month backups, 15 MB, 20 pages)."""
+pages (scanned pages: 15 since 2026-12-03). Each test failed before (12-month backups, 15 MB, 20 pages)."""
 from __future__ import annotations
 
 import io
@@ -32,7 +32,7 @@ def test_the_newest_backup_is_kept_even_if_old(tmp_path):
 
 def test_fifty_page_text_pdf_is_accepted_and_51_refused(api):
     main, c, h, _ = api
-    assert main.MAX_PDF_PAGES == 50 and main.MAX_OCR_PAGES == 5
+    assert main.MAX_PDF_PAGES == 50 and main.MAX_OCR_PAGES == 15
     page = invoice("Acme Supplies LLC", "INV-9", "2026-03-15", "10.00", "1.50", "11.50", "USD")
     first, rest = page, [["Acme Supplies LLC   INVOICE INV-9 (continued)", f"Line {n}   1   1.00", f"Page {n + 2} of 50"] for n in range(49)]
     r = send(c, h, pdf(first, *rest))

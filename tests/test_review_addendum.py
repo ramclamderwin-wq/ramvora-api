@@ -179,17 +179,18 @@ def test_hsts_only_over_https(tmp_path, monkeypatch):
         assert "strict-transport-security" not in c.get("/health").headers
 
 
-def test_scanned_pdf_over_five_ocr_pages_is_refused_and_not_charged(api, monkeypatch):
-    """Addendum D: confirm the 5-scanned-page limit (blank pages have no text layer, so each needs OCR)."""
+def test_scanned_pdf_over_the_ocr_page_limit_is_refused_and_not_charged(api, monkeypatch):
+    """Addendum D: confirm the scanned-page limit (5, raised to 15 on 2026-12-03; blank pages have no
+    text layer, so each needs OCR)."""
     import app.main as main
     from reportlab.pdfgen import canvas
     client, headers, _ = api
     monkeypatch.setattr(main, "_require_tesseract", lambda: None)
     monkeypatch.setattr(main, "words_from_image", lambda *a, **k: [])
     buf = io.BytesIO(); c = canvas.Canvas(buf, pagesize=(200, 200))
-    for _ in range(6):
+    for _ in range(main.MAX_OCR_PAGES + 1):
         c.showPage()
     c.save()
     r = client.post("/v1/extract-file", headers=headers, files={"file": ("scan.pdf", buf.getvalue(), "application/pdf")})
-    assert r.status_code == 413 and "5-page OCR limit" in r.text and "No pages were charged" in r.text
+    assert r.status_code == 413 and f"{main.MAX_OCR_PAGES}-page OCR limit" in r.text and "No pages were charged" in r.text
     assert client.get("/v1/usage", headers=headers).json()["used"] == 0

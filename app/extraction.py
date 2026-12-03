@@ -966,6 +966,17 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         if total is not None:
             loose_fields.add("total")
 
+    # Till and fuel receipts (owner request 2026-12-02): shop from the header or logo, the
+    # "INVOICE#" under the card lines, dates glued to ticket numbers, the total the receipt agrees on.
+    from app.receipts import receipt_fix
+    receipt = receipt_fix(text, lines, supplier=supplier, invoice_number=invoice_number, invoice_date=invoice_date,
+                          subtotal=subtotal, tax=tax, total=total)
+    if receipt:
+        supplier, invoice_number, invoice_date = receipt.supplier, receipt.invoice_number, receipt.invoice_date
+        subtotal, total, tax = receipt.subtotal, receipt.total, receipt.tax
+        if "total" in receipt.review:
+            loose_fields.discard("total")
+
     currency = None
     currency_inferred = False
     # Prefer an explicit code/symbol attached to a monetary amount over
@@ -1057,6 +1068,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     warnings: list[str] = []
     if fx_note:
         warnings.append(fx_note)
+    if receipt:
+        warnings.extend(receipt.notes)
     if not supplier:
         warnings.append("Supplier name was not confidently identified.")
     if not invoice_number:
@@ -1079,6 +1092,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                      if fields[name] is None}
     if currency_inferred:
         review_fields.add("currency")
+    if receipt:
+        review_fields |= receipt.review
     if multi_currency:
         review_fields.add("currency")
         warnings.append(f"More than one currency appears on this document; {currency} was taken from the total. Confirm it.")

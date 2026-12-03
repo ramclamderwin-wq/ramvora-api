@@ -68,6 +68,11 @@ read on its own. A new invoice starts on a page with a different invoice or cred
 number; pages marked "continued" or "Page 2 of 3", and pages with the same number, stay with
 the invoice before them, so multi-page invoices are not split.
 
+Till receipts (fuel stops, shops) photographed or scanned one per page are each read as their
+own document, even when no invoice number can be read: once a receipt has shown its total,
+the next page starts a new one. If one scanned page takes too long to read, only that page
+is marked unreadable (and not charged); the other pages are still returned.
+
 ```json
 {
   "fields": { "invoice_number": "IN0096554", "total": "31798.39", "...": "..." },
@@ -145,9 +150,16 @@ does not classify goods. At most 500 line items are returned per document.
 |---|---|
 | Upload size | 25 MB |
 | PDF pages | 50 per file |
-| Scanned (image) pages per PDF | 5 |
+| Scanned (image) pages per PDF | 15 |
 | Pasted text | 200,000 characters |
 | Billing unit | 1 page per PDF page, image or text request |
 
 Hard photos (shadows, stamps, small text) get extra reading passes and can take a few
-seconds longer.
+seconds longer. A PDF with several scanned pages gets extra time for each page (20 seconds per
+extra page, up to 4 minutes in all). Scanned pages are read at the resolution they were
+scanned at, so phone scans (CamScanner and similar) keep their detail.
+
+Receipts: the shop's name is taken from the receipt header, not from the buyer, driver or card
+lines; "per gallon" fuel-tax lines are not counted as tax; and the total is checked against the
+subtotal plus tax, the item lines and the card payment. A total that cannot be cross-checked,
+or a handwritten page, is flagged for review rather than guessed.
