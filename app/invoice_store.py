@@ -190,6 +190,42 @@ def add_bundle_document(first_id: str, result: dict[str, Any] | None, filename: 
     return doc_id
 
 
+def add_job_document(job, result: dict[str, Any] | None, filename: str, pages: int,
+                     bundle: dict[str, Any], error: str | None = None) -> str:
+    """One invoice found in a large file read in the background (app/jobs.py).
+    It keeps only its own pages as its original, so it is a row of its own (no original_of)."""
+    doc_id = uuid.uuid4().hex
+    now = _now()
+    expires = (now + timedelta(days=retention_days())).isoformat()
+    if result is None:
+        summary = {"filename": filename, **bundle}
+        with _connect() as conn:
+            conn.execute(
+                """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,created_at,completed_at,
+                   expires_at,summary_enc,error,folder_id,job_id) VALUES (?,?,?, 'web', 'failed', ?,?,?,?,?,?,?,?)""",
+                (doc_id, job["account_id"], job["user_id"], pages, now.isoformat(), now.isoformat(), expires,
+                 _enc(summary), (error or "Processing failed.")[:300], job["folder_id"], job["id"]))
+        return doc_id
+    summary = {**summarise({**result, "_bundle": bundle}, filename), "original_first": bundle.get("original_first")}
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO invoice_documents(id,account_id,user_id,source,status,pages,review_count,created_at,
+               completed_at,expires_at,summary_enc,result_enc,folder_id,job_id) VALUES (?,?,?, 'web', 'done', ?,?,?,?,?,?,?,?,?)""",
+            (doc_id, job["account_id"], job["user_id"], pages, len(summary["needs_review"]), now.isoformat(),
+             now.isoformat(), expires, _enc(summary), _enc(result), job["folder_id"], job["id"]))
+    return doc_id
+
+
+def set_job_count(job_id: str) -> None:
+    """When a large file is finished, every invoice from it learns how many there were in all."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT id, summary_enc FROM invoice_documents WHERE job_id=?", (job_id,)).fetchall()
+        for row in rows:
+            summary = _dec(row["summary_enc"]) or {}
+            summary["count"] = len(rows)
+            conn.execute("UPDATE invoice_documents SET summary_enc=? WHERE id=?", (_enc(summary), row["id"]))
+
+
 def fail_document(doc_id: str, message: str) -> None:
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET status='failed', completed_at=?, error=? WHERE id=?",
@@ -336,6 +372,8 @@ def _row_view(row) -> dict[str, Any]:
         "page_start": summary.get("page_start"), "page_end": summary.get("page_end"),
         "file_pages": summary.get("file_pages"), "bundle_index": summary.get("index"),
         "bundle_count": summary.get("count"),
+        "original_first": summary.get("original_first"),
+        "job_id": row["job_id"] if "job_id" in row.keys() else None,
         "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
         "edited": summary.get("edited") or [],
         "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
@@ -346,7 +384,7 @@ def _row_view(row) -> dict[str, Any]:
 
 
 def list_documents(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
-                   date_from: str = "", date_to: str = "", folder: str = "", limit: int = 50,
+                   date_from: str = "", date_to: str = "", folder: str = "", job: str = "", limit: int = 50,
                    offset: int = 0) -> dict[str, Any]:
     """Newest first. Filters run on the decrypted summaries of this account only.
     ``folder``: "" = all, "unfiled" = in no folder, otherwise a folder id."""
@@ -358,6 +396,8 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
     needle = q.strip().lower()
 
     def keep(d: dict[str, Any]) -> bool:
+        if job and d.get("job_id") != job:
+            return False
         if folder == "unfiled" and d["folder_id"]:
             return False
         if folder and folder != "unfiled" and d["folder_id"] != folder:

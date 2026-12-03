@@ -128,6 +128,7 @@ measure, unit price, line total, origin and `hs_code_as_printed` only when print
 - `MAX_PDF_PAGES`: maximum PDF pages (default 50).
 - `MAX_IMAGE_PIXELS`: maximum image pixels (default 25 million).
 - `MAX_PDF_PAGE_PIXELS`: maximum rasterized pixels per scanned PDF page (default 16 million).
+- `MAX_JOB_PAGES` (500), `MAX_JOB_UPLOAD_BYTES` (200 MB), `MAX_ACTIVE_JOBS_PER_ACCOUNT` (3): large PDFs read in the background (`app/jobs.py`, `POST /v1/invoices/jobs`). `JOB_PAGE_SECONDS` (90) is the time limit per page, `JOB_SLICE_PAGES` (5) the pages per turn before another file, `JOBS_MIN_FREE_MB` (300) the free disk space always kept, `JOB_RESULT_DAYS` (7) how long API results are kept, `JOBS_DIR` where the encrypted files wait (default: `jobs/` next to the database). `JOBS_WORKER=off` disables the background worker.
 - `MAX_OCR_PAGES`: maximum pages requiring OCR in one PDF (default 15; each extra scanned page adds `OCR_SECONDS_PER_EXTRA_PAGE` (20) seconds to the time limit, up to `OCR_MAX_REQUEST_BUDGET_SECONDS` (240)).
 - `OCR_TIMEOUT_SECONDS`: upper limit for any single Tesseract call (default 30 seconds).
 - `OCR_REQUEST_BUDGET_SECONDS`: one time budget for the whole upload, shared by every OCR pass and page (default 30). When it runs out the Tesseract process is stopped and the request ends with `408`; no pages are charged.

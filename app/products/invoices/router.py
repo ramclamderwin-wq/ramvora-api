@@ -13,9 +13,10 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from app.platform import product_access
+from app.platform import ApiError, product_access
 
 PRODUCT_ID = "invoices"
 router = APIRouter()
@@ -75,6 +76,51 @@ async def commercial_invoice_file(file: UploadFile = File(...), key_record: dict
     return await core._extract_upload(file, key_record, core._commercial_invoice_result, PRODUCT_ID)
 
 
+async def create_job(file: UploadFile = File(...), key_record: dict[str, Any] = Depends(_write)) -> dict[str, Any]:
+    """Send a large PDF (up to 500 pages / 200 MB) to be read in the background.
+
+    Answers at once with the job id; check ``GET /v1/invoices/jobs/{id}`` for progress and
+    results (invoices appear as they are found). All pages are reserved up front; pages that
+    cannot be read, or are left after a cancel, are given back. Results are kept 7 days.
+    """
+    from app import jobs
+    core = _core()
+    core._record_request(key_record, PRODUCT_ID)
+    name = (file.filename or "upload.pdf")
+    if not name.lower().endswith(".pdf"):
+        raise ApiError(415, "unsupported_file", "Background reading is for PDF files. Send images to extract-file.", PRODUCT_ID)
+    try:
+        job = await run_in_threadpool(jobs.create_job, key_record, file.file, name, kind="api", product_id=PRODUCT_ID)
+    except jobs.JobError as exc:
+        raise ApiError(exc.status, exc.code, exc.message, PRODUCT_ID) from exc
+    job["status_url"] = f"/v1/invoices/jobs/{job['id']}"
+    return job
+
+
+def get_job(job_id: str, key_record: dict[str, Any] = Depends(_read)) -> dict[str, Any]:
+    """Progress of a background file, and every invoice found so far (``invoices``)."""
+    from app import jobs
+    row = jobs.get_job(int(key_record["id"]), job_id)
+    if row is None:
+        raise ApiError(404, "not_found", "No such job for this account.", PRODUCT_ID)
+    return jobs.view(row, with_results=True)
+
+
+def list_jobs(key_record: dict[str, Any] = Depends(_read)) -> dict[str, Any]:
+    """Your recent background files (newest first)."""
+    from app import jobs
+    return {"items": jobs.list_jobs(int(key_record["id"]))}
+
+
+def cancel_job(job_id: str, key_record: dict[str, Any] = Depends(_write)) -> dict[str, Any]:
+    """Stop reading a background file. Invoices already found are kept; unread pages are given back."""
+    from app import jobs
+    job = jobs.cancel_job(int(key_record["id"]), job_id)
+    if job is None:
+        raise ApiError(404, "not_found", "No such job for this account.", PRODUCT_ID)
+    return job
+
+
 def usage(key_record: dict[str, Any] = Depends(_read)) -> dict[str, Any]:
     """Pages used this billing period for RAMVORA Invoices."""
     from app.platform import quota_for
@@ -89,6 +135,10 @@ router.post("/extract-file", summary="Extract invoice fields from a PDF or image
 router.post("/commercial-invoice/extract-text", summary="Line items and trade terms from text (beta)")(commercial_invoice_text)
 router.post("/commercial-invoice/extract-file", summary="Line items and trade terms from a PDF or image (beta)")(commercial_invoice_file)
 router.get("/usage", summary="Invoices usage this billing period")(usage)
+router.post("/jobs", status_code=202, summary="Read a large PDF in the background")(create_job)
+router.get("/jobs", summary="List background files")(list_jobs)
+router.get("/jobs/{job_id}", summary="Progress and results of a background file")(get_job)
+router.delete("/jobs/{job_id}", summary="Cancel a background file")(cancel_job)
 
 # Original paths, unchanged for existing integrations (marked deprecated in the reference).
 legacy_router.post("/v1/extract-text", deprecated=True, summary="Legacy path of /v1/invoices/extract-text")(extract_text)

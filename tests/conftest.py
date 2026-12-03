@@ -30,6 +30,9 @@ def isolated_database(tmp_path, monkeypatch):
     rows from earlier runs can make later runs fail.
     """
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "default-test.db"))
+    # Background files are processed by calling app.jobs.run_until_idle() in tests, never
+    # by a thread racing the test.
+    monkeypatch.setenv("JOBS_WORKER", "off")
 
 
 @pytest.fixture(autouse=True)

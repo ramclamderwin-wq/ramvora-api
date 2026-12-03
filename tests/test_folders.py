@@ -184,7 +184,7 @@ def test_an_existing_database_upgrades_and_old_invoices_are_unfiled(env):
     from app.security import init_db
     init_db()
     with sqlite3.connect(db) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 8
     assert c.get(f"/web/api/invoices/{doc['id']}").json()["folder_id"] is None
     assert listing(c, folder="unfiled")["total"] == 1
     a = folder(c, "Smith Bakery")

@@ -289,6 +289,13 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     folder_id = folder_id.strip() or None
     if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    if (file.filename or "").lower().endswith(".pdf"):
+        # A PDF over the page limits is read in the background instead of being refused.
+        from fastapi.concurrency import run_in_threadpool
+        head = await file.read(core.MAX_UPLOAD_BYTES + 1)
+        await file.seek(0)
+        if len(head) <= core.MAX_UPLOAD_BYTES and await run_in_threadpool(core._needs_background, head):
+            return {"job": await _start_job(file, folder_id, me)}
     try:
         doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload",
                                               folder_id)
@@ -350,6 +357,50 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     return doc
 
 
+async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession") -> dict[str, Any]:
+    from fastapi.concurrency import run_in_threadpool
+    from app import jobs
+    from app.main import _record_request
+    _record_request(me.account, default_product().id)
+    try:
+        return await run_in_threadpool(jobs.create_job, me.account, file.file, file.filename or "upload.pdf",
+                                       kind="web", product_id=default_product().id, user_id=int(me.user["id"]),
+                                       folder_id=folder_id)
+    except jobs.JobError as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
+    except invoice_store.StorageNotConfigured as exc:
+        raise ApiError(503, "unavailable", "Uploads are temporarily unavailable. Please try again later.") from exc
+
+
+@router.post("/jobs")
+async def upload_large_file(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
+                            me: WebSession = Depends(current)) -> dict[str, Any]:
+    """A large PDF (up to 500 pages / 200 MB), read in the background."""
+    from app.main import enforce_account_access
+    enforce_account_access(me.account)
+    folder_id = folder_id.strip() or None
+    if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise ApiError(415, "unsupported_file", "Large files must be PDFs. Photos can be uploaded the normal way.")
+    return {"job": await _start_job(file, folder_id, me)}
+
+
+@router.get("/jobs")
+def list_large_files(me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import jobs
+    return {"items": jobs.list_jobs(int(me.account["id"]))}
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_large_file(job_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import jobs
+    job = jobs.cancel_job(int(me.account["id"]), job_id)
+    if job is None:
+        raise ApiError(404, "not_found", "That file was not found.")
+    return {"job": job}
+
+
 @router.get("/invoices")
 def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_length=100),
                   status: str = Query("", pattern="^(|processing|done|failed)$"),
@@ -357,9 +408,11 @@ def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_leng
                   date_from: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                   date_to: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                   folder: str = Query("", pattern="^(|unfiled|[0-9a-f]{32})$"),
+                  job: str = Query("", pattern="^(|[0-9a-f]{32})$"),
                   limit: int = Query(25, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
     return invoice_store.list_documents(int(me.account["id"]), q=q, status=status, review=review, currency=currency,
-                                        date_from=date_from, date_to=date_to, folder=folder, limit=limit, offset=offset)
+                                        date_from=date_from, date_to=date_to, folder=folder, job=job,
+                                        limit=limit, offset=offset)
 
 
 # --------------------------------------------------------------------------- folders

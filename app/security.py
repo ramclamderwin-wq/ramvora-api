@@ -17,10 +17,11 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 8  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
+SCHEMA_VERSION = 9  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
 # v6: several invoices from one uploaded file share one stored original (original_of);
 # v7: supplier_categories (a customer's tax-category choice per supplier, keyed by a hash);
 # v8: folders (encrypted names) and invoice_documents.folder_id
+# v9: background_jobs (large files read in the background), their pages and results
 # Statuses that versions <= 0.3.0 wrote into subscription_status for holds.
 LEGACY_HOLD_STATUSES = ("refunded", "refund_review", "disputed")
 # Subscription statuses that grant API access (past_due only within grace).
@@ -225,6 +226,28 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_folders_account ON folders(account_id)")
     if "folder_id" not in doc_cols:
         conn.execute("ALTER TABLE invoice_documents ADD COLUMN folder_id TEXT")  # NULL = Unfiled
+    # v9: large scanned files read in the background (app/jobs.py). The file itself is stored
+    # encrypted on disk; page texts and results are encrypted like saved invoices.
+    conn.execute("""CREATE TABLE IF NOT EXISTS background_jobs (
+        id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, user_id INTEGER, source TEXT NOT NULL,
+        product_id TEXT NOT NULL, folder_id TEXT, status TEXT NOT NULL, filename_enc TEXT NOT NULL,
+        file_bytes INTEGER NOT NULL DEFAULT 0, pages_total INTEGER NOT NULL, pages_read INTEGER NOT NULL DEFAULT 0,
+        finalized_through INTEGER NOT NULL DEFAULT 0, invoices INTEGER NOT NULL DEFAULT 0,
+        unreadable INTEGER NOT NULL DEFAULT 0, pages_charged INTEGER NOT NULL DEFAULT 0,
+        pages_released INTEGER NOT NULL DEFAULT 0, reservation_id TEXT, error TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+        lease_until TEXT, expires_at TEXT NOT NULL,
+        FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_account ON background_jobs(account_id, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON background_jobs(status, updated_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS background_job_pages (
+        job_id TEXT NOT NULL, page_no INTEGER NOT NULL, text_enc TEXT NOT NULL,
+        scanned INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job_id, page_no))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS background_job_results (
+        job_id TEXT NOT NULL, idx INTEGER NOT NULL, page_start INTEGER NOT NULL, page_end INTEGER NOT NULL,
+        status TEXT NOT NULL, doc_id TEXT, result_enc TEXT, error TEXT, PRIMARY KEY(job_id, idx))""")
+    if "job_id" not in doc_cols:
+        conn.execute("ALTER TABLE invoice_documents ADD COLUMN job_id TEXT")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account
@@ -749,6 +772,13 @@ def delete_customer_local_data(key_id: int) -> int:
         conn.execute(f"DELETE FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM supplier_categories WHERE account_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM folders WHERE account_id IN ({placeholders})", key_ids)
+        job_ids = [r["id"] for r in conn.execute(
+            f"SELECT id FROM background_jobs WHERE account_id IN ({placeholders})", key_ids).fetchall()]
+        if job_ids:
+            jph = ",".join("?" for _ in job_ids)
+            conn.execute(f"DELETE FROM background_job_pages WHERE job_id IN ({jph})", job_ids)
+            conn.execute(f"DELETE FROM background_job_results WHERE job_id IN ({jph})", job_ids)
+            conn.execute(f"DELETE FROM background_jobs WHERE id IN ({jph})", job_ids)
         user_ids = [int(r["id"]) for r in conn.execute(
             f"SELECT id FROM users WHERE account_id IN ({placeholders})", key_ids).fetchall()]
         if user_ids:
@@ -760,6 +790,8 @@ def delete_customer_local_data(key_id: int) -> int:
         deleted = int(cursor.rowcount)
     from app.invoice_store import remove_original_files  # local import: invoice_store imports this module
     remove_original_files(doc_ids)
+    from app.jobs import remove_job_files  # local import, same reason
+    remove_job_files(job_ids)
     return deleted
 
 

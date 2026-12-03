@@ -51,6 +51,7 @@ class Split:
     ranges: list[tuple[int, int]]
     uncertain: bool = False          # looks like several invoices but was not cut
     reasons: list[str] = field(default_factory=list)
+    flag_pages: list[int] = field(default_factory=list)   # 1-based pages behind each reason
 
     @property
     def multiple(self) -> bool:
@@ -81,13 +82,19 @@ def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFac
     )
 
 
-def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]]) -> Split:
-    """Decide where each invoice starts. One page (or none) is always one invoice."""
+def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]], *,
+                keep_whole_when_unsure: bool = True) -> Split:
+    """Decide where each invoice starts. One page (or none) is always one invoice.
+
+    ``keep_whole_when_unsure=False`` (very large files read in the background): never fall back
+    to one result for the whole file; cut where the file clearly changes and report the pages
+    that looked uncertain in ``flag_pages`` so those invoices are marked for review."""
     if len(page_texts) <= 1:
         return Split([(1, max(1, len(page_texts)))])
     facts = [page_facts(t, extractor) for t in page_texts]
     starts = [0]
     reasons: list[str] = []
+    flag_pages: list[int] = []
     uncertain = False
     current = facts[0]
     current_number = current.number
@@ -109,6 +116,7 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
             new = False
             if new_number and current_number:
                 uncertain = True
+                flag_pages.append(i + 1)
                 reasons.append(f"page {i + 1} says it continues the previous page but shows another invoice number")
         elif new_number and (f.has_header or f.total):
             new = True
@@ -127,6 +135,7 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
             new = False
             if f.total and totals_in_current and f.total not in totals_in_current and f.has_header:
                 uncertain = True
+                flag_pages.append(i + 1)
                 reasons.append(f"page {i + 1} has its own header and a different total "
                                f"but {'the same' if f.number else 'no'} invoice number")
         if new:
@@ -140,8 +149,9 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
                 current_number = f.number
             if f.total:
                 totals_in_current.append(f.total)
-    if uncertain:
-        # Do not guess: keep the file whole and ask a person to check it.
-        return Split([(1, len(page_texts))], uncertain=True, reasons=reasons)
     bounds = starts + [len(page_texts)]
-    return Split([(bounds[k] + 1, bounds[k + 1]) for k in range(len(starts))])
+    ranges = [(bounds[k] + 1, bounds[k + 1]) for k in range(len(starts))]
+    if uncertain and keep_whole_when_unsure:
+        # Do not guess: keep the file whole and ask a person to check it.
+        return Split([(1, len(page_texts))], uncertain=True, reasons=reasons, flag_pages=flag_pages)
+    return Split(ranges, uncertain=uncertain, reasons=reasons, flag_pages=flag_pages)

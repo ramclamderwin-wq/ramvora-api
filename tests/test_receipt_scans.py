@@ -206,3 +206,20 @@ def test_one_slow_page_does_not_fail_the_whole_file(api, monkeypatch):
     assert [i["status"] for i in inv] == ["ok", "unreadable", "ok"]
     assert "share of the time limit" in inv[1]["error"] and "Not charged" in inv[1]["error"]
     assert used(key) == 2
+
+
+def test_a_noisy_page_with_only_a_stray_dollar_sign_is_not_an_invoice(api, monkeypatch):
+    """QA sample Q21: page 1 is scanner noise, page 2 the invoice. A stray "$" in the noise was read
+    as a currency, page 1 counted as an invoice, and its empty fields replaced the real ones."""
+    import app.main as main
+    _m, client, headers, key = api
+    monkeypatch.setattr(main, "_require_tesseract", lambda: None)
+    pages = iter(["e\nse » .\n$ 4 ' ' . . ?\n. ' a .", NO_NUMBER.replace("SHELL", "SHELL\nInvoice No: 77120")])
+    monkeypatch.setattr(main, "_ocr_image", lambda image, *a, **k: next(pages))
+    r = client.post("/v1/extract-file", headers=headers,
+                    files={"file": ("scan.pdf", _scan_pdf(2, size=(400, 560)), "application/pdf")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [i["status"] for i in body["invoices"]] == ["unreadable", "ok"]
+    assert body["fields"]["invoice_number"] == "77120" and body["fields"]["total"] == "318.18"
+    assert used(key) == 1

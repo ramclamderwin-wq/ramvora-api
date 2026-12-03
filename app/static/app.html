@@ -268,7 +268,8 @@ function dropzone(compact) {
     ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
     ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
     svg("upload"), h("strong", {}, "Drop as many invoices as you like, or click to choose"),
-    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"));
+    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
+    h("span", {class: "muted small"}, "Bigger PDFs (up to 500 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
   return h("div", {class: "grid", style: "gap:12px"}, uploadFolderPicker(), zone, input, queue);
 }
@@ -287,10 +288,27 @@ async function process(files, queue) {
     status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
     const fd = new FormData(); fd.append("file", files[i]);
     if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
+    const isPdf = /\.pdf$/i.test(files[i].name);
+    if (files[i].size > BIG_FILE_MAX) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, `This file is ${size(files[i].size)}. Files can be up to 200 MB: split it and try again.`));
+      continue;
+    }
+    if (!isPdf && files[i].size > SMALL_FILE_MAX) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
+      continue;
+    }
     try {
-      const doc = await api("/web/api/invoices", {method: "POST", body: fd});
+      if (isPdf && files[i].size > SMALL_FILE_MAX) status.textContent = "Uploading large file";
+      const doc = await api(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", {method: "POST", body: fd});
       sp.classList.add("hidden");
-      if (doc.bundle && doc.bundle.length > 1) {
+      if (doc.job) {
+        // Too big to read while you wait: it is read in the background (see "Large files" below).
+        status.className = "badge info"; status.textContent = `Reading in the background · ${fmt(doc.job.pages_total)} pages`;
+        item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Invoices appear in your history as they are found. You can leave this page; we'll email you when it's done."));
+        refreshJobs();
+      } else if (doc.bundle && doc.bundle.length > 1) {
         // Several invoices in one file: one saved result per invoice.
         status.className = "badge warn"; status.textContent = `Done · ${doc.bundle.length} invoices found in this file`;
         doc.bundle.forEach(b => item.append(b.status === "done"
@@ -309,21 +327,63 @@ async function process(files, queue) {
   await loadMe();
 }
 
+const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;
+const JOB_WORDS = {queued: "Waiting its turn", running: "Reading", done: "Finished", cancelled: "Cancelled", failed: "Stopped"};
+let JOBS_BOX = null, JOBS_TIMER = null;
+function showJobInvoices(job) { FILTERS = {...NO_FILTERS(), job: job.id, job_name: job.filename}; location.hash = "#invoices"; route(); }
+function jobRow(j) {
+  const active = j.status === "queued" || j.status === "running";
+  const pct = j.pages_total ? Math.round(100 * j.pages_read / j.pages_total) : 0;
+  const mins = Math.max(1, Math.round((j.estimated_seconds_left || 0) / 60));
+  const line = active ? `${fmt(j.pages_read)} of ${fmt(j.pages_total)} pages read · ${fmt(j.invoices_found)} invoices found so far · about ${mins} min left`
+    : `${fmt(j.pages_total)} pages · ${fmt(j.invoices_found)} invoices found` + (j.unreadable ? ` · ${fmt(j.unreadable)} not readable (not charged)` : "") + ` · ${fmt(j.pages_charged)} pages charged`;
+  const cancel = h("button", {class: "btn light small", onclick: async () => {
+    if (!confirmBox(`Stop reading "${j.filename}"? Invoices already found are kept; pages not read yet are not charged.`)) return;
+    try { await api(`/web/api/jobs/${j.id}/cancel`, {method: "POST"}); toast("Stopped."); refreshJobs(); } catch (e) { toast(e.message); } }}, "Stop");
+  return h("div", {class: "qitem", style: "flex-wrap:wrap"},
+    h("span", {class: "name"}, j.filename),
+    h("span", {class: "badge " + (j.status === "done" ? "ok" : active ? "info" : "warn")}, JOB_WORDS[j.status] || j.status),
+    h("div", {class: "meter", style: "flex-basis:100%"}, h("span", {style: `width:${pct}%`})),
+    h("span", {class: "muted small", style: "flex-basis:100%"}, line),
+    j.error ? h("span", {class: "muted small", style: "flex-basis:100%"}, j.error) : null,
+    h("div", {class: "row"}, j.invoices_found || j.unreadable ? h("button", {class: "btn light small", onclick: () => showJobInvoices(j)}, "Show these invoices") : null,
+      active ? cancel : null));
+}
+async function refreshJobs() {
+  if (!JOBS_BOX || !document.body.contains(JOBS_BOX)) { clearTimeout(JOBS_TIMER); return; }
+  let data;
+  try { data = await api("/web/api/jobs"); } catch (e) { return; }
+  const recent = data.items.slice(0, 8);
+  JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
+  JOBS_BOX.replaceChildren(...recent.map(jobRow));
+  clearTimeout(JOBS_TIMER);
+  if (recent.some(j => j.status === "queued" || j.status === "running")) JOBS_TIMER = setTimeout(refreshJobs, 5000);
+}
+function jobsCard() {
+  JOBS_BOX = h("div", {class: "queue"});
+  setTimeout(refreshJobs, 0);
+  return h("div", {class: "card hidden"}, h("h2", {}, "Large files"),
+    h("p", {class: "muted"}, "Big PDFs are read a few pages at a time in the background. Each invoice appears in your history as soon as it is found. You can close this page; we'll email you when a file is finished."),
+    JOBS_BOX);
+}
+
 VIEWS.upload = async () => (await loadFolders(), [
   holdBanner(), limitBanner(),
   h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted. A PDF with several invoices is split into one result per invoice."), dropzone(false)),
+  jobsCard(),
   h("div", {class: "grid g3"},
     h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
     h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your invoice and its result are saved encrypted for " + ME.storage.retention_days + " days so you can look at them again, then deleted automatically. Delete them sooner at any time.")),
     h("div", {class: "card"}, h("h2", {}, "Always review"), h("p", {class: "muted"}, "RAMVORA never invents values. Check flagged fields against the original before you rely on them."))),
 ]);
 
-const NO_FILTERS = () => ({q: "", status: "", review: "", currency: "", date_from: "", date_to: "", folder: "", offset: 0});
+const NO_FILTERS = () => ({q: "", status: "", review: "", currency: "", date_from: "", date_to: "", folder: "", job: "", job_name: "", offset: 0});
 let FILTERS = NO_FILTERS();
 VIEWS.invoices = async () => {
   await loadFolders();
   if (FILTERS.folder && FILTERS.folder !== "unfiled" && !folderName(FILTERS.folder)) FILTERS.folder = "";
-  const params = new URLSearchParams({...FILTERS, limit: 25});
+  const {job_name: _jobName, ...query} = FILTERS;
+  const params = new URLSearchParams({...query, limit: 25});
   const data = await api("/web/api/invoices?" + params);
   const sel = new Set();
   const countLabel = h("span", {class: "muted small"}, "Select invoices to move, export or delete");
@@ -355,9 +415,11 @@ VIEWS.invoices = async () => {
     h("div", {class: "row"}, h("button", {class: "btn light", onclick: () => { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); }}, "Search"),
       h("button", {class: "btn light", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Clear")));
   const showFolder = !FILTERS.folder && FOLDERS.items.length > 0;  // a single folder's view doesn't need the column
-  const table = data.items.length ? invoiceTable(data.items, true, sel, updateSel, showFolder) : (FILTERS.q || FILTERS.status || FILTERS.review || FILTERS.currency || FILTERS.date_from || FILTERS.folder ? h("div", {class: "empty"}, FILTERS.folder ? "No invoices in this folder match. Pick it under \"Save to folder\" on the Upload page to add some." : "No invoices match these filters.") : emptyState("No invoices yet", "Upload an invoice and it appears here for " + ME.storage.retention_days + " days."));
+  const table = data.items.length ? invoiceTable(data.items, true, sel, updateSel, showFolder) : (FILTERS.q || FILTERS.status || FILTERS.review || FILTERS.currency || FILTERS.date_from || FILTERS.folder || FILTERS.job ? h("div", {class: "empty"}, FILTERS.job ? "No invoices from this file yet. They appear here as they are found." : FILTERS.folder ? "No invoices in this folder match. Pick it under \"Save to folder\" on the Upload page to add some." : "No invoices match these filters.") : emptyState("No invoices yet", "Upload an invoice and it appears here for " + ME.storage.retention_days + " days."));
   const pages = Math.ceil(data.total / 25), page = Math.floor(FILTERS.offset / 25) + 1;
   return [
+    FILTERS.job ? h("div", {class: "banner info"}, h("span", {}, "Showing the invoices found in ", h("strong", {}, FILTERS.job_name || "one large file"), "."),
+      h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices")) : null,
     foldersCard(),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
@@ -439,7 +501,7 @@ function catSelect(current, onchange, label) {
 function lineItemsCard(d, items, itemTable, footer) {
   const box = h("div", {class: "card grid", style: "gap:12px"});
   const view = () => box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Line items"),
-    items.length ? h("button", {class: "btn light small", onclick: edit}, "Edit lines") : null), itemTable, footer);
+    items.length ? h("button", {class: "btn light small", onclick: edit}, "Edit lines") : null), ...[itemTable, footer].filter(Boolean));
   const edit = () => {
     const rows = items.map(it => ({it, el: Object.fromEntries(["description", "quantity", "unit_price", "line_total"].map(k =>
       [k, h("input", {value: it[k] ?? "", "aria-label": `${k.replace("_", " ")} for line ${it.line_no}`, maxlength: k === "description" ? "300" : "30"})]))}));
@@ -574,9 +636,11 @@ function originalCard(d) {
   if (!d.original) return h("div", {class: "card"}, h("h2", {}, "Original invoice"),
     h("p", {class: "muted"}, "The original file was not kept for this result (it was processed before originals were saved, or storage was full)."));
   const isPdf = d.original.type === "application/pdf";
-  const pages = isPdf ? Math.max(1, Number(d.file_pages || d.pages) || 1) : 1;
+  // An invoice from a large file keeps only its own pages; otherwise the original is the whole file.
+  const own = Boolean(d.original_first);
+  const pages = isPdf ? Math.max(1, own ? Number(d.pages) || 1 : Number(d.file_pages || d.pages) || 1) : 1;
   // For one invoice out of a multi-invoice file, open the preview on its own first page.
-  let page = Math.min(pages, Math.max(1, Number(d.page_start) || 1));
+  let page = own ? 1 : Math.min(pages, Math.max(1, Number(d.page_start) || 1));
   const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
   const img = h("img", {class: "original", src: src(), alt: `Original invoice, page ${page}`, loading: "lazy"});
   const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");

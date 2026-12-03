@@ -144,13 +144,56 @@ The commercial-invoice endpoints add `seller`, `buyer`, `incoterm` and a `line_i
 equal the line total, or the row is flagged. HS codes are copied only when printed; RAMVORA
 does not classify goods. At most 500 line items are returned per document.
 
+# Large files (read in the background)
+
+A PDF too big to read while you wait (more than 50 pages, more than 15 scanned pages, or more
+than 25 MB) can be sent to be read in the background: up to **500 pages and 200 MB**.
+
+- **Website:** just upload it the normal way. It moves to the "Large files" list on the Upload
+  page with a progress bar, and each invoice appears in your history as soon as it is found.
+  You can leave the page; you get an email when the file is finished.
+- **API:** send it to `POST /v1/invoices/jobs` (same `file` field as `extract-file`). The answer
+  comes at once (`202`) with an `id`; check `GET /v1/invoices/jobs/{id}` for progress and for
+  every invoice found so far (`invoices`, same layout as a multi-invoice result).
+  `DELETE /v1/invoices/jobs/{id}` stops it. `GET /v1/invoices/jobs` lists your recent files.
+
+```json
+{
+  "id": "7f0c...", "status": "running", "pages_total": 120, "pages_read": 45,
+  "invoices_found": 44, "unreadable": 1, "pages_charged": 44, "estimated_seconds_left": 600,
+  "invoices": [
+    { "index": 1, "page_start": 1, "page_end": 1, "status": "ok", "fields": { "...": "..." } },
+    { "index": 2, "page_start": 2, "page_end": 2, "status": "unreadable",
+      "error": "No invoice details could be read on page 2. Not charged." }
+  ]
+}
+```
+
+How it works and what it costs:
+
+- All pages are reserved when the file is accepted, so it never stops halfway for lack of
+  pages. If you don't have enough pages left this month, the file is refused before anything
+  is read. Pages that can't be read, and pages left after you stop a file, are given back.
+- Each page is read on its own, with its own time limit (90 seconds). The file is cut into
+  invoices exactly as a normal upload would be; an invoice is saved as soon as the next one
+  has clearly started.
+- Normal uploads always come first, and several large files take turns, a few pages each.
+  Speed depends on the scans: about 7 seconds a scanned page on the current server, so 100
+  pages take roughly 12 minutes.
+- If the server restarts, the file continues where it stopped.
+- The file is stored encrypted while it is being read and deleted when it is finished or
+  stopped. On the website, each invoice keeps its own pages as its original (90 days, like
+  every saved result). API results are kept 7 days after the file is finished.
+- At most 3 large files per account at a time (waiting or being read).
+
 # Limits
 
 | Limit | Value |
 |---|---|
 | Upload size | 25 MB |
 | PDF pages | 50 per file |
-| Scanned (image) pages per PDF | 15 |
+| Scanned (image) pages per PDF | 15 (larger files: read in the background) |
+| Large files read in the background | 500 pages, 200 MB, 3 at a time |
 | Pasted text | 200,000 characters |
 | Billing unit | 1 page per PDF page, image or text request |
 

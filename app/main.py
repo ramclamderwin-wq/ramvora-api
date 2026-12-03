@@ -64,12 +64,18 @@ MAX_JSON_BODY_BYTES = int(os.getenv("MAX_JSON_BODY_BYTES", str(1024 * 1024)))
 _UPLOAD_PATHS = {"/v1/extract-file", "/v1/extract-pdf"}
 
 
+def _is_job_upload_path(path: str) -> bool:
+    """Large files read in the background get their own, larger body limit (app/jobs.py)."""
+    return path in ("/v1/invoices/jobs", "/web/api/jobs")
+
+
 def _is_upload_path(path: str) -> bool:
     """File-upload routes get the large body limit: legacy paths and any product's */extract-file."""
     return (path in _UPLOAD_PATHS or path == "/web/api/invoices"
             or (path.startswith("/v1/") and path.endswith("/extract-file")))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "50"))  # owner decision 2026-12-02 (scanned pages stay at MAX_OCR_PAGES)
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))
+JOBS_API_HINT = "POST /v1/invoices/jobs"  # large files: read in the background (app/jobs.py)
 MAX_PDF_PAGE_PIXELS = int(os.getenv("MAX_PDF_PAGE_PIXELS", "16000000"))
 MAX_OCR_PAGES = int(os.getenv("MAX_OCR_PAGES", "15"))  # was 5; owner request 2026-12-02 (11-page receipt scan)
 PDF_SCAN_MAX_SCALE = float(os.getenv("PDF_SCAN_MAX_SCALE", "4.17"))  # 300 dpi
@@ -124,7 +130,12 @@ async def _backup_scheduler() -> None:
 async def _retention_scheduler() -> None:
     """Delete saved results past their 90-day retention (and expired sessions/links) every hour."""
     from app.invoice_store import purge_expired
+    from app.jobs import purge as purge_jobs
     while True:
+        try:
+            await run_in_threadpool(purge_jobs)
+        except Exception:
+            logger.exception("job_purge_failed")
         try:
             counts = await run_in_threadpool(purge_expired)
             if any(counts.values()):
@@ -138,12 +149,15 @@ async def _retention_scheduler() -> None:
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     init_db()
+    from app import jobs
+    jobs.start_worker()   # large files read in the background; continues any file left mid-way
     tasks = [asyncio.create_task(_retention_scheduler())]
     if os.getenv("BACKUP_ENABLED", "").lower() in {"1", "true", "yes"}:
         tasks.append(asyncio.create_task(_backup_scheduler()))
     try:
         yield
     finally:
+        jobs.stop_worker()
         for task in tasks:
             task.cancel()
 
@@ -189,6 +203,9 @@ class UploadBodySizeLimitMiddleware:
 
         if path == "/v1/billing/webhook":
             body_limit = MAX_WEBHOOK_BODY_BYTES
+        elif _is_job_upload_path(path or "") and scope.get("method") == "POST":
+            from app.jobs import MAX_JOB_UPLOAD_BYTES
+            body_limit = MAX_JOB_UPLOAD_BYTES + 128 * 1024
         elif _is_upload_path(path or ""):
             body_limit = self.max_bytes
         else:
@@ -531,7 +548,9 @@ def _preflight_page_count(data: bytes, suffix: str) -> int:
         if page_count < 1:
             raise HTTPException(status_code=400, detail="The uploaded PDF contains no pages.")
         if page_count > MAX_PDF_PAGES:
-            raise HTTPException(status_code=413, detail=f"PDF exceeds the {MAX_PDF_PAGES}-page limit.")
+            raise HTTPException(status_code=413, detail=(
+                f"PDF exceeds the {MAX_PDF_PAGES}-page limit. Send it to {JOBS_API_HINT} "
+                "to read it in the background."))
         return page_count
 
     try:
@@ -546,6 +565,40 @@ def _preflight_page_count(data: bytes, suffix: str) -> int:
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise HTTPException(status_code=400, detail="The uploaded image is invalid, unsafe, or unreadable.") from exc
     return 1
+
+
+def _needs_background(data: bytes) -> bool:
+    """A PDF too big to read while the customer waits (over the page or scanned-page limit)."""
+    if not data.startswith(b"%PDF"):
+        return False
+    with _PDFIUM_LOCK:
+        try:
+            document = pdfium.PdfDocument(data)
+        except Exception:
+            return False          # the normal path reports the bad file
+        try:
+            pages = len(document)
+            if pages > MAX_PDF_PAGES:
+                return True
+            if pages <= MAX_OCR_PAGES:
+                return False
+            scanned = 0
+            for index in range(pages):
+                page = document[index]
+                try:
+                    text_page = page.get_textpage()
+                    try:
+                        if len(text_page.get_text_bounded().strip()) < 20:
+                            scanned += 1
+                    finally:
+                        text_page.close()
+                finally:
+                    page.close()
+                if scanned > MAX_OCR_PAGES:
+                    return True
+            return False
+        finally:
+            document.close()
 
 
 def _require_tesseract() -> None:
@@ -737,6 +790,46 @@ def _scan_scale(page, width: float, height: float) -> float:
     return max(2.0, min(scale, fits))
 
 
+def _page_text_layer(page) -> str:
+    """The page's own text (layout-aware), or "" when it is an image-only (scanned) page.
+    The caller holds _PDFIUM_LOCK."""
+    text_page = page.get_textpage()
+    try:
+        page_text = text_page.get_text_bounded().strip()
+        if len(page_text) >= 20:
+            layout_text = reconstruct(words_from_pdf_page(text_page, page.get_size()[1]))
+            page_text = layout_text.strip() or page_text
+    finally:
+        text_page.close()
+    return page_text if len(page_text) >= 20 else ""
+
+
+def _render_scan(page) -> Image.Image:
+    """A scanned page as a grayscale image for OCR (independent of PDFium's buffer).
+    The caller holds _PDFIUM_LOCK."""
+    width, height = page.get_size()
+    estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
+    if estimated_pixels > MAX_PDF_PAGE_PIXELS:
+        raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
+    _require_tesseract()
+    bitmap = page.render(scale=_scan_scale(page, width, height))
+    try:
+        if bitmap.width * bitmap.height > MAX_PDF_PAGE_PIXELS:
+            raise HTTPException(status_code=413, detail="A PDF page exceeds the OCR pixel limit.")
+        view = bitmap.to_pil()
+        try:
+            # Own copy in grayscale: independent of PDFium's buffer, a third of the memory.
+            return view.convert("L")
+        finally:
+            view.close()
+    finally:
+        # The rendered bitmap owns the backing buffer; close it
+        # only after the PIL view has been released.
+        if hasattr(bitmap, "warn_on_close"):
+            bitmap.warn_on_close = False
+        bitmap.close()
+
+
 def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
     """Text layer per page; image-only pages are rendered (inside the PDFium lock) and OCR'd outside it."""
     pages: list[str | Image.Image] = []
@@ -749,20 +842,15 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
             try:
                 page_count = len(document)
                 if page_count > MAX_PDF_PAGES:
-                    raise HTTPException(status_code=413, detail=f"PDF exceeds the {MAX_PDF_PAGES}-page limit.")
+                    raise HTTPException(status_code=413, detail=(
+                        f"PDF exceeds the {MAX_PDF_PAGES}-page limit. Send it to {JOBS_API_HINT} "
+                        "to read it in the background."))
                 ocr_pages = 0
                 for page_index in range(page_count):
                     page = document[page_index]
                     try:
-                        text_page = page.get_textpage()
-                        try:
-                            page_text = text_page.get_text_bounded().strip()
-                            if len(page_text) >= 20:
-                                layout_text = reconstruct(words_from_pdf_page(text_page, page.get_size()[1]))
-                                page_text = layout_text.strip() or page_text
-                        finally:
-                            text_page.close()
-                        if len(page_text) >= 20:
+                        page_text = _page_text_layer(page)
+                        if page_text:
                             pages.append(page_text)
                             continue
                         ocr_pages += 1
@@ -771,29 +859,10 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
                                 status_code=413,
                                 detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
                                         f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
-                                        f"{MAX_PDF_PAGES} pages. Split the file and try again. No pages were charged."),
+                                        f"{MAX_PDF_PAGES} pages. Split the file and try again, or send it to "
+                                        f"{JOBS_API_HINT} to read it in the background. No pages were charged."),
                             )
-                        width, height = page.get_size()
-                        estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
-                        if estimated_pixels > MAX_PDF_PAGE_PIXELS:
-                            raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
-                        _require_tesseract()
-                        bitmap = page.render(scale=_scan_scale(page, width, height))
-                        try:
-                            if bitmap.width * bitmap.height > MAX_PDF_PAGE_PIXELS:
-                                raise HTTPException(status_code=413, detail="A PDF page exceeds the OCR pixel limit.")
-                            view = bitmap.to_pil()
-                            try:
-                                # Own copy in grayscale: independent of PDFium's buffer, a third of the memory.
-                                pages.append(view.convert("L"))
-                            finally:
-                                view.close()
-                        finally:
-                            # The rendered bitmap owns the backing buffer; close it
-                            # only after the PIL view has been released.
-                            if hasattr(bitmap, "warn_on_close"):
-                                bitmap.warn_on_close = False
-                            bitmap.close()
+                        pages.append(_render_scan(page))
                     finally:
                         page.close()
             finally:
@@ -861,6 +930,16 @@ def _process_file(data: bytes, suffix: str, filename: str) -> tuple[str, bool, i
 
 PARTIAL_WARNING = ("Reading stopped at the time limit; the result may be incomplete. "
                    "No pages were charged for this file.")
+
+
+def _details_found(result: dict[str, Any]) -> int:
+    """Invoice details read from an OCR'd page: supplier, number, date, amounts or line items.
+
+    A currency on its own is not enough: a stray "$" in a noisy scan made an unreadable page
+    count as an invoice (QA sample Q21, found 2026-12-03)."""
+    fields = result.get("fields") or {}
+    found = sum(v is not None for k, v in fields.items() if k != "currency")
+    return found + len(result.get("line_items") or [])
 
 
 def _fields_found(result: dict[str, Any]) -> int:
@@ -942,7 +1021,7 @@ def _unreadable_detail(info: _OcrInfo) -> str:
 
 def _check_readable(result: dict[str, Any], ocr_used: bool, info: _OcrInfo) -> None:
     """Never "200 with nothing": an OCR reading with no invoice details is refused, not billed."""
-    if ocr_used and not _fields_found(result):
+    if ocr_used and not _details_found(result):
         if info.budget_hit:
             raise HTTPException(status_code=408, detail=_BUDGET_MESSAGE.format(s=_budget_seconds()))
         raise HTTPException(status_code=422, detail=_unreadable_detail(info))
@@ -991,7 +1070,7 @@ def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, oc
     for index, (start, end) in enumerate(split.ranges, start=1):
         part = extractor("\n".join(page_texts[start - 1:end]))
         entry: dict[str, Any] = {"index": index, "page_start": start, "page_end": end, "pages": end - start + 1}
-        if ocr_used and not _fields_found(part):
+        if ocr_used and not _details_found(part):
             unreadable += end - start + 1
             timed_out = any(p in info.failed_pages for p in range(start, end + 1))
             entry.update({"status": "unreadable", "error": (
