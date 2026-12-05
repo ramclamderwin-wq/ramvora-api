@@ -96,13 +96,15 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
  .side.open{transform:none;box-shadow:0 0 0 100vmax #0b122066}.menu-btn{display:inline-flex}.g2,.g3{grid-template-columns:1fr}.content{padding:18px 16px 48px}.top{padding:12px 16px}}
 @media (max-width:520px){.g4,.plans,.filters{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.st-tbl tr.flag td{background:#FFF7E6}.st-tbl input{font:inherit;padding:4px 6px;border:1px solid #E3E7EE;border-radius:6px;width:100%}
 .original-wrap{background:#F4F6F9;border:1px solid #E3E7EE;border-radius:12px;padding:10px;max-height:820px;overflow:auto;text-align:center}
 .original{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(11,18,32,.12)}
 .qb-overlay{position:fixed;inset:0;background:#0b122099;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto;z-index:50}
 .qb-box{background:#fff;border-radius:14px;max-width:640px;width:100%;padding:22px;display:grid;gap:14px;box-shadow:0 10px 40px #0b122040}
-.qb-box fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px;margin:0}
-.qb-box legend{font-weight:650;color:var(--ink);padding:0 4px}
-.qb-box label.opt{display:flex;gap:8px;align-items:flex-start}
+.st-dl select,.st-dl input[type=text]{max-width:100%;width:100%;min-width:0}.st-dl,.st-tbl-card{min-width:0}
+.qb-box fieldset,.st-dl fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px;margin:0}
+.qb-box legend,.st-dl legend{font-weight:650;color:var(--ink);padding:0 4px}
+.qb-box label.opt,.st-dl label.opt{display:flex;gap:8px;align-items:flex-start}
 .qb-acc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px;align-items:center}
 @media(max-width:560px){.qb-acc{grid-template-columns:minmax(0,1fr)}}
 </style></head>
@@ -132,6 +134,7 @@ const ICON = {
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
   billing: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',
   developer: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+  statements: '<path d="M4 10h16M6 10v8M10 10v8M14 10v8M18 10v8M3 20h18M12 3l9 5H3z"/>',
 };
 const NAV = [["overview", "Overview"], ["upload", "Upload invoice"], ["invoices", "Invoice history"], ["", ""], ["account", "Account"], ["billing", "Plan & billing"], ["developer", "Developer API"]];
 
@@ -198,7 +201,8 @@ function holdBanner() {
 
 function paintChrome() {
   const cur = (location.hash.slice(1).split("/")[0]) || "overview";
-  $("nav").replaceChildren(...NAV.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
+  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
+  $("nav").replaceChildren(...nav.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
   $("who").textContent = ME.user.name || ME.user.email;
   $("plan-chip").textContent = ME.account.plan.name + " plan";
   $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
@@ -791,6 +795,107 @@ function originalCard(d) {
     h("p", {class: "muted small"}, "Only you can see this file. It is stored encrypted and deleted with this result on " + day(d.expires_at) + "."));
 }
 
+// ---- Bank statements (new; switched off unless BANK_STATEMENTS=on). Nothing is stored on the server:
+// the statement lives only in this page until it is downloaded.
+let STATEMENT = null;
+const ST_KEY = "ramvora.stmt";
+function stSaved() { try { return JSON.parse(localStorage.getItem(ST_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function stSave(v) { try { localStorage.setItem(ST_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+function dayFirstBrowser() { try { const p = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type); return p.indexOf("day") < p.indexOf("month"); } catch (e) { return false; } }
+VIEWS.statements = async () => {
+  if (!(ME.features || {}).bank_statements) return h("div", {class: "card"}, h("h2", {}, "Bank statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
+  const box = h("div", {class: "grid", style: "gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)"});
+  const input = h("input", {type: "file", accept: ".pdf,application/pdf", id: "statement-file"});
+  const status = h("p", {class: "muted small"});
+  input.addEventListener("change", async () => {
+    const f = input.files[0]; if (!f) return;
+    status.textContent = `Reading ${f.name}…`; input.disabled = true;
+    const fd = new FormData(); fd.append("file", f);
+    try { STATEMENT = await api("/web/api/statements/read", {method: "POST", body: fd}); STATEMENT.rows = STATEMENT.transactions.map(t => ({...t})); status.textContent = ""; await loadMe(); paint(); }
+    catch (e) { status.textContent = e.message; }
+    finally { input.disabled = false; input.value = ""; }
+  });
+  const upload = h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Read a bank statement"),
+    h("p", {class: "muted"}, "Upload a statement PDF (the one your bank emails or lets you download works best; scanned statements are read too, less reliably). RAMVORA lists every transaction, checks the totals against the opening and closing balance, and makes files for Excel and QuickBooks."),
+    h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), status,
+    h("p", {class: "muted small"}, "Each page is counted against your monthly pages. Nothing is saved: if you leave or reload this page, upload the statement again."));
+  const paint = () => box.replaceChildren(upload, ...(STATEMENT ? statementResult() : []));
+  paint();
+  return box;
+};
+function stTotals(rows) {
+  let tin = 0, tout = 0; rows.forEach(r => { tin += Number(r.money_in || 0); tout += Number(r.money_out || 0); });
+  return {tin: Math.round(tin * 100) / 100, tout: Math.round(tout * 100) / 100};
+}
+function statementResult() {
+  const s = STATEMENT, cur = s.currency || "";
+  const summary = h("div", {class: "card"});
+  const paintSummary = () => {
+    const t = stTotals(s.rows);
+    const open = s.opening_balance != null ? Number(s.opening_balance) : null, close = s.closing_balance != null ? Number(s.closing_balance) : null;
+    const diff = open != null && close != null ? Math.round((open + t.tin - t.tout - close) * 100) / 100 : null;
+    const flagged = s.rows.filter(r => r.needs_review).length;
+    summary.replaceChildren(h("h2", {}, s.filename || "Statement"),
+      h("dl", {class: "kv"},
+        h("dt", {}, "Period"), h("dd", {}, s.period_start ? `${day(s.period_start)} – ${day(s.period_end)}` : "—"),
+        h("dt", {}, "Opening balance"), h("dd", {}, money(s.opening_balance, cur)),
+        h("dt", {}, "Money in"), h("dd", {}, money(t.tin, cur)),
+        h("dt", {}, "Money out"), h("dd", {}, money(t.tout, cur)),
+        h("dt", {}, "Closing balance"), h("dd", {}, money(s.closing_balance, cur), s.closing_balance_source === "last row" ? h("span", {class: "muted small"}, " (from the last row)") : null),
+        h("dt", {}, "Transactions"), h("dd", {}, `${s.rows.length}` + (flagged ? ` · ${flagged} to check` : ""))),
+      diff === null ? h("div", {class: "banner warn"}, "The opening or closing balance was not found, so the totals could not be checked. Compare them with the statement.")
+        : diff === 0 ? h("div", {class: "banner ok"}, "The totals add up: opening balance + money in − money out = closing balance.")
+        : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
+      ...(s.warnings || []).filter(w => !/off by|not found, so/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
+  };
+  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; r.needs_review = false; i.closest("tr").classList.remove("flag"); paintSummary(); }); return i; };
+  const table = h("div", {class: "card st-tbl-card", style: "overflow:auto"}, h("h2", {}, "Transactions"),
+    h("p", {class: "muted small"}, "Highlighted rows need a look. Fix any value here before downloading; the files use what you see."),
+    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["Date", "Description", "Money out", "Money in", "Balance", ""].map(x => h("th", {}, x)))),
+      h("tbody", {}, ...s.rows.map((r, i) => h("tr", {class: r.needs_review ? "flag" : null, title: (r.notes || []).join("; ") || null},
+        h("td", {}, cell(r, "date", {type: "date", "aria-label": "Date, row " + (i + 1)})),
+        h("td", {}, cell(r, "description", {"aria-label": "Description, row " + (i + 1), style: "min-width:220px"})),
+        h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:110px"})),
+        h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:110px"})),
+        h("td", {class: "num small"}, r.balance != null ? money(r.balance) : "—"),
+        h("td", {}, r.needs_review ? h("span", {class: "badge warn", title: (r.notes || []).join("; ")}, "Check") : null))))));
+  // Downloads
+  const saved = stSaved();
+  const radio = (value, label, hint) => h("label", {class: "opt"}, h("input", {type: "radio", name: "st-target", value, checked: (saved.target || "excel") === value}),
+    h("span", {}, h("strong", {}, label), h("span", {class: "muted small", style: "display:block"}, hint)));
+  const targets = h("fieldset", {}, h("legend", {}, "Download for"),
+    radio("excel", "Excel / spreadsheet", "A .CSV file: date, description, money out, money in, balance"),
+    radio("online", "QuickBooks Online", "Transactions > Bank transactions > Upload from file"),
+    radio("desktop", "QuickBooks Desktop", "An .IIF file: File > Utilities > Import > IIF Files"));
+  const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (Caribbean, UK, Canada and most other places)"));
+  dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
+  const acctType = h("select", {"aria-label": "Account type"}, h("option", {value: "bank"}, "Bank account"), h("option", {value: "credit_card"}, "Credit card"));
+  acctType.value = saved.account_type || "bank";
+  const acct = h("input", {type: "text", maxlength: "100", placeholder: "Checking", value: saved.account || "", "aria-label": "Account name in QuickBooks"});
+  const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
+  const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
+  const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
+    h("span", {class: "small"}, "Statement is for"), acctType, h("span", {class: "small"}, "Its name in QuickBooks"), acct,
+    h("span", {class: "small"}, "Money out goes to"), outAcct, h("span", {class: "small"}, "Money in goes to"), inAcct),
+    h("p", {class: "muted small"}, "Use exact QuickBooks names. Sort the transactions into the right accounts in QuickBooks afterwards. Back up your company file first, or try a sample company."));
+  const sync = () => desk.classList.toggle("hidden", targets.querySelector("input:checked").value !== "desktop");
+  targets.addEventListener("change", sync);
+  const go = h("button", {class: "btn primary"}, "Download");
+  go.addEventListener("click", async () => {
+    const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, account_type: acctType.value,
+                    account: acct.value.trim(), out_account: outAcct.value.trim(), in_account: inAcct.value.trim()};
+    stSave(choice); go.disabled = true;
+    const rows = s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance}));
+    try { await download("/web/api/statements/export", {method: "POST", json: {rows, filename: s.filename || "statement", ...choice}}); toast("File downloaded."); }
+    catch (e) { toast(e.message); } finally { go.disabled = false; }
+  });
+  const dl = h("div", {class: "card grid st-dl", style: "gap:12px"}, h("h2", {}, "Download"), targets,
+    h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt, h("p", {class: "muted small"}, "Match the computer where the file will be opened: look at the date in the corner of its screen.")),
+    desk, h("div", {class: "row", style: "justify-content:flex-end"}, go));
+  paintSummary(); sync();
+  return [summary, table, dl];
+}
+
 VIEWS.account = async () => {
   const name = h("input", {value: ME.user.name || "", maxlength: "100", autocomplete: "name"});
   const cur = h("input", {type: "password", autocomplete: "current-password"}), nw = h("input", {type: "password", autocomplete: "new-password", minlength: "10"});
@@ -899,7 +1004,7 @@ VIEWS.developer = async () => {
 };
 
 // ----------------------------------------------------------------- router
-const TITLES = {overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+const TITLES = {statements: "Bank statements", overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
 // The app is one page: moving between sections never reloads it, so a tab left open across
 // an update would keep showing the old version. Check the running build (at most once a
 // minute) and reload when it has changed.

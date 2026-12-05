@@ -255,3 +255,13 @@ Required environment variables:
 Use Sandbox API keys and Sandbox Price IDs together for testing. Never put Stripe secrets in GitHub. Configure a webhook endpoint at `/v1/billing/webhook` for subscription update/deletion/pause/resume, invoice payment failed/paid, `charge.refunded`, and `charge.dispute.created`/`updated`/`closed` events before testing subscription lifecycle. Refunds suspend access; partial refunds and disputes require manual review before access can be restored. Configure Resend with a verified sender domain before enabling Checkout. Checkout key email delivery depends on the webhook and will retry on email-provider failure. Stripe Tax remains disabled until the company determines its registration and collection obligations.
 
 Checkout remains disabled until the Resend sender, encryption key, Stripe secrets, and webhook endpoint are configured and tested. No Render deployment or live Stripe test has been performed. Draft legal documents are in `TERMS_DRAFT.md` and `PRIVACY_DRAFT.md`; they are not approved for publication and contain placeholders.
+
+### Bank statements (switched off by default)
+
+Set `BANK_STATEMENTS=on` to show **Bank statements** in the website menu. A customer uploads a
+statement PDF; RAMVORA lists every transaction (date, description, money out, money in, balance),
+checks opening balance + money in − money out against the closing balance, flags rows that disagree
+with the running balance, and lets the customer correct rows before downloading a spreadsheet (CSV),
+a QuickBooks Online bank upload (CSV) or a QuickBooks Desktop import (IIF: cheques and deposits, or
+card charges and refunds). Free tools only (PDF text, Tesseract for scanned pages). Nothing is
+stored; pages are counted like invoice pages, and a file with no transactions is not charged.

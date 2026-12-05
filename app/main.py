@@ -71,7 +71,7 @@ def _is_job_upload_path(path: str) -> bool:
 
 def _is_upload_path(path: str) -> bool:
     """File-upload routes get the large body limit: legacy paths and any product's */extract-file."""
-    return (path in _UPLOAD_PATHS or path == "/web/api/invoices"
+    return (path in _UPLOAD_PATHS or path in ("/web/api/invoices", "/web/api/statements/read")
             or (path.startswith("/v1/") and path.endswith("/extract-file")))
 MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "50"))  # owner decision 2026-12-02 (scanned pages stay at MAX_OCR_PAGES)
 MAX_IMAGE_PIXELS = int(os.getenv("MAX_IMAGE_PIXELS", "25000000"))

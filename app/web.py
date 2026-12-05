@@ -245,7 +245,7 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
                    "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
         "tax_categories": _tax_categories(),
-        "features": {"quickbooks_export": _quickbooks_on()},
+        "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on()},
         "currency_choices": _currency_choices(),
         "csrf": me.csrf,
     }
@@ -267,6 +267,11 @@ def _currency_choices() -> list[str]:
 def _quickbooks_on() -> bool:
     from app import quickbooks
     return quickbooks.enabled()
+
+
+def _statements_on() -> bool:
+    from app import bank_statements
+    return bank_statements.enabled()
 
 
 def _tax_categories() -> dict[str, Any]:
@@ -851,3 +856,107 @@ def delete_account(body: DeleteAccountBody, response: Response, me: WebSession =
     response.delete_cookie(COOKIE, path="/")
     return {"status": "deleted", "records_deleted": deleted,
             "note": "Stripe keeps payment records as the law requires. Encrypted backups expire on their normal schedule."}
+
+
+# --------------------------------------------------------------------------- bank statements
+# Owner request 2026-12-05. Switched off unless BANK_STATEMENTS=on. Nothing is stored: the statement
+# is read, shown for review, and the customer downloads files made from the reviewed rows.
+
+def _require_statements() -> None:
+    if not _statements_on():
+        raise ApiError(404, "not_found", "Not Found")
+
+
+@router.post("/statements/read")
+async def read_statement(file: UploadFile = File(...), me: WebSession = Depends(current)) -> dict[str, Any]:
+    import asyncio
+    from fastapi import HTTPException
+    from fastapi.concurrency import run_in_threadpool
+    from app import bank_statements, main as core
+    from app.layout import words_from_image
+    from app.security import release_usage_reservation
+    _require_statements()
+    core.enforce_account_access(me.account)
+    pid = default_product().id
+    core._record_request(me.account, pid)
+    filename = os.path.basename(file.filename or "statement.pdf")[:200]
+    if not filename.lower().endswith(".pdf"):
+        raise ApiError(415, "unsupported_file", "Upload the bank statement as a PDF.")
+    data = await file.read(core.MAX_UPLOAD_BYTES + 1)
+    if len(data) > core.MAX_UPLOAD_BYTES:
+        raise ApiError(413, "file_too_large", "This file is too large.")
+    if not data:
+        raise ApiError(400, "invalid_request", "The file is empty.")
+    try:
+        pages = await run_in_threadpool(core._preflight_page_count, data, ".pdf")
+    except HTTPException as exc:
+        raise ApiError(exc.status_code, "invalid_request", str(exc.detail)) from exc
+    try:
+        reservation = core._reserve_page_usage(me.account, pages, pid)
+    except HTTPException as exc:
+        raise ApiError(exc.status_code, "usage_limit", str(exc.detail)) from exc
+    try:
+        try:
+            await asyncio.wait_for(core._FILE_PROCESSING_SEMAPHORE.acquire(), timeout=core.FILE_QUEUE_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            raise ApiError(503, "busy", "RAMVORA is busy reading other files. Please retry in about 15 seconds. No pages were charged.")
+        try:
+            statement, _pages, _ocr = await run_in_threadpool(
+                bank_statements.read_pdf, data, max_pages=core.MAX_PDF_PAGES, max_scanned=core.MAX_OCR_PAGES,
+                lock=core._PDFIUM_LOCK, render_scan=core._render_scan, ocr_words=words_from_image)
+        except ValueError as exc:
+            raise ApiError(413, "too_many_pages", f"{exc} No pages were charged.") from exc
+        except HTTPException as exc:
+            raise ApiError(exc.status_code, "unreadable", str(exc.detail)) from exc
+        finally:
+            core._FILE_PROCESSING_SEMAPHORE.release()
+        if not statement["transactions"]:
+            raise ApiError(422, "no_transactions", "No transactions were found in this file. It may not be a bank "
+                                                   "statement, or its layout is not supported yet. No pages were charged.")
+    except Exception:
+        release_usage_reservation(me.account["id"], reservation)
+        raise
+    statement["filename"] = filename
+    statement["pages_charged"] = pages
+    return statement
+
+
+class StatementRow(BaseModel):
+    date: str | None = Field(default=None, max_length=10)
+    description: str = Field(default="", max_length=400)
+    money_out: str | None = Field(default=None, max_length=20)
+    money_in: str | None = Field(default=None, max_length=20)
+    balance: str | None = Field(default=None, max_length=20)
+
+
+class StatementExportBody(BaseModel):
+    rows: list[StatementRow] = Field(min_length=1, max_length=3000)
+    target: str = Field(pattern="^(excel|online|desktop)$")
+    date_format: str = Field(default="mdy", pattern="^(mdy|dmy)$")
+    account_type: str = Field(default="bank", pattern="^(bank|credit_card)$")
+    account: str = Field(default="", max_length=100)
+    out_account: str = Field(default="", max_length=100)
+    in_account: str = Field(default="", max_length=100)
+    filename: str = Field(default="statement", max_length=200)
+
+
+@router.post("/statements/export")
+def export_statement(body: StatementExportBody, me: WebSession = Depends(current)) -> PlainTextResponse:
+    import re as _re
+    from app import statement_export
+    _require_statements()
+    try:
+        text, ext, written, skipped = statement_export.build(
+            [r.model_dump() for r in body.rows], body.target, body.date_format, account_type=body.account_type,
+            account=body.account, out_account=body.out_account, in_account=body.in_account)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not written:
+        raise ApiError(422, "invalid_request", "None of the rows have a date and an amount.")
+    stem = _re.sub(r"[^A-Za-z0-9_-]+", "-", os.path.splitext(body.filename)[0]).strip("-")[:60] or "statement"
+    suffix = {"excel": "spreadsheet", "online": "quickbooks-online", "desktop": "quickbooks-desktop"}[body.target]
+    media = "text/plain; charset=utf-8" if ext == "iif" else "text/csv; charset=utf-8"
+    response = _file_response(text, f"{stem}-{suffix}.{ext}", media)
+    response.headers["X-Export-Included"] = str(written)
+    response.headers["X-Export-Skipped"] = str(len(skipped))
+    return response
