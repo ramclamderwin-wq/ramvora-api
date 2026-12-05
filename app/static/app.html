@@ -739,11 +739,31 @@ function originalCard(d) {
   const pages = isPdf ? Math.max(1, own ? Number(d.pages) || 1 : Number(d.file_pages || d.pages) || 1) : 1;
   // For one invoice out of a multi-invoice file, open the preview on its own first page.
   let page = own ? 1 : Math.min(pages, Math.max(1, Number(d.page_start) || 1));
+  // Arrived here by paging the original from another invoice of the same file: stay on that page.
+  if (ORIGINAL_PAGE && ORIGINAL_PAGE.id === d.id) page = Math.min(pages, Math.max(1, ORIGINAL_PAGE.page));
+  ORIGINAL_PAGE = null;
+  // Where each invoice of this file sits, so the results below always match the page shown.
+  const spots = own ? [] : (d.file_invoices || []);
+  const spotFor = p => spots.find(s => p >= s.page_start && p <= s.page_end);
+  const where = () => {
+    const s = spotFor(page);
+    if (!spots.length) return "";
+    if (!s) return " · not part of any invoice found";
+    if (s.status !== "done") return ` · invoice ${s.index} of ${d.bundle_count} (could not be read)`;
+    return ` · invoice ${s.index} of ${d.bundle_count}`;
+  };
   const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
   const img = h("img", {class: "original", src: src(), alt: `Original invoice, page ${page}`, loading: "lazy"});
   const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
-  const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}`);
-  const go = step => { page = Math.min(pages, Math.max(1, page + step)); img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}`; };
+  const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}${where()}`);
+  const go = step => {
+    page = Math.min(pages, Math.max(1, page + step));
+    const s = spotFor(page);
+    if (s && s.id !== d.id && s.status === "done") {   // another invoice's page: show its results
+      ORIGINAL_PAGE = {id: s.id, page}; KEEP_SCROLL = true; location.hash = "#invoice/" + s.id; return;
+    }
+    img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}${where()}`;
+  };
   return h("div", {class: "card grid", style: "gap:12px"},
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Original invoice"),
       h("div", {class: "row"}, open,
@@ -878,6 +898,7 @@ async function reloadIfUpdated() {
   } catch (_) {}
   return false;
 }
+let ORIGINAL_PAGE = null, KEEP_SCROLL = false;  // paging the original across invoices of one file
 async function route() {
   if (await reloadIfUpdated()) return;
   const [name, arg] = (location.hash.slice(1) || "overview").split("/");
@@ -892,7 +913,8 @@ async function route() {
   } catch (e) {
     $("view").replaceChildren(h("div", {class: "card"}, h("h2", {}, "Something went wrong"), h("p", {class: "muted"}, e.message), h("a", {class: "btn light small", href: "#overview"}, "Back to overview")));
   }
-  window.scrollTo(0, 0);
+  if (!KEEP_SCROLL) window.scrollTo(0, 0);
+  KEEP_SCROLL = false;
 }
 window.addEventListener("hashchange", route);
 // The browser's Back button can restore an old snapshot of this page (back/forward cache), e.g. after

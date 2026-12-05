@@ -436,7 +436,25 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
         return None
     view = _with_folder_names(account_id, [_row_view(row)])[0]
     view["result"] = _dec(row["result_enc"])
+    view["file_invoices"] = _file_invoices(account_id, row) if (view.get("bundle_count") or 0) > 1 else []
     return view
+
+
+def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
+    """Where each invoice of the same uploaded file sits, in page order, so the website can switch
+    to the right result when the customer pages through the original."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM invoice_documents WHERE account_id=? AND COALESCE(original_of, id)=? AND expires_at>?",
+            (account_id, _file_id(row), _now().isoformat())).fetchall()
+    spots = []
+    for r in rows:
+        v = _row_view(r)
+        if v.get("page_start") is None:
+            continue
+        spots.append({"id": v["id"], "status": v["status"], "page_start": v["page_start"],
+                      "page_end": v.get("page_end") or v["page_start"], "index": v.get("bundle_index")})
+    return sorted(spots, key=lambda s: (s["page_start"], s["index"] or 0))
 
 
 EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
