@@ -267,6 +267,20 @@ function uploadFolderPicker() {
   return h("label", {class: "f"}, "Save to folder", sel);
 }
 
+let UPLOAD_CURRENCY = (() => { try { return localStorage.getItem("rv-upload-currency") || ""; } catch (e) { return ""; } })();
+function uploadCurrencyPicker() {
+  const choices = ME.currency_choices || [];
+  if (UPLOAD_CURRENCY && !choices.includes(UPLOAD_CURRENCY)) UPLOAD_CURRENCY = "";
+  const sel = h("select", {"aria-label": "Currency for these uploads"},
+    h("option", {value: ""}, "Read from each document"), ...choices.map(c => h("option", {value: c}, c)));
+  sel.value = UPLOAD_CURRENCY;
+  const note = h("span", {class: "muted small"});
+  const sync = () => { note.textContent = UPLOAD_CURRENCY ? `Every invoice in these uploads is saved in ${UPLOAD_CURRENCY}. Amounts are not converted.` : ""; };
+  sel.addEventListener("change", () => { UPLOAD_CURRENCY = sel.value; try { localStorage.setItem("rv-upload-currency", UPLOAD_CURRENCY); } catch (e) {} sync(); });
+  sync();
+  return h("label", {class: "f"}, "Currency", sel, note);
+}
+
 function dropzone(compact) {
   const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
   const queue = h("div", {class: "queue"});
@@ -278,7 +292,7 @@ function dropzone(compact) {
     h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
     h("span", {class: "muted small"}, "Bigger PDFs (up to 500 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
-  return h("div", {class: "grid", style: "gap:12px"}, uploadFolderPicker(), zone, input, queue);
+  return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker()), zone, input, queue);
 }
 
 async function process(files, queue) {
@@ -295,6 +309,7 @@ async function process(files, queue) {
     status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
     const fd = new FormData(); fd.append("file", files[i]);
     if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
+    if (UPLOAD_CURRENCY) fd.append("currency", UPLOAD_CURRENCY);
     const isPdf = /\.pdf$/i.test(files[i].name);
     if (files[i].size > BIG_FILE_MAX) {
       sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";

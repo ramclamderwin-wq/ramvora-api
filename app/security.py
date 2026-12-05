@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 9  # v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
+SCHEMA_VERSION = 10  # v10: background_jobs.currency (customer's currency choice); v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
 # v6: several invoices from one uploaded file share one stored original (original_of);
 # v7: supplier_categories (a customer's tax-category choice per supplier, keyed by a hash);
 # v8: folders (encrypted names) and invoice_documents.folder_id
@@ -248,6 +248,10 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         status TEXT NOT NULL, doc_id TEXT, result_enc TEXT, error TEXT, PRIMARY KEY(job_id, idx))""")
     if "job_id" not in doc_cols:
         conn.execute("ALTER TABLE invoice_documents ADD COLUMN job_id TEXT")
+    job_cols = {row["name"] for row in conn.execute("PRAGMA table_info(background_jobs)").fetchall()}
+    if "currency" not in job_cols:
+        # v10: the currency the customer chose for a website upload (NULL = read from each document).
+        conn.execute("ALTER TABLE background_jobs ADD COLUMN currency TEXT")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account

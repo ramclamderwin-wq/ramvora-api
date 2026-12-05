@@ -246,8 +246,22 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
         "tax_categories": _tax_categories(),
         "features": {"quickbooks_export": _quickbooks_on()},
+        "currency_choices": _currency_choices(),
         "csrf": me.csrf,
     }
+
+
+def _chosen_currency(code: str) -> str | None:
+    from app import currency_choice
+    try:
+        return currency_choice.valid(code)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", "Choose a currency from the list, or \"Read from each document\".") from exc
+
+
+def _currency_choices() -> list[str]:
+    from app import currency_choice
+    return list(currency_choice.CHOICES)
 
 
 def _quickbooks_on() -> bool:
@@ -287,11 +301,13 @@ def _web_result(text: str) -> dict[str, Any]:
 
 @router.post("/invoices")
 async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
+                         currency: str = Form("", max_length=8),
                          me: WebSession = Depends(current)) -> dict[str, Any]:
     from app import main as core
     from fastapi import HTTPException
     from app.main import enforce_account_access
     enforce_account_access(me.account)
+    chosen = _chosen_currency(currency)
     folder_id = folder_id.strip() or None
     if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
@@ -301,7 +317,7 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
         head = await file.read(core.MAX_UPLOAD_BYTES + 1)
         await file.seek(0)
         if len(head) <= core.MAX_UPLOAD_BYTES and await run_in_threadpool(core._needs_background, head):
-            return {"job": await _start_job(file, folder_id, me)}
+            return {"job": await _start_job(file, folder_id, me, chosen)}
     try:
         doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload",
                                               folder_id)
@@ -321,6 +337,9 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     except Exception:
         invoice_store.fail_document(doc_id, "Processing failed.")
         raise
+    if chosen:
+        from app import currency_choice
+        currency_choice.apply(result, chosen)
     pages = int((result.get("source") or {}).get("pages") or 1)
     invoices = result.get("invoices") if isinstance(result.get("invoices"), list) else []
     if len(invoices) > 1:
@@ -363,7 +382,8 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     return doc
 
 
-async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession") -> dict[str, Any]:
+async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
+                     currency: str | None = None) -> dict[str, Any]:
     from fastapi.concurrency import run_in_threadpool
     from app import jobs
     from app.main import _record_request
@@ -371,7 +391,7 @@ async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession") 
     try:
         return await run_in_threadpool(jobs.create_job, me.account, file.file, file.filename or "upload.pdf",
                                        kind="web", product_id=default_product().id, user_id=int(me.user["id"]),
-                                       folder_id=folder_id)
+                                       folder_id=folder_id, currency=currency)
     except jobs.JobError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
     except invoice_store.StorageNotConfigured as exc:
@@ -380,16 +400,18 @@ async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession") 
 
 @router.post("/jobs")
 async def upload_large_file(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
+                            currency: str = Form("", max_length=8),
                             me: WebSession = Depends(current)) -> dict[str, Any]:
     """A large PDF (up to 500 pages / 200 MB), read in the background."""
     from app.main import enforce_account_access
     enforce_account_access(me.account)
+    chosen = _chosen_currency(currency)
     folder_id = folder_id.strip() or None
     if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
     if not (file.filename or "").lower().endswith(".pdf"):
         raise ApiError(415, "unsupported_file", "Large files must be PDFs. Photos can be uploaded the normal way.")
-    return {"job": await _start_job(file, folder_id, me)}
+    return {"job": await _start_job(file, folder_id, me, chosen)}
 
 
 @router.get("/jobs")
