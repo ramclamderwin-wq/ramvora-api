@@ -245,8 +245,14 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
                    "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
         "tax_categories": _tax_categories(),
+        "features": {"quickbooks_export": _quickbooks_on()},
         "csrf": me.csrf,
     }
+
+
+def _quickbooks_on() -> bool:
+    from app import quickbooks
+    return quickbooks.enabled()
 
 
 def _tax_categories() -> dict[str, Any]:
@@ -631,6 +637,55 @@ def export_invoices(body: ExportBody, me: WebSession = Depends(current)) -> Plai
     if not docs:
         raise ApiError(404, "not_found", "None of the selected results are available to export.")
     return _export(docs, body.format, f"ramvora-export-{len(docs)}")
+
+
+class QuickBooksCheckBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class QuickBooksBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    target: str = Field(pattern="^(desktop|online)$")
+    mode: str = Field(pattern="^(bills|paid)$")
+    payment_type: str = Field(default="bank", pattern="^(bank|credit_card)$")
+    payment_account: str = Field(default="", max_length=100)
+    accounts: dict[str, str] = Field(default_factory=dict, max_length=40)
+
+
+def _quickbooks_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
+    from app import quickbooks
+    if not quickbooks.enabled():
+        raise ApiError(404, "not_found", "Not Found")
+    docs = invoice_store.get_documents(int(me.account["id"]), ids)
+    if not docs:
+        raise ApiError(404, "not_found", "None of the selected results are available to export.")
+    return docs
+
+
+@router.post("/invoices/quickbooks/check")
+def quickbooks_check(body: QuickBooksCheckBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """What a QuickBooks download would contain, before the file is made (new; separate from /export)."""
+    from app import quickbooks
+    return quickbooks.summary(_quickbooks_docs(body.ids, me))
+
+
+@router.post("/invoices/quickbooks")
+def quickbooks_export(body: QuickBooksBody, me: WebSession = Depends(current)) -> PlainTextResponse:
+    from app import quickbooks
+    docs = _quickbooks_docs(body.ids, me)
+    if any(len(k) > 40 or len(v) > 100 for k, v in body.accounts.items()):
+        raise ApiError(422, "invalid_request", "Account names can be up to 100 characters.")
+    text, ext, plan = quickbooks.build(docs, body.target, body.mode, accounts=body.accounts,
+                                       payment_type=body.payment_type, payment_account=body.payment_account)
+    if not plan.entries:
+        raise ApiError(422, "invalid_request", "None of the selected invoices can go into QuickBooks yet. "
+                                               "Check the reasons listed and fix the invoices first.")
+    name = f"ramvora-quickbooks-{body.target}-{body.mode}-{len(plan.entries)}.{ext}"
+    media = "text/plain; charset=utf-8" if ext == "iif" else "text/csv; charset=utf-8"
+    response = _file_response(text, name, media)
+    response.headers["X-Export-Included"] = str(len(plan.entries))
+    response.headers["X-Export-Skipped"] = str(len(plan.skipped))
+    return response
 
 
 class DeleteBody(BaseModel):

@@ -98,6 +98,13 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .original-wrap{background:#F4F6F9;border:1px solid #E3E7EE;border-radius:12px;padding:10px;max-height:820px;overflow:auto;text-align:center}
 .original{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(11,18,32,.12)}
+.qb-overlay{position:fixed;inset:0;background:#0b122099;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto;z-index:50}
+.qb-box{background:#fff;border-radius:14px;max-width:640px;width:100%;padding:22px;display:grid;gap:14px;box-shadow:0 10px 40px #0b122040}
+.qb-box fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px;margin:0}
+.qb-box legend{font-weight:650;color:var(--ink);padding:0 4px}
+.qb-box label.opt{display:flex;gap:8px;align-items:flex-start}
+.qb-acc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px;align-items:center}
+@media(max-width:560px){.qb-acc{grid-template-columns:minmax(0,1fr)}}
 </style></head>
 <body>
 <div class="shell">
@@ -429,7 +436,7 @@ VIEWS.invoices = async () => {
     foldersCard(),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
-      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), mk("Delete", del, "danger"))),
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, mk("Delete", del, "danger"))),
       table,
       pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
         h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
@@ -494,6 +501,76 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
 // Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
 const CAT_STATUS = {not_applicable: "Not a purchase", suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
 function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id); return c ? c.name : ""; }
+
+// ---- QuickBooks download (new; separate from the CSV/JSON exports) --------------------------
+const QB_KEY = "ramvora.qb";
+function qbSaved() { try { return JSON.parse(localStorage.getItem(QB_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function qbSave(v) { try { localStorage.setItem(QB_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+async function quickbooksDialog(ids) {
+  let info;
+  try { info = await api("/web/api/invoices/quickbooks/check", {method: "POST", json: {ids}}); } catch (e) { toast(e.message); return; }
+  const saved = qbSaved(), accSaved = saved.accounts || {};
+  const radio = (name, value, label, hint, checked) => h("label", {class: "opt"},
+    h("input", {type: "radio", name, value, checked: !!checked}), h("span", {}, h("strong", {}, label), hint ? h("span", {class: "muted small", style: "display:block"}, hint) : null));
+  const target = h("fieldset", {}, h("legend", {}, "1. Which QuickBooks?"),
+    radio("qb-target", "desktop", "QuickBooks Desktop", "Downloads an .IIF file", (saved.target || "desktop") === "desktop"),
+    radio("qb-target", "online", "QuickBooks Online", "Downloads a .CSV file", saved.target === "online"));
+  const mode = h("fieldset", {}, h("legend", {}, "2. What are these?"),
+    radio("qb-mode", "bills", "Bills (not paid yet)", "Go into Accounts Payable, to be paid later", (saved.mode || "bills") === "bills"),
+    radio("qb-mode", "paid", "Paid receipts (already paid)", "Recorded as money already spent from a bank or card account", saved.mode === "paid"));
+  const payType = h("select", {"aria-label": "Paid from"}, h("option", {value: "bank"}, "Bank account (checking)"), h("option", {value: "credit_card"}, "Credit card"));
+  payType.value = saved.payment_type || "bank";
+  const payName = h("input", {type: "text", maxlength: "100", "aria-label": "Account name in QuickBooks", value: saved.payment_account || ""});
+  const setPayPlaceholder = () => { payName.placeholder = info.default_payment_account[payType.value]; };
+  payType.addEventListener("change", setPayPlaceholder); setPayPlaceholder();
+  const paidBox = h("fieldset", {}, h("legend", {}, "Paid from"), h("div", {class: "qb-acc"}, payType, payName),
+    h("p", {class: "muted small"}, "Use the account's exact name in QuickBooks. If these receipts are also on a bank or card statement you import, import them only once."));
+  const accInputs = {};
+  const accBox = h("fieldset", {}, h("legend", {}, "3. Expense accounts"),
+    h("p", {class: "muted small"}, "Each invoice goes to the account for its suggested tax category. Change a name to match your QuickBooks exactly."),
+    h("div", {class: "qb-acc"}, ...info.categories.flatMap(c => {
+      const input = h("input", {type: "text", maxlength: "100", "aria-label": "QuickBooks account for " + catName(c.category), value: accSaved[c.category] || c.default_account});
+      accInputs[c.category] = input;
+      return [h("span", {class: "small"}, `${catName(c.category) || c.category} · ${c.count}`), input];
+    })));
+  const howTo = h("p", {class: "muted small"});
+  const sync = () => {
+    const t = target.querySelector("input:checked").value, m = mode.querySelector("input:checked").value;
+    paidBox.classList.toggle("hidden", m !== "paid");
+    howTo.textContent = t === "desktop"
+      ? "In QuickBooks Desktop: back up your company file first, then File > Utilities > Import > IIF Files. Try it on a sample company the first time."
+      : (m === "bills" ? "In QuickBooks Online: Settings > Import data > Bills, then choose this file and check the columns."
+                       : "In QuickBooks Online: Banking > Upload transactions, pick the account they were paid from, then review each line under For review.");
+  };
+  [target, mode].forEach(x => x.addEventListener("change", sync));
+  const skipped = info.skipped.length ? h("details", {}, h("summary", {class: "small"}, `${info.skipped.length} left out (cannot be imported yet)`),
+    h("ul", {class: "small"}, ...info.skipped.map(x => h("li", {}, `${x.label}: ${x.reason}`)))) : null;
+  const notes = [
+    info.flagged ? `${info.flagged} have values marked to check. The file notes which ones in the memo.` : null,
+    info.supplier_missing ? `${info.supplier_missing} have no supplier name; they use "Supplier to check".` : null].filter(Boolean);
+  const go = h("button", {class: "btn primary", disabled: !info.included}, info.included ? `Download ${info.included} for QuickBooks` : "Nothing to download");
+  const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Download for QuickBooks"});
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  go.addEventListener("click", async () => {
+    const accounts = {}; Object.entries(accInputs).forEach(([k, el]) => { accounts[k] = el.value.trim(); });
+    const choice = {target: target.querySelector("input:checked").value, mode: mode.querySelector("input:checked").value,
+                    payment_type: payType.value, payment_account: payName.value.trim()};
+    qbSave({...choice, accounts: {...accSaved, ...accounts}});
+    go.disabled = true;
+    try { await download("/web/api/invoices/quickbooks", {method: "POST", json: {ids, ...choice, accounts}}); toast("QuickBooks file downloaded."); close(); }
+    catch (e) { toast(e.message); go.disabled = false; }
+  });
+  overlay.append(h("div", {class: "qb-box"},
+    h("h2", {}, "Download for QuickBooks"),
+    h("p", {}, `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`),
+    ...notes.map(n => h("div", {class: "banner warn small"}, n)), skipped,
+    target, mode, paidBox, info.categories.length ? accBox : null, howTo,
+    h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay); sync();
+}
 function catLabel(id, status) {
   if (!id) return h("span", {class: "muted"}, "—");
   return h("span", {}, catName(id), status === "check" || status === "uncategorised" ? h("span", {class: "badge warn", style: "margin-left:6px"}, "Check") : null);
