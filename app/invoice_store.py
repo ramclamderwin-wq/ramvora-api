@@ -436,17 +436,25 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
         return None
     view = _with_folder_names(account_id, [_row_view(row)])[0]
     view["result"] = _dec(row["result_enc"])
-    view["file_invoices"] = _file_invoices(account_id, row) if (view.get("bundle_count") or 0) > 1 else []
+    view["file_invoices"] = (_file_invoices(account_id, row)
+                             if (view.get("bundle_count") or 0) > 1 or (view.get("job_id") and view.get("original_first"))
+                             else [])
     return view
 
 
 def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
     """Where each invoice of the same uploaded file sits, in page order, so the website can switch
     to the right result when the customer pages through the original."""
+    job_id = row["job_id"] if "job_id" in row.keys() else None
     with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM invoice_documents WHERE account_id=? AND COALESCE(original_of, id)=? AND expires_at>?",
-            (account_id, _file_id(row), _now().isoformat())).fetchall()
+        if job_id and (_dec(row["summary_enc"]) or {}).get("original_first"):
+            # A large file read in the background: each invoice keeps its own pages; neighbours share the job.
+            rows = conn.execute("SELECT * FROM invoice_documents WHERE account_id=? AND job_id=? AND expires_at>?",
+                                (account_id, job_id, _now().isoformat())).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM invoice_documents WHERE account_id=? AND COALESCE(original_of, id)=? AND expires_at>?",
+                (account_id, _file_id(row), _now().isoformat())).fetchall()
     spots = []
     for r in rows:
         v = _row_view(r)

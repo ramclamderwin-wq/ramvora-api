@@ -745,7 +745,12 @@ function originalCard(d) {
   // Where each invoice of this file sits, so the results below always match the page shown.
   const spots = own ? [] : (d.file_invoices || []);
   const spotFor = p => spots.find(s => p >= s.page_start && p <= s.page_end);
+  // A large file keeps each invoice's own pages: past its last page, Next opens the file's next invoice.
+  const ownSpots = own ? (d.file_invoices || []).filter(s => s.status === "done") : [];
+  const nextSpot = ownSpots.find(s => s.page_start > (Number(d.page_end) || 0));
+  const prevSpot = [...ownSpots].reverse().find(s => s.page_end < (Number(d.page_start) || 0));
   const where = () => {
+    if (own) { const i = ownSpots.findIndex(s => s.id === d.id); return i >= 0 && ownSpots.length > 1 ? ` · invoice ${i + 1} of ${ownSpots.length} read` : ""; }
     const s = spotFor(page);
     if (!spots.length) return "";
     if (!s) return " · not part of any invoice found";
@@ -757,6 +762,8 @@ function originalCard(d) {
   const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
   const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}${where()}`);
   const go = step => {
+    if (own && step > 0 && page >= pages && nextSpot) { ORIGINAL_PAGE = {id: nextSpot.id, page: 1}; KEEP_SCROLL = true; location.hash = "#invoice/" + nextSpot.id; return; }
+    if (own && step < 0 && page <= 1 && prevSpot) { ORIGINAL_PAGE = {id: prevSpot.id, page: 999}; KEEP_SCROLL = true; location.hash = "#invoice/" + prevSpot.id; return; }
     page = Math.min(pages, Math.max(1, page + step));
     const s = spotFor(page);
     if (s && s.id !== d.id && s.status === "done") {   // another invoice's page: show its results
@@ -769,7 +776,7 @@ function originalCard(d) {
       h("div", {class: "row"}, open,
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/original`).catch(e => toast(e.message))}, "Download original"))),
     h("div", {class: "original-wrap"}, img),
-    pages > 1 ? h("div", {class: "row", style: "justify-content:center"},
+    pages > 1 || nextSpot || prevSpot ? h("div", {class: "row", style: "justify-content:center"},
       h("button", {class: "btn light small", onclick: () => go(-1)}, "← Previous"), label,
       h("button", {class: "btn light small", onclick: () => go(1)}, "Next →")) : null,
     h("p", {class: "muted small"}, "Only you can see this file. It is stored encrypted and deleted with this result on " + day(d.expires_at) + "."));
