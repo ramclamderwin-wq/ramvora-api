@@ -256,7 +256,7 @@ def _chosen_currency(code: str) -> str | None:
     try:
         return currency_choice.valid(code)
     except ValueError as exc:
-        raise ApiError(422, "invalid_request", "Choose a currency from the list, or \"Read from each document\".") from exc
+        raise ApiError(422, "invalid_request", "Choose a currency from the list, or \"Auto\".") from exc
 
 
 def _currency_choices() -> list[str]:

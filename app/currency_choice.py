@@ -5,7 +5,7 @@ uploading. Their choice replaces the currency the reader found: it is saved as t
 currency and no longer needs review. If the document clearly printed a different currency, a
 warning says so (the choice still wins). Amounts are never changed or converted.
 
-Left on "Read from each document" (the default), nothing changes: results are exactly as before.
+Left on "Auto" (the default; the website reads the currency from each document), nothing changes: results are exactly as before.
 """
 from __future__ import annotations
 

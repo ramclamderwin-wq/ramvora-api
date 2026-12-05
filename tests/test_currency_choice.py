@@ -1,4 +1,4 @@
-"""Currency chosen before uploading (owner request 2026-12-05). Left on "Read from each document",
+"""Currency chosen before uploading (owner request 2026-12-05). Left on "Auto" (the default),
 results are exactly as before. A chosen currency replaces what the reader found, no longer needs
 review, warns if the document showed another currency, and never converts amounts."""
 from __future__ import annotations
@@ -114,3 +114,9 @@ def test_old_database_gets_the_new_column(tmp_path, monkeypatch):
         cols = {r[1] for r in conn.execute("PRAGMA table_info(background_jobs)")}
         assert "currency" in cols and conn.execute("PRAGMA user_version").fetchone()[0] == 10
     init_db()  # running again is harmless
+
+
+def test_upload_page_offers_auto_first():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert 'h("option", {value: ""}, "Auto (website reads it from each document)")' in html
