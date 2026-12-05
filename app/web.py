@@ -672,6 +672,7 @@ class QuickBooksBody(BaseModel):
     payment_type: str = Field(default="bank", pattern="^(bank|credit_card)$")
     payment_account: str = Field(default="", max_length=100)
     accounts: dict[str, str] = Field(default_factory=dict, max_length=40)
+    date_format: str = Field(default="mdy", pattern="^(mdy|dmy)$")
 
 
 def _quickbooks_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
@@ -698,7 +699,7 @@ def quickbooks_export(body: QuickBooksBody, me: WebSession = Depends(current)) -
     if any(len(k) > 40 or len(v) > 100 for k, v in body.accounts.items()):
         raise ApiError(422, "invalid_request", "Account names can be up to 100 characters.")
     text, ext, plan = quickbooks.build(docs, body.target, body.mode, accounts=body.accounts,
-                                       payment_type=body.payment_type, payment_account=body.payment_account)
+                                       payment_type=body.payment_type, payment_account=body.payment_account, date_format=body.date_format)
     if not plan.entries:
         raise ApiError(422, "invalid_request", "None of the selected invoices can go into QuickBooks yet. "
                                                "Check the reasons listed and fix the invoices first.")

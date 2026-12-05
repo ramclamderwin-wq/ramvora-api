@@ -222,3 +222,29 @@ def test_online_import_tips_match_intuits_help_pages():
     for phrase in ("QuickBooks Labs", "must already exist in QuickBooks", "Add new suppliers that don't already exist",
                    "Transactions > Bank transactions > Upload from file", "one-column amount"):
         assert phrase in html, phrase
+
+
+def test_dates_can_be_written_day_first_for_day_first_computers():
+    """First real QuickBooks Desktop test (2026-12-05): lists imported but all 3 bills failed on a
+    computer set to day-first dates (clock showed 05/12/2026). QuickBooks reads IIF dates the way
+    Windows is set up, so the customer must be able to choose day-first dates."""
+    docs = [doc("d1", day="2026-11-18")]
+    text, _, _ = qb.build(docs, "desktop", "bills", date_format="dmy")
+    assert "\t18/11/2026\t" in text and "11/18/2026" not in text
+    text, _, _ = qb.build(docs, "desktop", "bills")                       # default unchanged: month first
+    assert "\t11/18/2026\t" in text
+    for mode in ("bills", "paid"):
+        text, _, _ = qb.build(docs, "online", mode, date_format="dmy")
+        assert "18/11/2026" in text and "11/18/2026" not in text
+    try:
+        qb.build(docs, "desktop", "bills", date_format="ymd")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown date format accepted")
+
+
+def test_website_download_takes_the_date_format_and_offers_it():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert "date_format" in html and "Day first" in html and "Month first" in html

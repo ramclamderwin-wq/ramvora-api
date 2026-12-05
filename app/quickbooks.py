@@ -192,11 +192,23 @@ def _money(x: Decimal) -> str:
     return f"{x:.2f}"
 
 
+# QuickBooks reads dates the way the computer is set up: month first (US) or day first
+# (Caribbean, UK, Canada and most other places). The customer picks; month first is the default.
+DATE_FORMATS = {"mdy": "%m/%d/%Y", "dmy": "%d/%m/%Y"}
+
+
+def _date_fmt(date_format: str) -> str:
+    if date_format not in DATE_FORMATS:
+        raise ValueError("Unknown date format.")
+    return DATE_FORMATS[date_format]
+
+
 def iif(entries: list[Entry], mode: str, accounts: dict[str, str], *, payment_type: str = "bank",
-        payment_account: str = "") -> str:
+        payment_account: str = "", date_format: str = "mdy") -> str:
     """QuickBooks Desktop IIF (tab-separated). Lists first so missing accounts and vendors are added."""
     if mode not in MODES or payment_type not in PAYMENT_TYPES:
         raise ValueError("Unknown option.")
+    fmt = _date_fmt(date_format)
     pay_name = _clean(payment_account, _ACCOUNT_MAX) or DEFAULT_PAYMENT_ACCOUNT[payment_type]
     rows: list[list[str]] = [["!ACCNT", "NAME", "ACCNTTYPE"]]
     seen: set[str] = set()
@@ -218,7 +230,7 @@ def iif(entries: list[Entry], mode: str, accounts: dict[str, str], *, payment_ty
     kind = "BILL" if mode == "bills" else ("CHECK" if payment_type == "bank" else "CREDIT CARD")
     top_account = AP_ACCOUNT if mode == "bills" else pay_name
     for e in entries:
-        day, num, memo = e.day.strftime("%m/%d/%Y"), _clean(e.number, _DOCNUM_MAX), _memo(e)
+        day, num, memo = e.day.strftime(fmt), _clean(e.number, _DOCNUM_MAX), _memo(e)
         rows.append(["TRNS", kind, day, top_account, e.supplier, _money(-e.total), num, memo])
         rows.append(["SPL", kind, day, accounts[e.category], e.supplier, _money(e.total), num, memo])
         rows.append(["ENDTRNS"])
@@ -230,16 +242,17 @@ def _csv_safe(text: str) -> str:
     return "'" + text if text and text[0] in "=+-@" else text
 
 
-def online_csv(entries: list[Entry], mode: str, accounts: dict[str, str]) -> str:
+def online_csv(entries: list[Entry], mode: str, accounts: dict[str, str], *, date_format: str = "mdy") -> str:
     """QuickBooks Online: bill import CSV ("bills") or bank-upload CSV ("paid")."""
     if mode not in MODES:
         raise ValueError("Unknown option.")
+    fmt = _date_fmt(date_format)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     if mode == "bills":
         w.writerow(["Bill no.", "Supplier", "Bill date", "Due date", "Memo", "Account", "Line description", "Line amount"])
         for e in entries:
-            day = e.day.strftime("%m/%d/%Y")
+            day = e.day.strftime(fmt)
             # Receipts are due when issued; QuickBooks needs a due date, so it is the bill date.
             w.writerow([_csv_safe(e.number), _csv_safe(e.supplier), day, day, _csv_safe(_memo(e)),
                         _csv_safe(accounts[e.category]), _csv_safe(f"{e.supplier} {e.number}".strip()), _money(e.total)])
@@ -248,20 +261,22 @@ def online_csv(entries: list[Entry], mode: str, accounts: dict[str, str]) -> str
         for e in entries:
             desc = " - ".join(p for p in (e.supplier, f"Invoice {e.number}" if e.number else "",
                                            accounts[e.category]) if p)
-            w.writerow([e.day.strftime("%m/%d/%Y"), _csv_safe(_clean(desc, 200)), _money(-e.total)])
+            w.writerow([e.day.strftime(fmt), _csv_safe(_clean(desc, 200)), _money(-e.total)])
     return buf.getvalue()
 
 
 def build(docs: list[dict[str, Any]], target: str, mode: str, *, accounts: dict[str, str] | None = None,
-          payment_type: str = "bank", payment_account: str = "") -> tuple[str, str, Plan]:
+          payment_type: str = "bank", payment_account: str = "", date_format: str = "mdy") -> tuple[str, str, Plan]:
     """(file text, file extension, plan) for one download."""
     if target not in TARGETS or mode not in MODES or payment_type not in PAYMENT_TYPES:
         raise ValueError("Unknown option.")
+    _date_fmt(date_format)
     p = plan(docs)
     names = accounts_for(p.entries, accounts)
     if target == "desktop":
-        return iif(p.entries, mode, names, payment_type=payment_type, payment_account=payment_account), "iif", p
-    return online_csv(p.entries, mode, names), "csv", p
+        return iif(p.entries, mode, names, payment_type=payment_type, payment_account=payment_account,
+                   date_format=date_format), "iif", p
+    return online_csv(p.entries, mode, names, date_format=date_format), "csv", p
 
 
 def summary(docs: list[dict[str, Any]]) -> dict[str, Any]:
