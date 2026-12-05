@@ -554,8 +554,8 @@ async function quickbooksDialog(ids) {
     paidBox.classList.toggle("hidden", m !== "paid");
     howTo.textContent = t === "desktop"
       ? "In QuickBooks Desktop: back up your company file first, then File > Utilities > Import > IIF Files. Try it on a sample company the first time."
-      : (m === "bills" ? "In QuickBooks Online: Settings > Import data > Bills, then choose this file and check the columns."
-                       : "In QuickBooks Online: Banking > Upload transactions, pick the account they were paid from, then review each line under For review.");
+      : (m === "bills" ? "In QuickBooks Online: Settings > Import data > Bills (in some regions it must first be turned on under QuickBooks Labs). The expense accounts above must already exist in QuickBooks with exactly these names. Tick \"Add new suppliers that don't already exist\", then check the columns."
+                       : "In QuickBooks Online: Transactions > Bank transactions > Upload from file, pick the account they were paid from (choose the one-column amount option), then review each line under For review.");
   };
   [target, mode].forEach(x => x.addEventListener("change", sync));
   const skipped = info.skipped.length ? h("details", {}, h("summary", {class: "small"}, `${info.skipped.length} left out (cannot be imported yet)`),

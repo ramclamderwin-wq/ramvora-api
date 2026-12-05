@@ -211,3 +211,14 @@ def test_desktop_file_is_plain_text_and_memo_uses_plain_words():
     tx = transactions(iif_rows(text))[0]
     assert tx[0][4] == "Cafe Ole"
     assert "RAMVORA: check date, supplier, line items" in tx[0][7] and "invoice_date" not in tx[0][7]
+
+
+def test_online_import_tips_match_intuits_help_pages():
+    """QuickBooks Online check (Claude in Chrome, 2026-12-05): Intuit's help says accounts must already exist,
+    new suppliers need a tick box, Bills import may sit behind QuickBooks Labs, and bank files go through
+    Transactions > Bank transactions > Upload from file. The export window must say so."""
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    for phrase in ("QuickBooks Labs", "must already exist in QuickBooks", "Add new suppliers that don't already exist",
+                   "Transactions > Bank transactions > Upload from file", "one-column amount"):
+        assert phrase in html, phrase
