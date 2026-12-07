@@ -148,4 +148,154 @@ def layout_c() -> tuple[bytes, dict]:
     return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "JMD"}
 
 
-ALL = {"a": layout_a, "b": layout_b, "c": layout_c}
+# Layout D looks like a large US bank's statement (all names and numbers invented): money in and
+# money out are printed in separate sections, so dates are not in order and the period crosses the
+# new year; month and day are drawn apart ("Jan" "3"); a description continues on the next line; a
+# "Balance Summary" table of end-of-day balances follows the transactions; the small print uses the
+# words "withdrawals", "credits", "balance", "credit limit" and "minimum payment" in sentences.
+ROWS_D_IN = [
+    ("2026-12-18", "Zelle Instant PMT From A SAMPLE PERSON", None, "60.00"),
+    ("2026-12-29", "Electronic Deposit From Sample Shop LLC", None, "30.00"),
+    ("2027-01-03", "Zelle Instant PMT From B EXAMPLE On 01/02/27 PMT ID=TESTREF1", None, "100.00"),
+    ("2027-01-11", "ATM Deposit MAIN ST BRANCH", None, "400.00"),
+]
+ROWS_D_CARD = [
+    ("2026-12-20", "Debit Purchase - VISA On 121826 CORNER CAFE", "12.50", None),
+    ("2027-01-05", "Debit Purchase - VISA On 010327 GROCERY MART", "83.00", None),
+]
+ROWS_D_OTHER = [
+    ("2026-12-22", "Mobile Banking Payment To Credit Card ending 1111", "150.00", None),
+    ("2027-01-09", "Mobile Banking Payment To Credit Card ending 1111", "150.00", None),
+]
+
+
+def _us_day(c, x, y, iso, split=False):
+    mon = {"12": "Dec", "01": "Jan"}[iso[5:7]]
+    if split:                                   # month and day drawn as separate words
+        c.drawString(x, y, mon); c.drawString(x + 24, y, str(int(iso[8:10])))
+    else:
+        c.drawString(x, y, f"{mon} {int(iso[8:10])}")
+
+
+def layout_d() -> tuple[bytes, dict]:
+    opening = "50.00"
+    printed = ROWS_D_IN + ROWS_D_CARD + ROWS_D_OTHER
+    rows, closing = _key(opening, printed)
+    for r in rows:
+        r["balance"] = None
+    total_in = sum(D(r[3]) for r in ROWS_D_IN)
+    total_card = sum(D(r[2]) for r in ROWS_D_CARD)
+    total_other = sum(D(r[2]) for r in ROWS_D_OTHER)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    # Page 1: address block on the left, statement period stacked on the right, small print.
+    c.setFont("Helvetica", 9)
+    c.drawString(72, 740, "Example National Bank"); c.drawString(520, 740, "Statement Period:")
+    c.drawString(72, 728, "PO Box 0000")
+    c.drawString(540, 716, "Dec 15, 2026")
+    c.drawString(72, 704, "A SAMPLE CUSTOMER"); c.drawString(560, 704, "through")
+    c.drawString(72, 692, "1 EXAMPLE ROAD"); c.drawString(540, 692, "Jan 13, 2027")
+    small = ["Subtract from your register balance any checks, withdrawals or other debits that appear here.",
+             "Add to your register balance any deposits or other credits that appear on your statement.",
+             "We can apply any unpaid amount against your credit limit on your reserve line.",
+             "Minimum payment rules for reserve lines and how your new balance is figured are in your agreement."]
+    for i, t in enumerate(small):
+        c.drawString(56, 640 - 12 * i, t)
+    c.showPage()
+    # Page 2: summary, then the sections.
+    c.setFont("Helvetica", 9)
+    y = 740
+    c.drawString(20, y, "Account Summary"); y -= 13
+    c.drawString(20, y, "Beginning Balance on Dec 15"); c.drawString(193, y, "$"); c.drawRightString(300, y, _money(opening)); y -= 13
+    c.drawString(20, y, "Deposits / Credits"); c.drawRightString(300, y, _money(total_in)); y -= 13
+    c.drawString(20, y, "Card Withdrawals"); c.drawRightString(300, y, _money(total_card) + "-"); y -= 13
+    c.drawString(20, y, "Other Withdrawals"); c.drawRightString(300, y, _money(total_other) + "-"); y -= 13
+    c.drawString(20, y, "Ending Balance on Jan 13, 2027 $"); c.drawRightString(300, y, _money(closing)); y -= 22
+
+    def section(title, rows_, signed, y):
+        c.drawString(20, y, title); y -= 13
+        c.drawString(20, y, "Date"); c.drawString(56, y, "Description of Transaction"); c.drawString(409, y, "Ref Number")
+        c.drawString(557, y, "Amount"); y -= 13
+        for n, (day, desc, o, i) in enumerate(rows_):
+            _us_day(c, 20, y, day, split=day.endswith("-03") or day.endswith("-09"))
+            first = desc.split(" On 01/02/27")[0]
+            c.drawString(70, y, first)
+            if n == 0:
+                c.drawString(495, y, "$")
+            c.drawRightString(590, y, _money(o or i) + ("-" if signed else ""))
+            if " On 01/02/27" in desc:
+                y -= 12
+                c.drawString(70, y, "On 01/02/27 PMT ID=TESTREF1")
+            y -= 13
+        total = sum(D(r[2] or r[3]) for r in rows_)
+        c.drawString(351, y, "Total " + title); c.drawString(495, y, "$"); c.drawRightString(590, y, _money(total) + ("-" if signed else ""))
+        return y - 20
+
+    y = section("Deposits / Credits", ROWS_D_IN, False, y)
+    y = section("Card Withdrawals", ROWS_D_CARD, True, y)
+    y = section("Other Withdrawals", ROWS_D_OTHER, True, y)
+    c.drawString(20, y, "Balance Summary"); y -= 13
+    for x in (20, 207, 394):
+        c.drawString(x, y, "Date"); c.drawString(x + 95, y, "Ending Balance")
+    y -= 13
+    for a, b, cc in ((("Dec 18", "110.00"), ("Dec 29", "27.50"), ("Jan 5", "44.50")),
+                     (("Dec 20", "97.50"), ("Jan 3", "127.50"), ("Jan 9", "-105.50")),
+                     (("Dec 22", "-52.50"), ("Jan 11", "294.50"), None)):
+        for x, cell in zip((20, 207, 394), (a, b, cc)):
+            if cell:
+                c.drawString(x, y, cell[0]); c.drawRightString(x + 160, y, cell[1])
+        y -= 13
+    c.drawString(35, y, "Balances only appear for days reflecting change.")
+    c.save()
+    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": None,
+                            "period": ("2026-12-15", "2027-01-13")}
+
+
+ALL = {"a": layout_a, "b": layout_b, "c": layout_c, "d": layout_d}
+
+
+# Layout E: a credit card statement (invented). The balance is what is owed: purchases raise it,
+# payments lower it. "New balance" has its amount on the line below; "Payments and credits" is a
+# section title; payments carry a minus, purchases do not.
+ROWS_E_PAY = [("2026-11-20", "ONLINE PAYMENT THANK YOU", "300.00")]
+ROWS_E_BUY = [("2026-11-05", "SEASIDE HOTEL EXAMPLE TOWN", "640.25"),
+              ("2026-11-12", "SCOOTER RENTALS EXAMPLE", "85.00")]
+
+
+def card_statement() -> tuple[bytes, dict]:
+    previous = D("120.00")
+    paid = sum(D(r[2]) for r in ROWS_E_PAY)
+    bought = sum(D(r[2]) for r in ROWS_E_BUY)
+    new = previous + bought - paid
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 9)
+    c.drawString(40, 750, "A Sample Cardholder"); c.drawString(485, 750, "Example Rewards Card")
+    c.drawString(484, 738, "Nov 3 – Dec 2, 2026")
+    c.drawString(40, 715, "New balance as of Dec 2, 2026"); c.drawString(224, 715, "Balance breakdown")
+    c.drawString(40, 703, "$" + _money(new)); c.drawString(224, 703, "Previous balance"); c.drawRightString(570, 703, "$" + _money(previous))
+    c.drawString(224, 691, "Payments and credits"); c.drawRightString(570, 691, "-$" + _money(paid))
+    c.drawString(224, 679, "Purchases"); c.drawRightString(570, 679, "$" + _money(bought))
+    c.drawString(40, 660, "Minimum payment due"); c.drawString(224, 660, "Payment information")
+    c.drawString(40, 648, "$35.00"); c.drawString(223, 648, "Credit limit"); c.drawRightString(570, 648, "$5,000.00")
+    y = 610
+    c.drawString(41, y, "Payments and credits"); y -= 13
+    c.drawString(40, y, "Date"); c.drawString(223, y, "Description"); c.drawString(535, y, "Amount"); y -= 13
+    for day, desc, amt in ROWS_E_PAY:
+        c.drawString(40, y, _long(day)); c.drawString(223, y, desc); c.drawRightString(570, y, "-$" + _money(amt)); y -= 13
+    c.drawString(40, y, "Total payments and credits in this period"); c.drawRightString(570, y, "-$" + _money(paid)); y -= 22
+    c.drawString(40, y, "Transactions"); y -= 13
+    c.drawString(40, y, "Date"); c.drawString(223, y, "Description"); c.drawString(535, y, "Amount"); y -= 13
+    for day, desc, amt in ROWS_E_BUY:
+        c.drawString(40, y, _long(day)); c.drawString(223, y, desc); c.drawRightString(570, y, "$" + _money(amt)); y -= 13
+    c.drawString(40, y, "Total new charges in this period"); c.drawRightString(570, y, "$" + _money(bought))
+    c.save()
+    rows = ([{"date": d, "description": t, "money_out": None, "money_in": a, "balance": None} for d, t, a in ROWS_E_PAY]
+            + [{"date": d, "description": t, "money_out": a, "money_in": None, "balance": None} for d, t, a in ROWS_E_BUY])
+    return buf.getvalue(), {"opening": f"{previous:.2f}", "closing": f"{new:.2f}", "rows": rows,
+                            "period": ("2026-11-03", "2026-12-02")}
+
+
+def _long(iso):
+    mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][int(iso[5:7]) - 1]
+    return f"{mon} {int(iso[8:10])}, {iso[:4]}"

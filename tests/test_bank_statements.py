@@ -210,3 +210,62 @@ def test_page_has_the_bank_statements_screen():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
     assert "VIEWS.statements" in html and "/web/api/statements/read" in html and "bank_statements" in html
+
+
+# --- Real-statement fixes (2026-12-07). The owner tried three real statements (a large US bank's
+# checking account, two months, and a credit card). These look-alikes are invented; they copy only
+# the layout features that tripped the reader.
+
+def test_sections_out_of_date_order_take_their_year_from_the_statement_period():
+    data, key = ss.layout_d()
+    st = read(data)
+    # Card purchases from December come after January deposits; they stay in the old year.
+    assert [t["date"] for t in st["transactions"]] == [r["date"] for r in key["rows"]]
+    assert (st["period_start"], st["period_end"]) == key["period"]
+
+
+def test_balance_summary_table_is_not_read_as_transactions():
+    data, key = ss.layout_d()
+    st = read(data)
+    assert st["transaction_count"] == len(key["rows"])
+    assert all(t["description"] for t in st["transactions"])
+
+
+def test_small_print_sentences_and_payment_rows_are_not_column_headers():
+    data, key = ss.layout_d()
+    st = read(data)
+    # "Mobile Banking Payment To Credit Card ..." names "Payment" and "Credit" but is a row.
+    other = [t for t in st["transactions"] if t["description"].startswith("Mobile Banking Payment")]
+    assert [t["money_out"] for t in other] == ["150.00", "150.00"]
+    assert st["total_money_in"] == "590.00" and st["total_money_out"] == "395.50"
+    assert st["document_type"] == "bank_statement"     # small print about credit limits is not a card
+
+
+def test_credit_card_statement_purchases_are_money_out_and_payments_money_in():
+    data, key = ss.card_statement()
+    st = read(data)
+    assert st["document_type"] == "credit_card_statement"
+    assert as_rows(st) == expected(key)
+    assert st["opening_balance"] == key["opening"]
+    assert st["closing_balance"] == key["closing"]          # amount printed on the line below the label
+    assert st["check"] == {"balance_matches": True, "difference": "0.00"}
+    assert (st["period_start"], st["period_end"]) == key["period"]
+    assert st["flagged_count"] == 0
+
+
+def test_card_statement_rows_export_as_card_charges_and_refunds():
+    data, _ = ss.card_statement()
+    st = read(data)
+    rows = [{"date": t["date"], "description": t["description"], "money_out": t["money_out"],
+             "money_in": t["money_in"], "balance": None} for t in st["transactions"]]
+    clean, skipped = sx.clean_rows(rows)
+    text = sx.iif(clean, "mdy", account_type="credit_card")
+    assert not skipped
+    assert "TRNS\tCCARD REFUND\t11/20/2026" in text and "TRNS\tCREDIT CARD\t11/05/2026" in text
+
+
+def test_website_checks_card_statements_with_the_card_formula():
+    html = open("app/static/app.html", encoding="utf-8").read()
+    assert 's.document_type === "credit_card_statement"' in html
+    assert "open + t.tout - t.tin" in html                       # previous + purchases − payments = new
+    assert 'acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank"' in html

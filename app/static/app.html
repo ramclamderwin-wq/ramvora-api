@@ -833,7 +833,8 @@ function statementResult() {
   const paintSummary = () => {
     const t = stTotals(s.rows);
     const open = s.opening_balance != null ? Number(s.opening_balance) : null, close = s.closing_balance != null ? Number(s.closing_balance) : null;
-    const diff = open != null && close != null ? Math.round((open + t.tin - t.tout - close) * 100) / 100 : null;
+    const card = s.document_type === "credit_card_statement";   // the balance is money owed
+    const diff = open != null && close != null ? Math.round(((card ? open + t.tout - t.tin : open + t.tin - t.tout) - close) * 100) / 100 : null;
     const flagged = s.rows.filter(r => r.needs_review).length;
     summary.replaceChildren(h("h2", {}, s.filename || "Statement"),
       h("dl", {class: "kv"},
@@ -844,7 +845,8 @@ function statementResult() {
         h("dt", {}, "Closing balance"), h("dd", {}, money(s.closing_balance, cur), s.closing_balance_source === "last row" ? h("span", {class: "muted small"}, " (from the last row)") : null),
         h("dt", {}, "Transactions"), h("dd", {}, `${s.rows.length}` + (flagged ? ` · ${flagged} to check` : ""))),
       diff === null ? h("div", {class: "banner warn"}, "The opening or closing balance was not found, so the totals could not be checked. Compare them with the statement.")
-        : diff === 0 ? h("div", {class: "banner ok"}, "The totals add up: opening balance + money in − money out = closing balance.")
+        : diff === 0 ? h("div", {class: "banner ok"}, card ? "The totals add up: previous balance + money out (purchases) − money in (payments) = new balance."
+                                                          : "The totals add up: opening balance + money in − money out = closing balance.")
         : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
       ...(s.warnings || []).filter(w => !/off by|not found, so/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
   };
@@ -870,7 +872,7 @@ function statementResult() {
   const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (Caribbean, UK, Canada and most other places)"));
   dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
   const acctType = h("select", {"aria-label": "Account type"}, h("option", {value: "bank"}, "Bank account"), h("option", {value: "credit_card"}, "Credit card"));
-  acctType.value = saved.account_type || "bank";
+  acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank";   // follows the statement read
   const acct = h("input", {type: "text", maxlength: "100", placeholder: "Checking", value: saved.account || "", "aria-label": "Account name in QuickBooks"});
   const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
   const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
