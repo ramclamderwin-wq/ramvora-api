@@ -180,6 +180,28 @@ async function api(path, opts = {}) {
   if (!r.ok) { const e = new Error((d.error && d.error.message) || (typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again.")); e.code = d.error && d.error.code; e.status = r.status; throw e; }
   return d;
 }
+// Upload with a progress percentage (fetch cannot report upload progress). Same errors as api().
+function apiUpload(path, body, onProgress, retried) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path); x.withCredentials = true; x.setRequestHeader("X-CSRF-Token", CSRF);
+    x.upload.onprogress = e => { if (e.lengthComputable && onProgress) onProgress(Math.min(100, Math.round(100 * e.loaded / e.total))); };
+    x.onerror = () => reject(new Error("The upload was interrupted. Check your connection and try again."));
+    x.onload = async () => {
+      let d = {}; try { d = JSON.parse(x.responseText || "{}"); } catch (e) { /* not JSON */ }
+      if (x.status === 401) { location.href = "/login"; return reject(new Error("Please sign in.")); }
+      if (x.status === 403 && !retried && d.error && d.error.code === "csrf_failed") {
+        try { await loadMe(); resolve(await apiUpload(path, body, onProgress, true)); } catch (e) { reject(e); } return;
+      }
+      if (x.status < 200 || x.status >= 300) {
+        const e = new Error((d.error && d.error.message) || (typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again."));
+        e.code = d.error && d.error.code; e.status = x.status; return reject(e);
+      }
+      resolve(d);
+    };
+    x.send(body);
+  });
+}
 async function download(path, opts) {
   const r = await api(path, {...opts, raw: true});
   const cd = r.headers.get("content-disposition") || "", name = (cd.match(/filename="([^"]+)"/) || [])[1] || "ramvora-export";
@@ -342,7 +364,7 @@ function dropzone(compact) {
     ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
     svg("upload"), h("strong", {}, "Drop as many invoices as you like, or click to choose"),
     h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
-    h("span", {class: "muted small"}, "Bigger PDFs (up to 500 pages or 200 MB) are read in the background: you can leave this page and come back."));
+    h("span", {class: "muted small"}, "Bigger PDFs (up to 5,000 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
   return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker()), zone, input, queue);
 }
@@ -374,8 +396,8 @@ async function process(files, queue) {
       continue;
     }
     try {
-      if (isPdf && files[i].size > SMALL_FILE_MAX) status.textContent = "Uploading large file";
-      const doc = await api(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", {method: "POST", body: fd});
+      const doc = await apiUpload(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", fd,
+        pct => { status.textContent = pct < 100 ? `Uploading ${pct}%` : "Processing"; });
       sp.classList.add("hidden");
       if (doc.job) {
         // Too big to read while you wait: it is read in the background (see "Large files" below).
@@ -886,6 +908,34 @@ function stCheckBadge(d) {
   if (d.balance_matches === false) return h("span", {class: "badge warn"}, "Totals off");
   return h("span", {class: "badge info"}, "Not checked");
 }
+// Long statements read in the background: one line each with a progress bar, refreshed while any is running.
+let ST_WATCH = null, ST_JOBS_TIMER = null;
+const ST_JOBS_BOX = h("div", {class: "grid", style: "gap:8px"});
+function stJobRow(j) {
+  const pct = j.pages_total ? Math.round(100 * j.pages_done / j.pages_total) : 0;
+  const what = j.status === "queued" ? "Waiting its turn…" : j.status === "reading" ? `Reading page ${fmt(j.pages_done)} of ${fmt(j.pages_total)} (${pct}%)`
+    : j.status === "done" ? "Done" : j.status === "cancelled" ? "Stopped. No pages were charged." : (j.error || "Could not be read.");
+  return h("div", {class: "st-job", style: "border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px"},
+    h("div", {class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:wrap"},
+      h("strong", {style: "overflow-wrap:anywhere"}, j.filename || "Statement"),
+      j.status === "done" && j.statement_id ? h("a", {class: "btn light small", href: "#statements/" + j.statement_id}, "Open")
+        : (j.status === "queued" || j.status === "reading") ? h("button", {class: "btn light small", onclick: async () => {
+            try { await api(`/web/api/statements/jobs/${j.id}/cancel`, {method: "POST"}); refreshStJobs(); } catch (e) { toast(e.message); } }}, "Stop") : null),
+    (j.status === "queued" || j.status === "reading") ? h("div", {class: "meter"}, h("span", {style: `width:${pct}%`})) : null,
+    h("span", {class: "small " + (j.status === "failed" ? "" : "muted"), style: j.status === "failed" ? "color:var(--bad)" : ""}, what));
+}
+async function refreshStJobs() {
+  clearTimeout(ST_JOBS_TIMER);
+  let data; try { data = await api("/web/api/statements/jobs"); } catch (e) { return; }
+  const items = data.items || [];
+  ST_JOBS_BOX.replaceChildren(...(items.length ? [h("h3", {style: "margin:6px 0 0"}, "Long statements"), ...items.slice(0, 5).map(stJobRow)] : []));
+  const watched = ST_WATCH && items.find(j => j.id === ST_WATCH);
+  if (watched && watched.status === "done") {
+    ST_WATCH = null; await loadMe(); toast(`${watched.filename} is ready.`);
+    if ((location.hash.slice(1) || "") === "statements" && watched.statement_id) { location.hash = "#statements/" + watched.statement_id; return; }
+  }
+  if (items.some(j => j.status === "queued" || j.status === "reading")) ST_JOBS_TIMER = setTimeout(refreshStJobs, 1500);
+}
 VIEWS.statements = async (arg) => {
   if (!stOn()) return h("div", {class: "card"}, h("h2", {}, "Bank statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
   await loadFolders();
@@ -893,23 +943,35 @@ VIEWS.statements = async (arg) => {
   if (ST_FOLDER && ST_FOLDER !== "unfiled" && !FOLDERS.items.some(f => f.id === ST_FOLDER && accepts(f, "statements"))) ST_FOLDER = "";
   const input = h("input", {type: "file", accept: ".pdf,application/pdf", id: "statement-file"});
   const status = h("p", {class: "muted small"});
+  const bar = h("div", {class: "meter hidden", style: "max-width:420px"}, h("span", {style: "width:0%"}));
+  const setBar = pct => { bar.classList.remove("hidden"); bar.firstChild.style.width = pct + "%"; };
   input.addEventListener("change", async () => {
     const f = input.files[0]; if (!f) return;
-    status.textContent = `Reading ${f.name}…`; input.disabled = true;
+    input.disabled = true; status.textContent = `Uploading ${f.name}… 0%`; setBar(0);
     const fd = new FormData(); fd.append("file", f); if (STATEMENT_FOLDER) fd.append("folder_id", STATEMENT_FOLDER);
     try {
-      const st = await api("/web/api/statements/read", {method: "POST", body: fd}); status.textContent = ""; await loadMe();
+      const st = await apiUpload("/web/api/statements/read", fd, pct => {
+        setBar(pct); status.textContent = pct < 100 ? `Uploading ${f.name}… ${pct}%` : `Reading ${f.name}…`; });
+      bar.classList.add("hidden");
+      if (st.job) {
+        // A long statement: read in the background. Progress is in "Long statements" below; you can keep working.
+        status.textContent = `${f.name} (${fmt(st.job.pages_total)} pages) is being read in the background. You can keep working; it opens here when it's done.`;
+        ST_WATCH = st.job.id; refreshStJobs(); return;
+      }
+      status.textContent = ""; await loadMe();
       if (st.saved && st.id) { location.hash = "#statements/" + st.id; return; }
       STATEMENT = st; STATEMENT.rows = st.transactions.map(t => ({...t})); route();
     }
-    catch (e) { status.textContent = e.message; }
+    catch (e) { bar.classList.add("hidden"); status.textContent = e.message; }
     finally { input.disabled = false; input.value = ""; }
   });
   const upload = h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Read a bank statement"),
     h("p", {class: "muted"}, "Upload a statement PDF (the one your bank emails or lets you download works best; scanned statements are read too, less reliably). RAMVORA lists every transaction, checks the totals against the opening and closing balance, and makes files for Excel and QuickBooks."),
     h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")),
-    h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), status,
+    h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), bar, status,
+    ST_JOBS_BOX,
     h("p", {class: "muted small"}, `Each page is counted against your monthly pages (a 3-page statement uses 3 pages). What is read is saved in your account, encrypted, for ${ME.storage.retention_days} days (the PDF itself is not kept). You can delete it at any time.`));
+  refreshStJobs();
   // Saved statements in the chosen folder.
   const data = await api("/web/api/statements?" + new URLSearchParams({folder: ST_FOLDER, limit: 200}));
   const sel = new Set(), bulk = [];

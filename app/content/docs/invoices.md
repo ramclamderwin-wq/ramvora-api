@@ -147,7 +147,7 @@ does not classify goods. At most 500 line items are returned per document.
 # Large files (read in the background)
 
 A PDF too big to read while you wait (more than 50 pages, more than 15 scanned pages, or more
-than 25 MB) can be sent to be read in the background: up to **500 pages and 200 MB**.
+than 25 MB) can be sent to be read in the background: up to **5,000 pages and 200 MB**.
 
 - **Website:** just upload it the normal way. It moves to the "Large files" list on the Upload
   page with a progress bar, and each invoice appears in your history as soon as it is found.
@@ -193,7 +193,7 @@ How it works and what it costs:
 | Upload size | 25 MB |
 | PDF pages | 50 per file |
 | Scanned (image) pages per PDF | 15 (larger files: read in the background) |
-| Large files read in the background | 500 pages, 200 MB, 3 at a time |
+| Large files read in the background | 5,000 pages, 200 MB, 3 at a time |
 | Pasted text | 200,000 characters |
 | Billing unit | 1 page per PDF page, image or text request |
 

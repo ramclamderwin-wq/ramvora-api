@@ -412,7 +412,7 @@ async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
 async def upload_large_file(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
                             currency: str = Form("", max_length=8),
                             me: WebSession = Depends(current)) -> dict[str, Any]:
-    """A large PDF (up to 500 pages / 200 MB), read in the background."""
+    """A large PDF (up to 5,000 pages / 200 MB), read in the background."""
     from app.main import enforce_account_access
     enforce_account_access(me.account)
     chosen = _chosen_currency(currency)
@@ -920,6 +920,53 @@ def _require_statements() -> None:
         raise ApiError(404, "not_found", "Not Found")
 
 
+def _pdf_page_count(data: bytes) -> int:
+    import pypdfium2 as pdfium
+    from app import main as core
+    if not data.startswith(b"%PDF"):
+        raise ApiError(400, "invalid_request", "The file does not appear to be a valid PDF.")
+    with core._PDFIUM_LOCK:
+        try:
+            document = pdfium.PdfDocument(data)
+        except Exception as exc:
+            raise ApiError(400, "invalid_request", "The uploaded PDF is invalid or unreadable.") from exc
+        try:
+            count = len(document)
+        finally:
+            document.close()
+    if count < 1:
+        raise ApiError(400, "invalid_request", "The uploaded PDF contains no pages.")
+    return count
+
+
+@router.get("/statements/jobs")
+def statement_jobs_list(me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_jobs
+    _require_statements()
+    return {"items": statement_jobs.list_for(int(me.account["id"]))}
+
+
+@router.get("/statements/jobs/{job_id}")
+def statement_job(job_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_jobs
+    _require_statements()
+    job = statement_jobs.get(int(me.account["id"]), job_id)
+    if not job:
+        raise ApiError(404, "not_found", "This statement is no longer being read. If the server restarted, upload it "
+                                         "again; no pages were charged.")
+    return job
+
+
+@router.post("/statements/jobs/{job_id}/cancel")
+def statement_job_cancel(job_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_jobs
+    _require_statements()
+    job = statement_jobs.cancel(int(me.account["id"]), job_id)
+    if not job:
+        raise ApiError(404, "not_found", "That statement was not found.")
+    return job
+
+
 @router.post("/statements/read")
 async def read_statement(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
                          me: WebSession = Depends(current)) -> dict[str, Any]:
@@ -943,11 +990,22 @@ async def read_statement(file: UploadFile = File(...), folder_id: str = Form("",
     filename = os.path.basename(file.filename or "statement.pdf")[:200]
     if not filename.lower().endswith(".pdf"):
         raise ApiError(415, "unsupported_file", "Upload the bank statement as a PDF.")
-    data = await file.read(core.MAX_UPLOAD_BYTES + 1)
-    if len(data) > core.MAX_UPLOAD_BYTES:
-        raise ApiError(413, "file_too_large", "This file is too large.")
+    from app import statement_jobs
+    data = await file.read(statement_jobs.MAX_STATEMENT_JOB_BYTES + 1)
+    if len(data) > statement_jobs.MAX_STATEMENT_JOB_BYTES:
+        raise ApiError(413, "file_too_large", f"This file is larger than {statement_jobs.MAX_STATEMENT_JOB_BYTES // (1024 * 1024)} MB. "
+                                              "Split it and try again.")
     if not data:
         raise ApiError(400, "invalid_request", "The file is empty.")
+    # A long statement (or a big file) is read in the background with progress instead of being refused.
+    if len(data) > core.MAX_UPLOAD_BYTES or await run_in_threadpool(core._needs_background, data):
+        total = await run_in_threadpool(_pdf_page_count, data)
+        try:
+            job = statement_jobs.start(account=me.account, user_id=int(me.user["id"]), data=data, filename=filename,
+                                       folder_id=folder_id, pages=total, product_id=pid)
+        except statement_jobs.StatementJobError as exc:
+            raise ApiError(exc.status, exc.code, exc.message) from exc
+        return {"job": job}
     try:
         pages = await run_in_threadpool(core._preflight_page_count, data, ".pdf")
     except HTTPException as exc:

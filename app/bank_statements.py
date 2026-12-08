@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Callable
 
 from app.layout import Line, Word, group_lines
 
@@ -683,49 +683,64 @@ def _summarise(txs: list[dict[str, Any]], opening: Decimal | None, closing: Deci
 
 # --------------------------------------------------------------------------- files
 
-def read_pdf(data: bytes, *, max_pages: int, max_scanned: int, lock, render_scan, ocr_words) -> tuple[dict[str, Any], int, bool]:
+class StatementCancelled(Exception):
+    """The customer stopped a statement that was being read in the background."""
+
+
+def read_pdf(data: bytes, *, max_pages: int, max_scanned: int, lock, render_scan, ocr_words,
+             progress: Callable[[int, int], None] | None = None,
+             cancelled: Callable[[], bool] | None = None) -> tuple[dict[str, Any], int, bool]:
     """Read a statement PDF. ``render_scan(page)`` and ``ocr_words(image)`` come from the main reader so
-    scanned pages use the same limits. Returns (statement, pages, used_ocr)."""
+    scanned pages use the same limits. Returns (statement, pages, used_ocr).
+
+    Pages are read one at a time: a scanned page is rendered, read by OCR and let go before the next,
+    so a long statement does not hold every page image in memory. ``progress(done, total)`` is called
+    after each page and ``cancelled()`` is checked before each (large files read in the background)."""
     import pypdfium2 as pdfium
     from app.layout import words_from_pdf_page
-    page_words: list[list[Word] | Any] = []
+    used_ocr = False
+    pages: list[list[Line]] = []
     with lock:
         doc = pdfium.PdfDocument(data)
-        try:
-            count = len(doc)
-            if count > max_pages:
-                raise ValueError(f"This statement has {count} pages; the limit is {max_pages}.")
-            scanned = 0
-            for i in range(count):
+        count = len(doc)
+    try:
+        if count > max_pages:
+            raise ValueError(f"This statement has {count} pages; the limit is {max_pages}.")
+        scanned = 0
+        for i in range(count):
+            if cancelled is not None and cancelled():
+                raise StatementCancelled()
+            image = None
+            words: list[Word] | None = None
+            with lock:
                 page = doc[i]
                 try:
                     tp = page.get_textpage()
                     try:
                         if len(tp.get_text_bounded().strip()) >= 20:
-                            page_words.append(words_from_pdf_page(tp, page.get_size()[1]))
-                            continue
+                            words = words_from_pdf_page(tp, page.get_size()[1])
                     finally:
                         tp.close()
-                    scanned += 1
-                    if scanned > max_scanned:
-                        raise ValueError(f"This statement has more than {max_scanned} scanned pages. "
-                                         "Split it and try again.")
-                    page_words.append(render_scan(page))
+                    if words is None:
+                        scanned += 1
+                        if scanned > max_scanned:
+                            raise ValueError(f"This statement has more than {max_scanned} scanned pages. "
+                                             "Split it and try again.")
+                        image = render_scan(page)
                 finally:
                     page.close()
-        finally:
+            if image is not None:
+                used_ocr = True
+                try:
+                    words = ocr_words(image)
+                finally:
+                    image.close()
+            pages.append(group_lines(words, gap_factor=1.2) if words else [])
+            if progress is not None:
+                progress(i + 1, count)
+    finally:
+        with lock:
             doc.close()
-    used_ocr = False
-    pages: list[list[Line]] = []
-    for item in page_words:
-        if isinstance(item, list):
-            pages.append(group_lines(item, gap_factor=1.2) if item else [])
-        else:
-            used_ocr = True
-            try:
-                pages.append(group_lines(ocr_words(item), gap_factor=1.2))
-            finally:
-                item.close()
     statement = read_lines(pages)
     statement["pages"] = len(pages)
     statement["ocr_used"] = used_ocr

@@ -77,7 +77,7 @@ async def commercial_invoice_file(file: UploadFile = File(...), key_record: dict
 
 
 async def create_job(file: UploadFile = File(...), key_record: dict[str, Any] = Depends(_write)) -> dict[str, Any]:
-    """Send a large PDF (up to 500 pages / 200 MB) to be read in the background.
+    """Send a large PDF (up to 5,000 pages / 200 MB) to be read in the background.
 
     Answers at once with the job id; check ``GET /v1/invoices/jobs/{id}`` for progress and
     results (invoices appear as they are found). All pages are reserved up front; pages that

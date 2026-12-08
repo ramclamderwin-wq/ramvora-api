@@ -36,7 +36,7 @@ from app.security import _connect
 
 logger = logging.getLogger("invoice_api")
 
-MAX_JOB_PAGES = int(os.getenv("MAX_JOB_PAGES", "500"))
+MAX_JOB_PAGES = int(os.getenv("MAX_JOB_PAGES", "5000"))  # owner 2026-12-08: was 500
 MAX_JOB_UPLOAD_BYTES = int(os.getenv("MAX_JOB_UPLOAD_BYTES", str(200 * 1024 * 1024)))
 MAX_ACTIVE_JOBS_PER_ACCOUNT = int(os.getenv("MAX_ACTIVE_JOBS_PER_ACCOUNT", "3"))
 JOB_PAGE_SECONDS = float(os.getenv("JOB_PAGE_SECONDS", "90"))       # time limit for one page
