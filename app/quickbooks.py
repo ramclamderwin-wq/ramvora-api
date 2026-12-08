@@ -84,6 +84,7 @@ class Entry:
     category: str
     flagged: list[str]
     filename: str
+    category_name: str = ""        # the customer's own category: its name is the account name
 
 
 @dataclass
@@ -163,12 +164,20 @@ def plan(docs: list[dict[str, Any]]) -> Plan:
         supplier = _clean(f.get("supplier_name"), _NAME_MAX)
         tc = res.get("tax_category") or {}
         category = tc.get("category") if tc.get("category") in DEFAULT_ACCOUNTS else "uncategorised"
+        own_name = ""
+        if _is_custom(tc.get("category")) and tc.get("name") and tc.get("schedule_c_line") != "-":
+            category, own_name = tc["category"], _clean(tc["name"], _ACCOUNT_MAX)   # the customer's own category
         entries.append(Entry(
             doc_id=str(d.get("id") or ""), supplier=supplier or UNKNOWN_SUPPLIER, supplier_known=bool(supplier),
-            number=_clean(f.get("invoice_number")), day=day, total=total, category=category,
+            number=_clean(f.get("invoice_number")), day=day, total=total, category=category, category_name=own_name,
             flagged=list(d.get("needs_review") or res.get("fields_needing_review") or []),
             filename=_clean(d.get("filename"), 120)))
     return Plan(entries, skipped)
+
+
+def _is_custom(category_id: Any) -> bool:
+    from app.custom_categories import is_custom
+    return is_custom(category_id)
 
 
 def accounts_for(entries: list[Entry], overrides: dict[str, str] | None) -> dict[str, str]:
@@ -176,7 +185,8 @@ def accounts_for(entries: list[Entry], overrides: dict[str, str] | None) -> dict
     overrides = overrides or {}
     out = {}
     for e in entries:
-        name = _clean(overrides.get(e.category), _ACCOUNT_MAX) or DEFAULT_ACCOUNTS[e.category]
+        name = _clean(overrides.get(e.category), _ACCOUNT_MAX) or DEFAULT_ACCOUNTS.get(e.category) or e.category_name \
+            or DEFAULT_ACCOUNTS["uncategorised"]
         out[e.category] = name
     return out
 
@@ -283,14 +293,16 @@ def summary(docs: list[dict[str, Any]]) -> dict[str, Any]:
     """What the download window shows before the file is made."""
     p = plan(docs)
     cats: dict[str, int] = {}
+    names: dict[str, str] = {}
     for e in p.entries:
         cats[e.category] = cats.get(e.category, 0) + 1
+        names[e.category] = DEFAULT_ACCOUNTS.get(e.category) or e.category_name
     return {
         "included": len(p.entries),
         "total": _money(sum((e.total for e in p.entries), Decimal("0.00"))),
         "flagged": sum(1 for e in p.entries if e.flagged),
         "supplier_missing": sum(1 for e in p.entries if not e.supplier_known),
         "skipped": p.skipped,
-        "categories": [{"category": c, "count": n, "default_account": DEFAULT_ACCOUNTS[c]} for c, n in cats.items()],
+        "categories": [{"category": c, "count": n, "default_account": names[c]} for c, n in cats.items()],
         "default_payment_account": DEFAULT_PAYMENT_ACCOUNT,
     }

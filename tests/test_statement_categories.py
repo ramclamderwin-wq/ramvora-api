@@ -188,5 +188,5 @@ def test_unsure_category_reason_is_written_on_the_page_not_only_on_hover():
     page = open("app/static/app.html", encoding="utf-8").read()
     assert 'h("span", {class: "st-check"}' in page and '"Please check: "' in page
     assert "Schedule C line ${info.schedule_c_line}" in page
-    assert 'h("option", {value: c.id, selected: c.id === r.category ? true : null}, c.name)' in page
+    assert 'h("option", {value: c.id, selected: c.id === current ? true : null}, c.name)' in page   # full names (also "Your categories")
     assert "money you took for yourself" in page and "None of these go on Schedule C" in page

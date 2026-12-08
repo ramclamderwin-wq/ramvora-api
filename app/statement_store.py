@@ -149,14 +149,16 @@ def save_rows(account_id: int, sid: str, rows: list[dict[str, Any]]) -> dict[str
             return None
         statement = _dec(row["result_enc"]) or {}
         old = statement.get("transactions") or []
+        from app import custom_categories as cc
         from app import transaction_categories as tc
+        own = cc.all_for(account_id)
         statement["transactions"] = [{
             "date": r.get("date"), "description": r.get("description") or "",
             "money_out": r.get("money_out"), "money_in": r.get("money_in"), "balance": r.get("balance"),
             "page": (old[i].get("page") if i < len(old) else None),
             "needs_review": bool(r.get("needs_review")),
             "notes": (old[i].get("notes") if i < len(old) and r.get("needs_review") else []) or [],
-            **dict(zip(("category", "category_status", "category_reason"), tc.clean(r))),
+            **dict(zip(("category", "category_status", "category_reason"), tc.clean(r, own))),
         } for i, r in enumerate(rows)]
         _recheck(statement)
         conn.execute("UPDATE bank_statements SET result_enc=?, summary_enc=?, updated_at=? WHERE id=? AND account_id=?",
@@ -167,8 +169,9 @@ def save_rows(account_id: int, sid: str, rows: list[dict[str, Any]]) -> dict[str
 def set_category(account_id: int, sid: str, index: int, category_id: str, remember: bool = True) -> dict[str, Any] | None:
     """The customer chose a category for one row. Rows of this statement with the same payee follow,
     and (unless ``remember`` is false) the choice is remembered for that payee in this folder."""
+    from app import custom_categories as cc
     from app import transaction_categories as tc
-    if category_id not in tc.BY_ID:
+    if category_id not in tc.BY_ID and not cc.get(account_id, category_id):
         raise ValueError("Unknown category.")
     with _connect() as conn:
         row = conn.execute("SELECT result_enc, folder_id FROM bank_statements WHERE id=? AND account_id=? AND expires_at>?",

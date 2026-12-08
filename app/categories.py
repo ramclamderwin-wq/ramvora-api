@@ -187,7 +187,13 @@ def _money(value: Any) -> Decimal:
         return Decimal(0)
 
 
-def suggest(result: dict[str, Any], remembered: str | None = None) -> dict[str, Any]:
+def custom_block(own: dict[str, Any], status: str, reason: str) -> dict[str, Any]:
+    """An invoice-level block for one of the customer's own categories."""
+    return {"category": own["id"], "name": own["name"], "schedule_c_line": own["schedule_c_line"], "status": status,
+            "reason": reason, "disclaimer": DISCLAIMER, "custom": True}
+
+
+def suggest(result: dict[str, Any], remembered: str | dict[str, Any] | None = None) -> dict[str, Any]:
     """Suggest the invoice's category and each line's. Changes ``result`` in place and returns
     the invoice-level block."""
     fields = result.get("fields") or {}
@@ -210,7 +216,9 @@ def suggest(result: dict[str, Any], remembered: str | None = None) -> dict[str, 
                                     "status": "not_applicable"}
         result["tax_category"] = block
         return block
-    if remembered and remembered in BY_ID:
+    if isinstance(remembered, dict):      # one of the customer's own categories
+        block = custom_block(remembered, "remembered", "You chose this category for this supplier before.")
+    elif remembered and remembered in BY_ID:
         block = _block(BY_ID[remembered], "remembered", "You chose this category for this supplier before.")
     else:
         block = _invoice_block(supplier, weights, lines, result)
@@ -287,12 +295,18 @@ def remembered_category(account_id: int | None, supplier: str | None, folder_id:
     with _connect() as conn:
         row = conn.execute("SELECT category_id FROM supplier_categories WHERE account_id=? AND supplier_key=?",
                            (int(account_id), key)).fetchone()
-    return row["category_id"] if row and row["category_id"] in BY_ID else None
+    if not row:
+        return None
+    from app import custom_categories as cc
+    if row["category_id"] in BY_ID or cc.get(account_id, row["category_id"]):
+        return row["category_id"]
+    return None
 
 
 def remember_category(account_id: int, supplier: str | None, category_id: str, folder_id: str | None = None) -> bool:
+    from app import custom_categories as cc
     key = _scoped(supplier_key(supplier), folder_id)
-    if key is None or category_id not in BY_ID:
+    if key is None or (category_id not in BY_ID and not cc.get(account_id, category_id)):
         return False
     from app.security import _connect
     with _connect() as conn:
@@ -319,5 +333,7 @@ def forget_folder(account_id: int, folder_id: str) -> None:
 def categorise(result: dict[str, Any], account_id: int | None, folder_id: str | None = None) -> None:
     """Add suggestions to an API/web result, including every invoice of a multi-invoice file."""
     parts = [result] + [p for p in (result.get("invoices") or []) if p.get("status") == "ok"]
+    from app import custom_categories as cc
     for part in parts:
-        suggest(part, remembered_category(account_id, _supplier_of(part), folder_id))
+        remembered = remembered_category(account_id, _supplier_of(part), folder_id)
+        suggest(part, cc.get(account_id, remembered) if cc.is_custom(remembered) else remembered)

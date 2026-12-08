@@ -620,7 +620,52 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
 
 // Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
 const CAT_STATUS = {not_applicable: "Not a purchase", suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
-function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id); return c ? c.name : ""; }
+function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id) || ownCat(id); return c ? c.name : ""; }
+// Categories the customer adds themselves ("Your categories"). Saved ones are offered in every menu;
+// an unsaved one only shows on the rows that already use it.
+const ADD_OWN = "__add_own__";
+const SCH_C_LINES = {"8": "Advertising", "9": "Car and truck expenses", "10": "Commissions and fees", "11": "Contract labor", "13": "Depreciation",
+  "15": "Insurance", "16b": "Interest (other)", "17": "Legal and professional services", "18": "Office expense", "20a": "Rent: vehicles and equipment",
+  "20b": "Rent: other business property", "21": "Repairs and maintenance", "22": "Supplies", "23": "Taxes and licenses", "24a": "Travel",
+  "24b": "Business meals", "25": "Utilities", "26": "Wages", "27a": "Other expenses", "27b": "Energy-efficient buildings deduction"};
+function lineLabel(l) { return l === "-" ? "Not an expense (not on Schedule C)" : String(l).startsWith("Part III") ? "Cost of goods sold (Part III, line 36)" : `Schedule C line ${l}: ${SCH_C_LINES[l] || ""}`; }
+function ownCats() { return (ME.tax_categories || {}).custom || []; }
+function ownCat(id) { return ownCats().find(c => c.id === id) || null; }
+function ownCatsFor(current) { return ownCats().filter(c => c.saved || c.id === current); }
+function addOwnCategory() {
+  return new Promise(resolve => {
+    const name = h("input", {type: "text", maxlength: "60", placeholder: "For example: Software subscriptions", "aria-label": "Category name"});
+    const lines = ((ME.tax_categories || {}).custom_lines || ["27a", "-"]);
+    const line = h("select", {"aria-label": "Counts as"}, ...lines.map(l => h("option", {value: l, selected: l === "27a" ? true : null}, lineLabel(l))));
+    const keep = h("input", {type: "checkbox", checked: true, "aria-label": "Save it for future use"});
+    const err = h("p", {class: "small", style: "color:var(--bad);margin:0"});
+    const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Add your own category"});
+    const done = c => { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(c); };
+    const onKey = e => { if (e.key === "Escape") done(null); };
+    const add = h("button", {class: "btn primary"}, "Add category");
+    const submit = async () => {
+      if (name.value.trim().length < 2) { err.textContent = "Give the category a name (at least 2 characters)."; name.focus(); return; }
+      add.disabled = true;
+      try {
+        const out = await api("/web/api/categories", {method: "POST", json: {name: name.value, schedule_c_line: line.value, saved: keep.checked}});
+        ME.tax_categories.custom = out.custom || ownCats();
+        toast(keep.checked ? `"${out.category.name}" saved. It is now in your category menus.` : `"${out.category.name}" added.`);
+        done(out.category);
+      } catch (e) { err.textContent = e.message; add.disabled = false; }
+    };
+    add.addEventListener("click", submit);
+    name.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+    overlay.append(h("div", {class: "qb-box", style: "max-width:480px"}, h("h2", {}, "Add your own category"),
+      h("label", {class: "f"}, "Category name", name),
+      h("label", {class: "f"}, "Counts as (for taxes)", line),
+      h("p", {class: "muted small", style: "margin:0"}, "Not sure? \"Other expenses\" (line 27a) is the usual choice for a business expense. Pick \"Not an expense\" for money that isn't a business cost, like a personal loan."),
+      h("label", {class: "small row", style: "gap:8px"}, keep, "Save it for future use (show it in my category menus)"), err,
+      h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: () => done(null)}, "Cancel"), add)));
+    overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
+    document.addEventListener("keydown", onKey);
+    document.body.append(overlay); name.focus();
+  });
+}
 
 // ---- QuickBooks download (new; separate from the CSV/JSON exports) --------------------------
 const QB_KEY = "ramvora.qb";
@@ -704,10 +749,23 @@ function catLabel(id, status) {
   if (!id) return h("span", {class: "muted"}, "—");
   return h("span", {}, catName(id), status === "check" || status === "uncategorised" ? h("span", {class: "badge warn", style: "margin-left:6px"}, "Check") : null);
 }
+function catOptions(current) {
+  const opt = c => h("option", {value: c.id, selected: c.id === current ? true : null}, c.schedule_c_line === "-" ? c.name : `${c.name} (Sch. C ${c.schedule_c_line})`);
+  const own = ownCatsFor(current);
+  return [...((ME.tax_categories || {}).items || []).map(opt), own.length ? h("optgroup", {label: "Your categories"}, ...own.map(opt)) : null,
+    h("option", {value: ADD_OWN}, "+ Add your own category…")].filter(Boolean);
+}
 function catSelect(current, onchange, label) {
-  const sel = h("select", {"aria-label": label}, ...((ME.tax_categories || {}).items || []).map(c =>
-    h("option", {value: c.id, selected: c.id === current ? true : null}, c.schedule_c_line === "-" ? c.name : `${c.name} (Sch. C ${c.schedule_c_line})`)));
-  sel.addEventListener("change", () => onchange(sel.value, sel));
+  const sel = h("select", {"aria-label": label}, ...catOptions(current));
+  let prev = current;
+  sel.addEventListener("change", async () => {
+    if (sel.value === ADD_OWN) {
+      const c = await addOwnCategory();
+      if (!c) { sel.value = prev; return; }
+      sel.replaceChildren(...catOptions(c.id)); sel.value = c.id;
+    }
+    prev = sel.value; onchange(sel.value, sel);
+  });
   return sel;
 }
 function lineItemsCard(d, items, itemTable, footer) {
@@ -1079,15 +1137,20 @@ function statementFolderDialog(folder, count) {
   document.body.append(overlay); sync();
 }
 // Suggested category per transaction (same idea as invoices): expenses first, then money that is not an expense.
-function stCatSelect(r, label) {
+function stCatOptions(current) {
   const items = (ME.tax_categories || {}).transactions || [];
-  const opt = c => h("option", {value: c.id, selected: c.id === r.category ? true : null}, c.name);
-  return h("select", {"aria-label": label, class: "st-cat", title: r.category_reason || null},
-    h("optgroup", {label: "Business expenses"}, ...items.filter(c => c.group === "expense").map(opt)),
-    h("optgroup", {label: "Not an expense"}, ...items.filter(c => c.group !== "expense").map(opt)));
+  const opt = c => h("option", {value: c.id, selected: c.id === current ? true : null}, c.name);
+  const own = ownCatsFor(current);
+  return [h("optgroup", {label: "Business expenses"}, ...items.filter(c => c.group === "expense").map(opt)),
+    h("optgroup", {label: "Not an expense"}, ...items.filter(c => c.group !== "expense").map(opt)),
+    own.length ? h("optgroup", {label: "Your categories"}, ...own.map(opt)) : null,
+    h("option", {value: ADD_OWN}, "+ Add your own category…")].filter(Boolean);
 }
-function stCatInfo(id) { return (((ME.tax_categories || {}).transactions) || []).find(x => x.id === id) || null; }
-function stCatName(id) { const c = (((ME.tax_categories || {}).transactions) || []).find(x => x.id === id); return c ? c.name : "Uncategorised"; }
+function stCatSelect(r, label) {
+  return h("select", {"aria-label": label, class: "st-cat", title: r.category_reason || null}, ...stCatOptions(r.category));
+}
+function stCatInfo(id) { return (((ME.tax_categories || {}).transactions) || []).find(x => x.id === id) || ownCat(id) || null; }
+function stCatName(id) { const c = stCatInfo(id); return c ? c.name : "Uncategorised"; }
 const ST_CAT_FIELDS = r => ({category: r.category || null, category_status: r.category_status || null, category_reason: r.category_reason || null});
 function stTotals(rows) {
   let tin = 0, tout = 0; rows.forEach(r => { tin += Number(r.money_in || 0); tout += Number(r.money_out || 0); });
@@ -1141,11 +1204,18 @@ function statementResult() {
     const info = stCatInfo(r.category || "uncategorised"), line = info && info.schedule_c_line !== "-" ? `Schedule C line ${info.schedule_c_line}` : "";
     note.replaceChildren(...[line ? h("span", {}, line) : null,
       unsure ? h("span", {class: "st-check"}, (line ? " · " : "") + "Please check: " + (r.category_reason || "choose a category.")) : null].filter(Boolean)); };
-  const repaintCats = () => s.rows.forEach((r, i) => { if (catSels[i]) { catSels[i].value = r.category || "uncategorised"; markCat(catSels[i], r, i); } });
+  const repaintCats = () => s.rows.forEach((r, i) => { const sel = catSels[i]; if (!sel) return; const v = r.category || "uncategorised";
+    if (![...sel.options].some(o => o.value === v) || (ownCats().length && !sel.querySelector('optgroup[label="Your categories"]'))) sel.replaceChildren(...stCatOptions(v));
+    sel.value = v; markCat(sel, r, i); });
   const catCell = (r, i) => {
     const sel = stCatSelect(r, "Category, row " + (i + 1)); catSels[i] = sel;
     catNotes[i] = h("div", {class: "st-catnote small muted"}); markCat(sel, r, i);
     sel.addEventListener("change", async () => {
+      if (sel.value === ADD_OWN) {
+        const c = await addOwnCategory();
+        if (!c) { sel.value = r.category || "uncategorised"; return; }
+        sel.replaceChildren(...stCatOptions(c.id)); sel.value = c.id;
+      }
       r.category = sel.value; r.category_status = "customer_set"; r.category_reason = "You chose this category.";
       if (!s.id) { repaintCats(); paintCats(); return; }
       try {
@@ -1227,6 +1297,23 @@ function statementResult() {
   return [summary, table, cats, dl];
 }
 
+// The customer's own categories: add one, or remove a saved one from the menus (rows that use it keep it).
+function ownCategoriesCard() {
+  const box = h("div", {class: "card grid", style: "gap:10px"});
+  const paint = () => {
+    const saved = ownCats().filter(c => c.saved);
+    box.replaceChildren(h("h2", {}, "Your categories"),
+      h("p", {class: "muted small"}, "Categories you added yourself. Saved ones appear in the category menus for invoices and bank statements. Removing one only takes it out of the menus; invoices and transactions that already use it keep it."),
+      saved.length ? h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Counts as"), h("th", {}, ""))),
+        h("tbody", {}, ...saved.map(c => h("tr", {}, h("td", {}, c.name), h("td", {class: "small"}, lineLabel(c.schedule_c_line)),
+          h("td", {}, h("button", {class: "btn light small", "aria-label": "Remove " + c.name, onclick: async () => {
+            try { const out = await api(`/web/api/categories/${c.id}/saved`, {method: "POST", json: {saved: false}}); ME.tax_categories.custom = out.custom; toast(`"${c.name}" removed from your menus.`); paint(); }
+            catch (e) { toast(e.message); } }}, "Remove"))))))) : h("p", {class: "muted"}, "You haven't saved any categories yet."),
+      h("div", {}, h("button", {class: "btn light small", onclick: async () => { if (await addOwnCategory()) paint(); }}, "+ Add your own category")));
+  };
+  paint();
+  return box;
+}
 VIEWS.account = async () => {
   const name = h("input", {value: ME.user.name || "", maxlength: "100", autocomplete: "name"});
   const cur = h("input", {type: "password", autocomplete: "current-password"}), nw = h("input", {type: "password", autocomplete: "new-password", minlength: "10"});
@@ -1240,6 +1327,7 @@ VIEWS.account = async () => {
       h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Change password"),
         h("label", {class: "f"}, "Current password", cur), h("label", {class: "f"}, "New password (at least 10 characters)", nw),
         h("div", {}, h("button", {class: "btn", onclick: async () => { try { const d = await api("/web/api/password/change", {method: "POST", json: {current_password: cur.value, new_password: nw.value}}); CSRF = d.csrf; cur.value = nw.value = ""; toast("Password changed. Other devices were signed out."); } catch (e) { toast(e.message); } }}, "Change password")))),
+    ownCategoriesCard(),
     h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your data"),
       h("p", {class: "muted"}, "Your invoices and their extracted results are saved encrypted so you can look at them again. Only your account can see them. Every invoice and result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
       h("div", {}, h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Delete ALL saved invoice results now? This can't be undone.")) return; const d = await api("/web/api/invoices/delete", {method: "POST", json: {all: true}}); toast(d.deleted + " results deleted."); }}, "Delete all saved results"))),

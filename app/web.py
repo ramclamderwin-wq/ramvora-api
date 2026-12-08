@@ -244,7 +244,7 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "plans": [{"id": p.id, "name": p.name, "price_usd_month": p.price_usd_month, "monthly_quota": p.quota,
                    "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
-        "tax_categories": _tax_categories(),
+        "tax_categories": _tax_categories(int(acc["id"])),
         "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on()},
         "currency_choices": _currency_choices(),
         "csrf": me.csrf,
@@ -274,10 +274,42 @@ def _statements_on() -> bool:
     return bank_statements.enabled()
 
 
-def _tax_categories() -> dict[str, Any]:
+def _tax_categories(account_id: int | None = None) -> dict[str, Any]:
     from app.categories import DISCLAIMER, catalogue
-    from app import transaction_categories
-    return {"items": catalogue(), "disclaimer": DISCLAIMER, "transactions": transaction_categories.catalogue()}
+    from app import custom_categories, transaction_categories
+    return {"items": catalogue(), "disclaimer": DISCLAIMER, "transactions": transaction_categories.catalogue(),
+            "custom": custom_categories.catalogue(account_id), "custom_lines": list(custom_categories.LINES)}
+
+
+class CustomCategoryBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    schedule_c_line: str = Field(default="27a", max_length=20)
+    saved: bool = True
+
+
+class CustomSavedBody(BaseModel):
+    saved: bool
+
+
+@router.post("/categories")
+def create_custom_category(body: CustomCategoryBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """The customer adds their own category; "saved" offers it in the menus from now on."""
+    from app import custom_categories
+    try:
+        cat = custom_categories.create(int(me.account["id"]), body.name, body.schedule_c_line, body.saved)
+    except custom_categories.CustomCategoryError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    return {"category": cat, "custom": custom_categories.catalogue(int(me.account["id"]))}
+
+
+@router.post("/categories/{category_id}/saved")
+def set_custom_category_saved(category_id: str, body: CustomSavedBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Show or hide one of the customer's categories in the menus (rows that use it keep it)."""
+    from app import custom_categories
+    cat = custom_categories.set_saved(int(me.account["id"]), category_id, body.saved)
+    if not cat:
+        raise ApiError(404, "not_found", "That category was not found.")
+    return {"category": cat, "custom": custom_categories.catalogue(int(me.account["id"]))}
 
 
 class ProfileBody(BaseModel):
@@ -1076,13 +1108,13 @@ class StatementExportBody(BaseModel):
 @router.post("/statements/export")
 def export_statement(body: StatementExportBody, me: WebSession = Depends(current)) -> PlainTextResponse:
     import re as _re
-    from app import statement_export
+    from app import custom_categories, statement_export
     _require_statements()
     try:
         text, ext, written, skipped = statement_export.build(
             [r.model_dump() for r in body.rows], body.target, body.date_format, account_type=body.account_type,
             account=body.account, out_account=body.out_account, in_account=body.in_account,
-            use_categories=body.use_categories)
+            use_categories=body.use_categories, custom=custom_categories.all_for(int(me.account["id"])))
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not written:
@@ -1164,7 +1196,7 @@ def delete_statements(body: StatementIdsBody, me: WebSession = Depends(current))
 def export_statement_folder(body: StatementFolderExportBody, me: WebSession = Depends(current)) -> Response:
     """Every saved statement in one folder (or Unfiled) as one ZIP, a file per statement."""
     import re as _re
-    from app import statement_export, statement_store
+    from app import custom_categories, statement_export, statement_store
     _require_statements()
     account_id = int(me.account["id"])
     folder = None if body.folder == "unfiled" else invoice_store.get_folder(account_id, body.folder)
@@ -1176,7 +1208,8 @@ def export_statement_folder(body: StatementFolderExportBody, me: WebSession = De
     data, included, _notes = statement_export.folder_zip(
         statements, body.target, body.date_format, folder_name=folder["name"] if folder else "Unfiled",
         bank_account=body.bank_account, card_account=body.card_account, out_account=body.out_account,
-        in_account=body.in_account, use_categories=body.use_categories)
+        in_account=body.in_account, use_categories=body.use_categories,
+        custom=custom_categories.all_for(account_id))
     if not included:
         raise ApiError(422, "invalid_request", "None of the statements in this folder have rows with a date and an amount.")
     name = _folder_file_name(folder)

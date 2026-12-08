@@ -33,8 +33,13 @@ _EXTRA_ACCOUNTS = {
 }
 
 
-def category_account(category: str | None) -> tuple[str, str] | None:
-    """(QuickBooks account name, IIF account type) for a category, or None to use the defaults."""
+def category_account(category: str | None, custom: dict[str, Any] | None = None) -> tuple[str, str] | None:
+    """(QuickBooks account name, IIF account type) for a category, or None to use the defaults.
+    ``custom``: the customer's own category (an expense goes to an account with its name)."""
+    if custom:
+        if custom.get("group") != "expense":
+            return None
+        return _clean(custom["name"], _ACCOUNT_MAX), "COGS" if str(custom.get("schedule_c_line")).startswith("Part III") else "EXP"
     if category in _EXTRA_ACCOUNTS:
         return _EXTRA_ACCOUNTS[category]
     if category and category != "uncategorised" and category in DEFAULT_ACCOUNTS:
@@ -43,6 +48,9 @@ def category_account(category: str | None) -> tuple[str, str] | None:
 
 
 def _cat_cells(r: dict[str, Any]) -> list[str]:
+    own = r.get("_custom")
+    if own:
+        return [own["name"], "" if own["schedule_c_line"] == "-" else own["schedule_c_line"]]
     c = tc.BY_ID.get(r.get("category") or "")
     if not c:
         return ["", ""]
@@ -61,8 +69,9 @@ def _money(text: Any) -> Decimal | None:
     return value.quantize(Decimal("0.01"))
 
 
-def clean_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """Validate rows from the website. Returns (usable rows, reasons rows were left out)."""
+def clean_rows(rows: list[dict[str, Any]], custom: dict[str, dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Validate rows from the website. Returns (usable rows, reasons rows were left out).
+    ``custom``: the account's own categories (custom_categories.all_for); others are dropped."""
     good, skipped = [], []
     for n, r in enumerate(rows, start=1):
         try:
@@ -77,10 +86,11 @@ def clean_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[s
         if out and inn:
             skipped.append(f"Row {n}: has both money in and money out.")
             continue
-        cat = r.get("category") if r.get("category") in tc.BY_ID else None
+        own = (custom or {}).get(r.get("category") or "")
+        cat = r.get("category") if (r.get("category") in tc.BY_ID or own) else None
         good.append({"date": day, "description": _clean(str(r.get("description") or ""), 300) or "Bank transaction",
                      "money_out": out, "money_in": inn, "balance": _money(r.get("balance")) if r.get("balance") not in (None, "") else None,
-                     "category": cat})
+                     "category": cat, "_custom": own})
     return good, skipped
 
 
@@ -131,7 +141,7 @@ def iif(rows: list[dict[str, Any]], date_format: str, account_type: str = "bank"
     split_for: dict[int, str] = {}
     if use_categories:
         for n, r in enumerate(rows):
-            found = category_account(r.get("category"))
+            found = category_account(r.get("category"), r.get("_custom"))
             if not found or found[0] == acct:
                 continue
             split_for[n] = found[0]
@@ -160,7 +170,7 @@ def build(rows: list[dict[str, Any]], target: str, date_format: str, **options: 
     """(file text, extension, rows written, reasons rows were left out)."""
     if target not in TARGETS or date_format not in DATE_FORMATS:
         raise ValueError("Unknown option.")
-    good, skipped = clean_rows(rows)
+    good, skipped = clean_rows(rows, options.get("custom"))
     if target == "excel":
         return excel_csv(good, date_format), "csv", len(good), skipped
     if target == "online":
@@ -181,7 +191,7 @@ SUFFIX = {"excel": "spreadsheet", "online": "quickbooks-online", "desktop": "qui
 
 def folder_zip(statements: list[dict[str, Any]], target: str, date_format: str, *, folder_name: str = "",
                bank_account: str = "", card_account: str = "", out_account: str = "", in_account: str = "",
-               use_categories: bool = False) -> tuple[bytes, int, list[str]]:
+               use_categories: bool = False, custom: dict[str, dict[str, Any]] | None = None) -> tuple[bytes, int, list[str]]:
     """Every saved statement in a folder, as one ZIP: a file per statement for the chosen target (each
     statement keeps its own account type: bank or credit card), plus a notes file. For Excel, also one
     combined spreadsheet with a Statement column. Returns (zip bytes, statements included, notes)."""
@@ -201,7 +211,7 @@ def folder_zip(statements: list[dict[str, Any]], target: str, date_format: str, 
             filename = st.get("filename") or "statement.pdf"
             rows = st.get("transactions") or []
             try:
-                good, skipped = clean_rows(rows)
+                good, skipped = clean_rows(rows, custom)
             except ValueError as exc:
                 notes.append(f"{filename}: left out ({exc})")
                 continue

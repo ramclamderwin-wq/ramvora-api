@@ -215,12 +215,15 @@ def _lookup(account_id: int, keys: set[str]) -> dict[str, str]:
     with _connect() as conn:
         rows = conn.execute(f"SELECT supplier_key, category_id FROM supplier_categories WHERE account_id=? "
                             f"AND supplier_key IN ({marks})", (int(account_id), *keys)).fetchall()
-    return {r["supplier_key"]: r["category_id"] for r in rows if r["category_id"] in BY_ID}
+    from app import custom_categories as cc
+    own = cc.all_for(account_id) if any(cc.is_custom(r["category_id"]) for r in rows) else {}
+    return {r["supplier_key"]: r["category_id"] for r in rows if r["category_id"] in BY_ID or r["category_id"] in own}
 
 
 def remember(account_id: int, row: dict[str, Any], category_id: str, folder_id: str | None = None) -> bool:
+    from app import custom_categories as cc
     key = _scoped(payee_key(row), folder_id)
-    if key is None or category_id not in BY_ID:
+    if key is None or (category_id not in BY_ID and not cc.get(account_id, category_id)):
         return False
     from datetime import datetime, timezone
     from app.security import _connect
@@ -240,8 +243,11 @@ def categorise(statement: dict[str, Any], account_id: int | None, folder_id: str
                only_missing: bool = False) -> None:
     """Suggest a category for every transaction (in place). Remembered payees win over the rules.
     ``only_missing``: leave rows that already have a category alone (statements saved earlier)."""
+    from app import custom_categories as cc
+    own = cc.all_for(account_id) if only_missing and any(cc.is_custom(r.get("category"))
+                                                          for r in statement.get("transactions") or []) else {}
     rows = [r for r in (statement.get("transactions") or [])
-            if not (only_missing and r.get("category") in BY_ID)]
+            if not (only_missing and (r.get("category") in BY_ID or r.get("category") in own))]
     keyed = {id(r): _scoped(payee_key(r), folder_id) for r in rows}
     memory = _lookup(account_id, {k for k in keyed.values() if k}) if account_id is not None else {}
     for r in rows:
@@ -252,11 +258,11 @@ def categorise(statement: dict[str, Any], account_id: int | None, folder_id: str
             _set(r, *suggest(r))
 
 
-def clean(row: dict[str, Any]) -> tuple[str, str, str]:
+def clean(row: dict[str, Any], custom: dict[str, Any] | None = None) -> tuple[str, str, str]:
     """A row's category fields as sent back by the website, made safe: unknown ids and statuses
-    fall back to the rules."""
+    fall back to the rules. ``custom``: the account's own categories, also accepted."""
     cat, status = row.get("category"), row.get("category_status")
-    if cat in BY_ID and status in STATUSES:
+    if (cat in BY_ID or cat in (custom or {})) and status in STATUSES:
         return cat, status, str(row.get("category_reason") or "")[:300]
     return suggest(row)
 
@@ -278,13 +284,15 @@ def apply_choice(statement: dict[str, Any], index: int, category_id: str) -> int
     return changed
 
 
-def totals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def totals(rows: list[dict[str, Any]], custom: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Money out and money in per category, for the summary table and the spreadsheet."""
     from decimal import Decimal, InvalidOperation
     out: dict[str, dict[str, Any]] = {}
+    custom = custom or {}
     for r in rows:
-        cid = r.get("category") if r.get("category") in BY_ID else "uncategorised"
-        t = out.setdefault(cid, {"category": cid, "name": BY_ID[cid].name, "money_out": Decimal(0),
+        cid = r.get("category") if (r.get("category") in BY_ID or r.get("category") in custom) else "uncategorised"
+        name = custom[cid]["name"] if cid in custom else BY_ID[cid].name
+        t = out.setdefault(cid, {"category": cid, "name": name, "money_out": Decimal(0),
                                  "money_in": Decimal(0), "count": 0})
         for k in ("money_out", "money_in"):
             try:

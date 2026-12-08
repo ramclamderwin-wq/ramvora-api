@@ -606,9 +606,11 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
 
 def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None) -> dict[str, Any] | None:
     """The customer sets the category of an invoice (or of one line). Returns the updated document."""
-    from app.categories import BY_ID, DISCLAIMER
+    from app import custom_categories as cc
+    from app.categories import BY_ID, DISCLAIMER, custom_block
     cat = BY_ID.get(category_id)
-    if cat is None:
+    own = None if cat else cc.get(account_id, category_id)
+    if cat is None and own is None:
         raise ValueError("Unknown category.")
     with _connect() as conn:
         row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
@@ -617,21 +619,27 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
         return None
     result, summary = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
     lines = result.get("line_items") or []
+    cid, cname, cline = (cat.id, cat.name, cat.line) if cat else (own["id"], own["name"], own["schedule_c_line"])
     if line_no is None:
-        block = {"category": cat.id, "name": cat.name, "schedule_c_line": cat.line, "status": "customer_set",
-                 "reason": "You set this category.", "disclaimer": DISCLAIMER}
-        if cat.note:
-            block["note"] = cat.note
+        if cat:
+            block = {"category": cat.id, "name": cat.name, "schedule_c_line": cat.line, "status": "customer_set",
+                     "reason": "You set this category.", "disclaimer": DISCLAIMER}
+            if cat.note:
+                block["note"] = cat.note
+        else:
+            block = custom_block(own, "customer_set", "You set this category.")
         result["tax_category"] = block
         for item in lines:   # lines that followed the invoice keep following it
             if (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
-                item["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "from_invoice"}
-        summary["tax_category"], summary["tax_category_status"] = cat.id, "customer_set"
+                item["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "from_invoice",
+                                        **({"name": cname} if own else {})}
+        summary["tax_category"], summary["tax_category_status"] = cid, "customer_set"
     else:
         target = next((i for i in lines if i.get("line_no") == line_no), None)
         if target is None:
             raise ValueError("That line was not found on this invoice.")
-        target["tax_category"] = {"category": cat.id, "schedule_c_line": cat.line, "status": "customer_set"}
+        target["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "customer_set",
+                                  **({"name": cname} if own else {})}
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), doc_id, account_id))
@@ -844,9 +852,13 @@ _ITEM_FIELDS = ["invoice_id", "filename", "supplier_name", "invoice_number", "li
 _CATEGORY_NOTE = "Suggested category, not tax advice. Confirm with your tax professional."
 
 
-def _cat_name(category_id: str | None) -> str:
+def _cat_name(category_id: str | None, own_name: str | None = None) -> str:
+    """Built-in category name, or the name stored with one of the customer's own categories."""
     from app.categories import BY_ID
-    return BY_ID[category_id].name if category_id in BY_ID else ""
+    if category_id in BY_ID:
+        return BY_ID[category_id].name
+    from app import custom_categories as cc
+    return str(own_name or "") if cc.is_custom(category_id) else ""
 
 
 def _safe(value: Any) -> str:
@@ -875,7 +887,7 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
         w.writerow([_safe(v) for v in [d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
                     f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
                     d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
-                    _cat_name(tc.get("category")), tc.get("schedule_c_line"), tc.get("status"),
+                    _cat_name(tc.get("category"), tc.get("name")), tc.get("schedule_c_line"), tc.get("status"),
                     _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]])
     return buf.getvalue()
 
@@ -892,7 +904,7 @@ def export_items_csv(docs: list[dict[str, Any]]) -> str:
                         item.get("line_no"), item.get("description"), item.get("sku"), item.get("quantity"),
                         item.get("unit_of_measure"), item.get("unit_price"), item.get("line_total"),
                         item.get("fields_needing_review") or [],
-                        _cat_name((item.get("tax_category") or {}).get("category")),
+                        _cat_name((item.get("tax_category") or {}).get("category"), (item.get("tax_category") or {}).get("name")),
                         (item.get("tax_category") or {}).get("schedule_c_line"),
                         (item.get("tax_category") or {}).get("status"), d.get("folder_name")]])
     return buf.getvalue()

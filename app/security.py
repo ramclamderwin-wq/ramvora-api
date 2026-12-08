@@ -17,7 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from app.products import all_products, default_product, get_product
 
 DEFAULT_MONTHLY_LIMIT = int(os.getenv("DEFAULT_MONTHLY_LIMIT", "1000"))
-SCHEMA_VERSION = 11  # v11: bank_statements (saved statements, encrypted, filed in folders); v10: background_jobs.currency (customer's currency choice); v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
+SCHEMA_VERSION = 12  # v12: custom_categories (categories a customer adds); v11: bank_statements (saved statements, encrypted, filed in folders); v10: background_jobs.currency (customer's currency choice); v3: multi-product; v4: web accounts, sessions, saved invoice results; v5: saved originals;
 # v6: several invoices from one uploaded file share one stored original (original_of);
 # v7: supplier_categories (a customer's tax-category choice per supplier, keyed by a hash);
 # v8: folders (encrypted names) and invoice_documents.folder_id
@@ -260,6 +260,13 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_statements_account ON bank_statements(account_id, created_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_statements_expiry ON bank_statements(expires_at)")
+    # v12: categories the customer adds themselves (app/custom_categories.py). The name is encrypted;
+    # "saved" = offered in the menus for future use (unsaved ones still name the rows that use them).
+    conn.execute("""CREATE TABLE IF NOT EXISTS custom_categories (
+        id TEXT PRIMARY KEY, account_id INTEGER NOT NULL, name_enc TEXT NOT NULL,
+        kind TEXT NOT NULL, schedule_c_line TEXT NOT NULL, saved INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL, FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_custom_categories_account ON custom_categories(account_id)")
     folder_cols = {row["name"] for row in conn.execute("PRAGMA table_info(folders)").fetchall()}
     if "kind" not in folder_cols:
         # What a folder holds: NULL = invoices and statements (every existing folder), or
@@ -789,6 +796,7 @@ def delete_customer_local_data(key_id: int) -> int:
         conn.execute(f"DELETE FROM invoice_documents WHERE account_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM supplier_categories WHERE account_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM bank_statements WHERE account_id IN ({placeholders})", key_ids)
+        conn.execute(f"DELETE FROM custom_categories WHERE account_id IN ({placeholders})", key_ids)
         conn.execute(f"DELETE FROM folders WHERE account_id IN ({placeholders})", key_ids)
         job_ids = [r["id"] for r in conn.execute(
             f"SELECT id FROM background_jobs WHERE account_id IN ({placeholders})", key_ids).fetchall()]
