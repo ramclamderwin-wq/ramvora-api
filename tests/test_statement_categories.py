@@ -159,3 +159,34 @@ def test_folder_export_carries_categories(on):
     z = zipfile.ZipFile(io.BytesIO(r.content))
     iif = z.read(next(n for n in z.namelist() if n.endswith(".iif"))).decode()
     assert "ACCNT\tInterest Earned\tEXINC" in iif
+
+
+def test_signing_in_on_another_tab_does_not_break_the_open_page(env):
+    """Recheck 19: "Your session expired" after a second sign-in. The open page's token is stale,
+    but the session cookie is the new one, so /web/api/me hands back a token that works and the page
+    retries once with it (app.html api())."""
+    from app.main import app
+    from fastapi.testclient import TestClient
+    from tests.test_web_app import PASSWORD
+    c = register(env, "tabs@me.test")
+    stale = c.headers["X-CSRF-Token"]
+    other = TestClient(app)          # second tab signs in; this browser now holds the new cookie
+    r = other.post("/web/api/login", json={"email": "tabs@me.test", "password": PASSWORD})
+    c.cookies = other.cookies
+    c.headers["X-CSRF-Token"] = stale
+    r = c.post("/web/api/profile", json={"name": "A"})
+    assert r.status_code == 403 and r.json()["error"]["code"] == "csrf_failed"
+    c.headers["X-CSRF-Token"] = c.get("/web/api/me").json()["csrf"]
+    assert c.post("/web/api/profile", json={"name": "A"}).status_code == 200
+    page = open("app/static/app.html", encoding="utf-8").read()
+    assert 'd.error.code === "csrf_failed"' in page and "_retried: true" in page
+
+
+def test_unsure_category_reason_is_written_on_the_page_not_only_on_hover():
+    """Recheck 19: the amber outline needed the "Please check" text visible, full category names in
+    the dropdown, and a plain explanation of the non-expense choices."""
+    page = open("app/static/app.html", encoding="utf-8").read()
+    assert 'h("span", {class: "st-check"}' in page and '"Please check: "' in page
+    assert "Schedule C line ${info.schedule_c_line}" in page
+    assert 'h("option", {value: c.id, selected: c.id === r.category ? true : null}, c.name)' in page
+    assert "money you took for yourself" in page and "None of these go on Schedule C" in page
