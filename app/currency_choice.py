@@ -14,9 +14,10 @@ from typing import Any
 from app.extraction import _CURRENCY_CODES
 
 # Shown first in the upload menu; the rest follow alphabetically.
-COMMON = ("USD", "CAD", "EUR", "GBP", "MXN", "JMD", "TTD", "BBD", "BSD", "XCD", "KYD", "BZD", "DOP")
-CHOICES: tuple[str, ...] = COMMON + tuple(sorted(
-    (set(_CURRENCY_CODES) | {"BMD", "AWG", "ANG", "GYD", "SRD", "HTG"}) - set(COMMON)))
+COMMON = ("USD", "CAD", "EUR", "GBP", "MXN", "AUD")
+# Every code that could be chosen before stays choosable (saved choices keep working).
+_MORE = {"XCD", "BBD", "BSD", "KYD", "BMD", "AWG", "ANG", "GYD", "SRD", "HTG"}
+CHOICES: tuple[str, ...] = COMMON + tuple(sorted((set(_CURRENCY_CODES) | _MORE) - set(COMMON)))
 
 
 def valid(code: str | None) -> str | None:

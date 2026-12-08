@@ -193,7 +193,7 @@ def _money(x: Decimal) -> str:
 
 
 # QuickBooks reads dates the way the computer is set up: month first (US) or day first
-# (Caribbean, UK, Canada and most other places). The customer picks; month first is the default.
+# (UK, Canada, Europe and most other countries). The customer picks; month first is the default.
 DATE_FORMATS = {"mdy": "%m/%d/%Y", "dmy": "%d/%m/%Y"}
 
 

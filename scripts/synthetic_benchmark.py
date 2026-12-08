@@ -43,7 +43,7 @@ PRODUCTS = [("Steel hammer 500g", "pcs"), ("LED bulb 9W", "pcs"), ("Cotton T-shi
             ("Olive oil 1L", "pcs"), ("Safety gloves", "pairs"), ("Nylon rope 20m", "rolls")]
 CURRENCIES = [("USD", "Currency: USD"), ("EUR", "Currency: EUR"), ("GBP", "Currency: GBP"),
               ("BZD", "Currency: BZD"), ("MXN", "Moneda: MXN"), ("CAD", "Currency: CAD")]
-INCOTERMS = ["FOB Shenzhen", "CIF Belize City", "EXW Valencia", "DAP Miami", "FCA Hamburg"]
+INCOTERMS = ["FOB Shenzhen", "CIF Savannah", "EXW Valencia", "DAP Miami", "FCA Hamburg"]
 TWO = Decimal("0.01")
 
 

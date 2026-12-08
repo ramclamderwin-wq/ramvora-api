@@ -47,9 +47,9 @@ def test_amount_formats_and_date_formats(text, expected):
     assert result["fields"]["invoice_date"] is not None
 
 
-def test_belize_currency_symbol_is_normalised():
+def test_bz_dollar_symbol_is_normalised():
     result = extract_invoice_fields(
-        "Belize Trading\nInvoice No: BZ-7\nDate: 2026-10-01\n"
+        "Harbor Trading\nInvoice No: BZ-7\nDate: 2026-10-01\n"
         "Currency: BZD\nSubtotal: BZ$100.00\nGST: BZ$12.50\nTotal: BZ$112.50"
     )
     assert result["fields"]["currency"] == "BZD"
@@ -134,7 +134,7 @@ def test_fifty_synthetic_invoice_variations(case):
 
 def test_gst_rate_is_not_extracted_as_tax_amount_and_bzd_symbol_is_detected():
     result = extract_invoice_fields(
-        "Belize Supplier\nInvoice No: BZ-8\nInvoice Date: 2026-03-04\n"
+        "Coastal Supplier\nInvoice No: BZ-8\nInvoice Date: 2026-03-04\n"
         "Subtotal: BZ$ 400.00\nGST (12.5%): BZ$ 50.00\nGrand Total: BZ$ 450.00"
     )
     assert result["fields"]["tax"] == "50.00"

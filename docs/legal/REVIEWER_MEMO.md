@@ -24,8 +24,8 @@ filing and trademark clearance are still pending.
 
 ## 3. Decisions we need from you (please mark up)
 
-1. **B2B-only:** is the "business use only" approach effective in the US, EU/UK, Latin America and
-   the Caribbean? Should checkout require a "business use" confirmation?
+1. **B2B-only:** is the "business use only" approach effective in the United States (and in any other
+   country we later sell into)? Should checkout require a "business use" confirmation?
 2. **Governing law and disputes:** Wyoming law. Courts or arbitration (and which rules and seat)? Is a
    small-claims carve-out advisable?
 3. **Liability cap:** proposed at 12 months' fees. What carve-outs (confidentiality, data protection,

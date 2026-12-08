@@ -14,7 +14,7 @@ Date: 2026-04-12
 Seller: Shenzhen Bright Tools Co., Ltd.
 No. 8 Industrial Rd, Shenzhen, China
 Buyer: Island Hardware Ltd.
-12 Albert St, Belize City, Belize
+12 Albert St, Halifax, NS, Canada
 Incoterm: FOB Shenzhen
 Country of Origin: China
 Item Code Description HS Code Origin Qty Unit Price Amount
@@ -31,7 +31,7 @@ def test_standard_commercial_invoice():
     result = extract_commercial_invoice(STANDARD)
     assert result["schema_version"] == SCHEMA_VERSION
     assert result["seller"]["name"] == "Shenzhen Bright Tools Co., Ltd."
-    assert result["buyer"] == {"name": "Island Hardware Ltd.", "address": "12 Albert St, Belize City, Belize", "tax_id": None}
+    assert result["buyer"] == {"name": "Island Hardware Ltd.", "address": "12 Albert St, Halifax, NS, Canada", "tax_id": None}
     assert (result["invoice_number"], result["invoice_date"], result["currency"]) == ("SBT-2026-0412", "2026-04-12", "USD")
     assert (result["incoterm"], result["incoterm_place"], result["country_of_origin"]) == ("FOB", "Shenzhen", "China")
     assert (result["subtotal"], result["freight"], result["insurance"], result["total"]) == ("2607.00", "180.00", "25.00", "2812.00")

@@ -43,14 +43,14 @@ CORPUS = {
         {"currency": "BZD", "subtotal": "1000.00", "discount": "-100.00", "tax": "112.50", "total": "1012.50"},
     ),
     "line_item_table_jmd": (
-        "Caribbean Foods Ltd\nINVOICE\nInvoice No. CF-2026-004\nDate: March 5, 2026\n"
+        "Harbor Foods Ltd\nINVOICE\nInvoice No. CF-2026-004\nDate: March 5, 2026\n"
         "Qty Item Price Amount\n2 Rice 10.00 20.00\n3 Beans 5.00 15.00\n"
         "Subtotal 35.00\nGST 12.5% 4.38\nTOTAL JMD 39.38",
-        {"supplier_name": "Caribbean Foods Ltd", "invoice_number": "CF-2026-004", "invoice_date": "2026-03-05",
+        {"supplier_name": "Harbor Foods Ltd", "invoice_number": "CF-2026-004", "invoice_date": "2026-03-05",
          "currency": "JMD", "subtotal": "35.00", "tax": "4.38", "total": "39.38"},
     ),
     "shipping_ttd": (
-        "Port of Spain Parts\nInvoice No: P-77\nInvoice Date: 2026-01-10\nSubtotal: TTD 900.00\n"
+        "Seaport Parts\nInvoice No: P-77\nInvoice Date: 2026-01-10\nSubtotal: TTD 900.00\n"
         "Shipping: TTD 50.00\nVAT: TTD 112.50\nTotal: TTD 1,062.50",
         {"currency": "TTD", "subtotal": "900.00", "shipping": "50.00", "tax": "112.50", "total": "1062.50"},
     ),

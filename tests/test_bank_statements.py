@@ -41,8 +41,10 @@ def test_each_layout_is_read_exactly_and_the_totals_check(layout):
 
 
 def test_currency_is_taken_from_the_statement():
-    assert read(ss.layout_a()[0])["currency"] == "TTD"
-    assert read(ss.layout_c()[0])["currency"] == "JMD"
+    assert read(ss.layout_a()[0])["currency"] == "CAD"
+    assert read(ss.layout_c()[0])["currency"] == "GBP"
+    for code in ("USD", "EUR", "TTD", "JMD"):       # other currency codes are read the same way
+        assert read(ss.layout_a(code)[0])["currency"] == code
 
 
 def test_dates_without_a_year_cross_into_the_new_year():
@@ -52,7 +54,7 @@ def test_dates_without_a_year_cross_into_the_new_year():
 
 def test_wrapped_descriptions_are_joined():
     st = read(ss.layout_c()[0])
-    assert st["transactions"][0]["description"] == "DIRECT DEBIT JPS ELECTRICITY ACCOUNT 55120"
+    assert st["transactions"][0]["description"] == "DIRECT DEBIT CITY ELECTRIC ACCOUNT 55120"
 
 
 def test_a_missing_transaction_is_caught_by_the_balance_check(monkeypatch):
@@ -122,14 +124,14 @@ def test_spreadsheet_file():
     got = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
     assert ext == "csv" and n == 7 and not skipped
     assert got[0] == ["Date", "Description", "Money out", "Money in", "Balance"]
-    assert got[1] == ["02/11/2026", "POS PURCHASE MASSY STORES", "245.60", "", "2954.40"]
+    assert got[1] == ["02/11/2026", "POS PURCHASE CORNER MARKET", "245.60", "", "2954.40"]
 
 
 def test_quickbooks_online_file_has_money_out_negative():
     text, ext, n, _ = sx.build(rows_a(), "online", "mdy")
     got = list(csv.reader(io.StringIO(text)))
     assert got[0] == ["Date", "Description", "Amount"]
-    assert got[1] == ["11/02/2026", "POS PURCHASE MASSY STORES", "-245.60"] and got[2][2] == "8500.00"
+    assert got[1] == ["11/02/2026", "POS PURCHASE CORNER MARKET", "-245.60"] and got[2][2] == "8500.00"
 
 
 def test_quickbooks_desktop_file_is_balanced_cheques_and_deposits():

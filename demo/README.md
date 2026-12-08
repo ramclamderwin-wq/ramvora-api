@@ -39,6 +39,6 @@ image and CI already include it.
 5. Show `REVIEW_CHECKLIST.md`: during the pilot, we check every invoice before it reaches
    them.
 6. **Ask:** "Could we run 3–5 of your real invoices (with your permission) through the
-   same process?" Then propose the pilot (see `docs/customs/15-first-pilots-plan.md`).
+   same process?" Then propose the pilot.
 
 **Do not claim** accuracy percentages, automatic classification or duty calculation.

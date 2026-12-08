@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report validation progress against the go/no-go gates (docs/customs/08-validation-programme.md).
+"""Report validation progress against the go/no-go gates (the go/no-go gates in the private validation plan).
 
     python scripts/validation_gates.py --interviews private/interviews.csv [--pilots private/pilots.csv]
 
@@ -63,7 +63,7 @@ def report(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--interviews", default="docs/customs/tracking/interviews.csv")
+    parser.add_argument("--interviews", default="private/interviews.csv")
     parser.add_argument("--pilots", default=None)
     args = parser.parse_args(argv)
     print(report(evaluate(_rows(args.interviews), _rows(args.pilots))))

@@ -19,7 +19,7 @@ bind it. **The Service is for businesses and professionals only, not for persona
 household use.**
 
 > **Reviewer note:** B2B-only is intended to keep consumer-protection regimes out of scope. Confirm this
-> is effective in the target markets (US, EU/UK, Latin America, Caribbean) and whether checkout should
+> is effective in the United States (and in any other country we later sell into) and whether checkout should
 > ask the customer to confirm business use.
 
 ## 1. The Service

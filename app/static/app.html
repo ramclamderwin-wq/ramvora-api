@@ -619,7 +619,7 @@ async function quickbooksDialog(ids) {
     return parts.indexOf("day") < parts.indexOf("month"); } catch (e) { return false; } })();
   const dateFmt = h("select", {"aria-label": "Dates in the file"},
     h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"),
-    h("option", {value: "dmy"}, "Day first: 18/11/2026 (Caribbean, UK, Canada and most other places)"));
+    h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
   dateFmt.value = saved.date_format || (dayFirstHere ? "dmy" : "mdy");
   const dateBox = h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt,
     h("p", {class: "muted small"}, "Match the computer where QuickBooks runs: look at the date in the corner of its screen. If today shows as day/month, choose Day first."));
@@ -975,7 +975,7 @@ function statementFolderDialog(folder, count) {
     radio("excel", "Excel / spreadsheet", "A .CSV per statement, plus one spreadsheet with every statement"),
     radio("online", "QuickBooks Online", "A .CSV per statement: upload each into its own account"),
     radio("desktop", "QuickBooks Desktop", "An .IIF per statement: bank statements to the bank account, card statements to the card account"));
-  const dateFmt = h("select", {"aria-label": "Dates in the files"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (Caribbean, UK, Canada and most other places)"));
+  const dateFmt = h("select", {"aria-label": "Dates in the files"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
   dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
   const inp = (ph, label, v) => h("input", {type: "text", maxlength: "100", placeholder: ph, value: v || "", "aria-label": label});
   const bank = inp("Checking", "Bank account name in QuickBooks", saved.bank_account), card = inp("Credit Card", "Credit card account name in QuickBooks", saved.card_account);
@@ -1059,7 +1059,7 @@ function statementResult() {
     radio("excel", "Excel / spreadsheet", "A .CSV file: date, description, money out, money in, balance"),
     radio("online", "QuickBooks Online", "Transactions > Bank transactions > Upload from file"),
     radio("desktop", "QuickBooks Desktop", "An .IIF file: File > Utilities > Import > IIF Files"));
-  const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (Caribbean, UK, Canada and most other places)"));
+  const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
   dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
   const acctType = h("select", {"aria-label": "Account type"}, h("option", {value: "bank"}, "Bank account"), h("option", {value: "credit_card"}, "Credit card"));
   acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank";   // follows the statement read

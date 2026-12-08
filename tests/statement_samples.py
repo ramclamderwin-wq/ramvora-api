@@ -26,25 +26,25 @@ def _money(x):
 
 
 ROWS_A = [
-    ("2026-11-02", "POS PURCHASE MASSY STORES", "245.60", None),
+    ("2026-11-02", "POS PURCHASE CORNER MARKET", "245.60", None),
     ("2026-11-03", "SALARY DEPOSIT ACME LTD", None, "8,500.00".replace(",", "")),
     ("2026-11-05", "ATM WITHDRAWAL", "500.00", None),
     ("2026-11-13", "TRANSFER TO SAVINGS", "1000.00", None),
     ("2026-11-14", "INTEREST", None, "1.25"),
     ("2026-11-21", "CHEQUE 000123", "1250.00", None),
-    ("2026-11-28", "ONLINE PAYMENT T&TEC", "310.40", None),
+    ("2026-11-28", "ONLINE PAYMENT CITY POWER", "310.40", None),
 ]
 
 
-def layout_a() -> tuple[bytes, dict]:
-    """Debit / Credit / Balance columns, dd/mm/yyyy dates, TTD, opening and closing lines."""
+def layout_a(currency: str = "CAD") -> tuple[bytes, dict]:
+    """Debit / Credit / Balance columns, dd/mm/yyyy dates, a currency code in the header, opening and closing lines."""
     opening = "3200.00"
     rows, closing = _key(opening, ROWS_A)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
-    c.setFont("Helvetica-Bold", 13); c.drawString(50, 750, "Island Commercial Bank")
+    c.setFont("Helvetica-Bold", 13); c.drawString(50, 750, "Harbor Commercial Bank")
     c.setFont("Helvetica", 9)
-    c.drawString(50, 735, "Account Statement  ·  Account No: XXXX-1234  ·  Currency: TTD")
+    c.drawString(50, 735, "Account Statement  ·  Account No: XXXX-1234  ·  Currency: " + currency)
     c.drawString(50, 722, "Statement Period: 01/11/2026 to 30/11/2026")
     y = 695
     c.setFont("Helvetica-Bold", 9)
@@ -64,7 +64,7 @@ def layout_a() -> tuple[bytes, dict]:
     c.drawString(120, y, "Closing Balance"); c.drawRightString(560, y, _money(closing))
     c.drawString(50, 60, "Page 1 of 1")
     c.save()
-    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "TTD"}
+    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": currency}
 
 
 ROWS_B = [
@@ -105,23 +105,23 @@ def layout_b() -> tuple[bytes, dict]:
 
 
 ROWS_C = [
-    ("2026-12-28", "DIRECT DEBIT JPS ELECTRICITY ACCOUNT 55120", "8450.00", None),
+    ("2026-12-28", "DIRECT DEBIT CITY ELECTRIC ACCOUNT 55120", "8450.00", None),
     ("2026-12-30", "INWARD TRANSFER FROM CLIENT HOLDINGS", None, "45000.00"),
-    ("2027-01-02", "POS HI-LO FOOD STORES KINGSTON", "3215.75", None),
+    ("2027-01-02", "POS CORNER FOOD STORES HIGH STREET", "3215.75", None),
     ("2027-01-04", "SERVICE CHARGE", "150.00", None),
 ]
 
 
 def layout_c() -> tuple[bytes, dict]:
     """Withdrawals / Deposits / Balance, 'dd Mon' dates crossing the new year, descriptions that wrap
-    onto a second line, 'Balance brought forward', JMD."""
+    onto a second line, 'Balance brought forward', GBP."""
     opening = "12000.00"
     rows, closing = _key(opening, ROWS_C)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
-    c.setFont("Helvetica-Bold", 13); c.drawString(50, 750, "Caribbean National Bank")
+    c.setFont("Helvetica-Bold", 13); c.drawString(50, 750, "Northern Savings Bank")
     c.setFont("Helvetica", 9)
-    c.drawString(50, 735, "Savings Account   JMD   Statement date 05 Jan 2027")
+    c.drawString(50, 735, "Savings Account   GBP   Statement date 05 Jan 2027")
     y = 705
     c.setFont("Helvetica-Bold", 9)
     for x, t in ((50, "Date"), (110, "Particulars"), (330, "Withdrawals"), (420, "Deposits"), (515, "Balance")):
@@ -145,7 +145,7 @@ def layout_c() -> tuple[bytes, dict]:
     y -= 18
     c.drawString(110, y, "CLOSING BALANCE"); c.drawRightString(560, y, _money(closing))
     c.save()
-    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "JMD"}
+    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "GBP"}
 
 
 # Layout D looks like a large US bank's statement (all names and numbers invented): money in and
@@ -251,7 +251,52 @@ def layout_d() -> tuple[bytes, dict]:
                             "period": ("2026-12-15", "2027-01-13")}
 
 
-ALL = {"a": layout_a, "b": layout_b, "c": layout_c, "d": layout_d}
+
+# Layout US: a plain US checking statement (invented): month-first dates, USD with $ signs,
+# Withdrawals / Deposits / Balance columns, beginning and ending balance lines.
+ROWS_US = [
+    ("2026-11-02", "POS PURCHASE OFFICE SUPPLY CO", "245.60", None),
+    ("2026-11-03", "DIRECT DEPOSIT ACME PAYROLL", None, "4500.00"),
+    ("2026-11-05", "ATM WITHDRAWAL MAIN ST", "200.00", None),
+    ("2026-11-12", "ONLINE TRANSFER TO SAVINGS", "1000.00", None),
+    ("2026-11-14", "INTEREST PAYMENT", None, "1.25"),
+    ("2026-11-19", "CHECK 1043", "850.00", None),
+    ("2026-11-26", "ONLINE PAYMENT CITY POWER", "132.40", None),
+]
+
+
+def layout_us() -> tuple[bytes, dict]:
+    """US checking statement: mm/dd/yyyy dates, USD, Withdrawals / Deposits / Balance."""
+    opening = "2400.00"
+    rows, closing = _key(opening, ROWS_US)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica-Bold", 13); c.drawString(50, 750, "Main Street Bank")
+    c.setFont("Helvetica", 9)
+    c.drawString(50, 735, "Business Checking  ·  Account ending 4821  ·  USD")
+    c.drawString(50, 722, "Statement Period: 11/01/2026 to 11/30/2026")
+    y = 695
+    c.setFont("Helvetica-Bold", 9)
+    for x, t in ((50, "Date"), (120, "Description"), (350, "Withdrawals"), (440, "Deposits"), (520, "Balance")):
+        c.drawString(x, y, t)
+    c.setFont("Helvetica", 9)
+    y -= 16
+    c.drawString(50, y, "11/01/2026"); c.drawString(120, y, "Beginning Balance"); c.drawRightString(560, y, "$" + _money(opening))
+    for r in rows:
+        y -= 15
+        d = r["date"]; c.drawString(50, y, f"{d[5:7]}/{d[8:10]}/{d[0:4]}")
+        c.drawString(120, y, r["description"])
+        if r["money_out"]: c.drawRightString(400, y, "$" + _money(r["money_out"]))
+        if r["money_in"]: c.drawRightString(480, y, "$" + _money(r["money_in"]))
+        c.drawRightString(560, y, "$" + _money(r["balance"]))
+    y -= 18
+    c.drawString(120, y, "Ending Balance"); c.drawRightString(560, y, "$" + _money(closing))
+    c.drawString(50, 60, "Page 1 of 1")
+    c.save()
+    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "USD"}
+
+
+ALL = {"a": layout_a, "b": layout_b, "c": layout_c, "d": layout_d, "us": layout_us}
 
 
 # Layout E: a credit card statement (invented). The balance is what is owed: purchases raise it,
