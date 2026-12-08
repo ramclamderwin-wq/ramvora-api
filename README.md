@@ -274,3 +274,14 @@ holds something the new type would not allow. **Export this folder** downloads e
 folder as one ZIP (a file per statement for Excel, QuickBooks Online or Desktop, plus one combined
 spreadsheet for Excel); Invoice history has the same button for invoices (CSV, line items or JSON).
 With `BANK_STATEMENTS` off, folders behave exactly as before.
+
+Every transaction gets a **suggested category** (`app/transaction_categories.py`): the invoice tax
+categories (Schedule C expense lines) plus bank fees, interest paid, wages, and money that is not an
+expense (income, interest earned, refunds, transfers between your own accounts, owner draws and
+contributions, loans). Rules only, no AI; unsure ones are marked for the customer to check and nothing
+is guessed. A change is remembered for that payee in that folder (a keyed hash of the cleaned-up
+description in `supplier_categories`, namespace `t:`) and rows with the same payee follow. The
+spreadsheet gets Category and Schedule C line columns; QuickBooks Desktop can book each transaction to
+its category's account (`use_categories`, off unless asked; the website ticks it by default), while
+transfers, loans, refunds and uncategorised rows keep the money out / money in accounts. The QuickBooks
+Online bank upload is unchanged (QuickBooks Online categorises on its review screen).

@@ -276,7 +276,8 @@ def _statements_on() -> bool:
 
 def _tax_categories() -> dict[str, Any]:
     from app.categories import DISCLAIMER, catalogue
-    return {"items": catalogue(), "disclaimer": DISCLAIMER}
+    from app import transaction_categories
+    return {"items": catalogue(), "disclaimer": DISCLAIMER, "transactions": transaction_categories.catalogue()}
 
 
 class ProfileBody(BaseModel):
@@ -978,6 +979,8 @@ async def read_statement(file: UploadFile = File(...), folder_id: str = Form("",
         raise
     statement["filename"] = filename
     statement["pages_charged"] = pages
+    from app import transaction_categories
+    transaction_categories.categorise(statement, int(me.account["id"]), folder_id or None)
     # Saved (encrypted) in the chosen folder so it can be opened, corrected and exported later.
     try:
         saved = statement_store.save(int(me.account["id"]), int(me.user["id"]), statement, folder_id)
@@ -995,6 +998,9 @@ class StatementRow(BaseModel):
     money_out: str | None = Field(default=None, max_length=20)
     money_in: str | None = Field(default=None, max_length=20)
     balance: str | None = Field(default=None, max_length=20)
+    category: str | None = Field(default=None, max_length=40)
+    category_status: str | None = Field(default=None, max_length=20)
+    category_reason: str | None = Field(default=None, max_length=300)
 
 
 class StatementExportBody(BaseModel):
@@ -1005,6 +1011,7 @@ class StatementExportBody(BaseModel):
     account: str = Field(default="", max_length=100)
     out_account: str = Field(default="", max_length=100)
     in_account: str = Field(default="", max_length=100)
+    use_categories: bool = False    # QuickBooks Desktop: book each row to its category's account
     filename: str = Field(default="statement", max_length=200)
 
 
@@ -1016,7 +1023,8 @@ def export_statement(body: StatementExportBody, me: WebSession = Depends(current
     try:
         text, ext, written, skipped = statement_export.build(
             [r.model_dump() for r in body.rows], body.target, body.date_format, account_type=body.account_type,
-            account=body.account, out_account=body.out_account, in_account=body.in_account)
+            account=body.account, out_account=body.out_account, in_account=body.in_account,
+            use_categories=body.use_categories)
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not written:
@@ -1058,6 +1066,13 @@ class StatementFolderExportBody(BaseModel):
     card_account: str = Field(default="", max_length=100)
     out_account: str = Field(default="", max_length=100)
     in_account: str = Field(default="", max_length=100)
+    use_categories: bool = False
+
+
+class StatementCategoryBody(BaseModel):
+    row: int = Field(ge=0, le=5000)
+    category: str = Field(min_length=1, max_length=40)
+    remember: bool = True
 
 
 @router.get("/statements")
@@ -1103,7 +1118,7 @@ def export_statement_folder(body: StatementFolderExportBody, me: WebSession = De
     data, included, _notes = statement_export.folder_zip(
         statements, body.target, body.date_format, folder_name=folder["name"] if folder else "Unfiled",
         bank_account=body.bank_account, card_account=body.card_account, out_account=body.out_account,
-        in_account=body.in_account)
+        in_account=body.in_account, use_categories=body.use_categories)
     if not included:
         raise ApiError(422, "invalid_request", "None of the statements in this folder have rows with a date and an amount.")
     name = _folder_file_name(folder)
@@ -1118,6 +1133,21 @@ def get_saved_statement(statement_id: str, me: WebSession = Depends(current)) ->
     from app import statement_store
     _require_statements()
     found = statement_store.get_statement(int(me.account["id"]), statement_id)
+    if not found:
+        raise ApiError(404, "not_found", "That statement was not found. It may have been deleted or expired.")
+    return found
+
+
+@router.post("/statements/{statement_id}/category")
+def set_statement_category(statement_id: str, body: StatementCategoryBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """The customer sets the category of one transaction; rows with the same payee follow, and the
+    choice is remembered for that payee (unless remember is false)."""
+    from app import statement_store
+    _require_statements()
+    try:
+        found = statement_store.set_category(int(me.account["id"]), statement_id, body.row, body.category, body.remember)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
     if not found:
         raise ApiError(404, "not_found", "That statement was not found. It may have been deleted or expired.")
     return found

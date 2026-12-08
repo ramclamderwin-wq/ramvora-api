@@ -137,7 +137,7 @@ def test_whole_folder_statement_export_is_one_zip_with_a_file_each(on):
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert "all-statements-spreadsheet.csv" in names
     combined = zipfile.ZipFile(io.BytesIO(r.content)).read("all-statements-spreadsheet.csv").decode("utf-8-sig")
-    assert combined.splitlines()[0] == "Statement,Date,Description,Money out,Money in,Balance"
+    assert combined.splitlines()[0] == "Statement,Date,Description,Money out,Money in,Balance,Category,Schedule C line"
     assert len(combined.splitlines()) == 1 + 7 + 3
     unfiled = c.post("/web/api/statements/export-folder", json={"folder": "unfiled", "target": "online"})
     assert zipfile.ZipFile(io.BytesIO(unfiled.content)).namelist() == ["elsewhere-quickbooks-online.csv", "READ_ME.txt"]

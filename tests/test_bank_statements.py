@@ -123,8 +123,8 @@ def test_spreadsheet_file():
     text, ext, n, skipped = sx.build(rows_a(), "excel", "dmy")
     got = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
     assert ext == "csv" and n == 7 and not skipped
-    assert got[0] == ["Date", "Description", "Money out", "Money in", "Balance"]
-    assert got[1] == ["02/11/2026", "POS PURCHASE CORNER MARKET", "245.60", "", "2954.40"]
+    assert got[0] == ["Date", "Description", "Money out", "Money in", "Balance", "Category", "Schedule C line"]
+    assert got[1] == ["02/11/2026", "POS PURCHASE CORNER MARKET", "245.60", "", "2954.40", "", ""]
 
 
 def test_quickbooks_online_file_has_money_out_negative():

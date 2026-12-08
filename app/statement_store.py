@@ -76,7 +76,11 @@ def folder_statements(account_id: int, folder: str, cap: int = 2000) -> list[dic
         args.append(folder)
     with _connect() as conn:
         rows = conn.execute(sql + " ORDER BY created_at, id LIMIT ?", (*args, cap)).fetchall()
-    return [_dec(r["result_enc"]) or {} for r in rows]
+    from app import transaction_categories
+    out = [_dec(r["result_enc"]) or {} for r in rows]
+    for st in out:   # statements saved before categories existed
+        transaction_categories.categorise(st, account_id, None if folder == "unfiled" else folder, only_missing=True)
+    return out
 
 
 def save(account_id: int, user_id: int | None, statement: dict[str, Any], folder_id: str | None) -> dict[str, Any]:
@@ -128,6 +132,9 @@ def get_statement(account_id: int, sid: str) -> dict[str, Any] | None:
         return None
     view = _view(row, _names(account_id))
     view["statement"] = _dec(row["result_enc"]) or {}
+    # Statements saved before categories existed get suggestions when they are opened.
+    from app import transaction_categories
+    transaction_categories.categorise(view["statement"], account_id, row["folder_id"], only_missing=True)
     return view
 
 
@@ -140,17 +147,45 @@ def save_rows(account_id: int, sid: str, rows: list[dict[str, Any]]) -> dict[str
             return None
         statement = _dec(row["result_enc"]) or {}
         old = statement.get("transactions") or []
+        from app import transaction_categories as tc
         statement["transactions"] = [{
             "date": r.get("date"), "description": r.get("description") or "",
             "money_out": r.get("money_out"), "money_in": r.get("money_in"), "balance": r.get("balance"),
             "page": (old[i].get("page") if i < len(old) else None),
             "needs_review": bool(r.get("needs_review")),
             "notes": (old[i].get("notes") if i < len(old) and r.get("needs_review") else []) or [],
+            **dict(zip(("category", "category_status", "category_reason"), tc.clean(r))),
         } for i, r in enumerate(rows)]
         _recheck(statement)
         conn.execute("UPDATE bank_statements SET result_enc=?, summary_enc=?, updated_at=? WHERE id=? AND account_id=?",
                      (_enc(statement), _enc(_summary(statement)), _now().isoformat(), sid, account_id))
     return get_statement(account_id, sid)
+
+
+def set_category(account_id: int, sid: str, index: int, category_id: str, remember: bool = True) -> dict[str, Any] | None:
+    """The customer chose a category for one row. Rows of this statement with the same payee follow,
+    and (unless ``remember`` is false) the choice is remembered for that payee in this folder."""
+    from app import transaction_categories as tc
+    if category_id not in tc.BY_ID:
+        raise ValueError("Unknown category.")
+    with _connect() as conn:
+        row = conn.execute("SELECT result_enc, folder_id FROM bank_statements WHERE id=? AND account_id=? AND expires_at>?",
+                           (sid, account_id, _now().isoformat())).fetchone()
+        if not row:
+            return None
+        statement = _dec(row["result_enc"]) or {}
+        tc.categorise(statement, account_id, row["folder_id"], only_missing=True)
+        rows = statement.get("transactions") or []
+        if not 0 <= index < len(rows):
+            raise ValueError("That row does not exist.")
+        changed = tc.apply_choice(statement, index, category_id)
+        remembered = tc.remember(account_id, rows[index], category_id, row["folder_id"]) if remember else False
+        conn.execute("UPDATE bank_statements SET result_enc=?, updated_at=? WHERE id=? AND account_id=?",
+                     (_enc(statement), _now().isoformat(), sid, account_id))
+    view = get_statement(account_id, sid)
+    if view is not None:
+        view["also_changed"], view["remembered"] = changed, remembered
+    return view
 
 
 def move(account_id: int, ids: Iterable[str], folder_id: str | None) -> int:

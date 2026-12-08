@@ -980,9 +980,12 @@ function statementFolderDialog(folder, count) {
   const inp = (ph, label, v) => h("input", {type: "text", maxlength: "100", placeholder: ph, value: v || "", "aria-label": label});
   const bank = inp("Checking", "Bank account name in QuickBooks", saved.bank_account), card = inp("Credit Card", "Credit card account name in QuickBooks", saved.card_account);
   const outA = inp("Uncategorized Expense", "Account for money out", saved.out_account), inA = inp("Uncategorized Income", "Account for money in", saved.in_account);
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
   const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
     h("span", {class: "small"}, "Bank account name"), bank, h("span", {class: "small"}, "Credit card account name"), card,
-    h("span", {class: "small"}, "Money out goes to"), outA, h("span", {class: "small"}, "Money in goes to"), inA));
+    h("span", {class: "small"}, "Money out goes to"), outA, h("span", {class: "small"}, "Money in goes to"), inA),
+    h("label", {class: "opt"}, useCats, h("span", {}, h("strong", {}, "Book each transaction to its category"),
+      h("span", {class: "muted small", style: "display:block"}, "Transfers, loans, refunds and uncategorised rows use the two accounts above."))));
   const sync = () => desk.classList.toggle("hidden", targets.querySelector("input:checked").value !== "desktop");
   targets.addEventListener("change", sync);
   const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Export this folder"});
@@ -991,7 +994,7 @@ function statementFolderDialog(folder, count) {
   const go = h("button", {class: "btn primary", disabled: !count}, count ? `Download ${count} statement${count === 1 ? "" : "s"} (ZIP)` : "Nothing to download");
   go.addEventListener("click", async () => {
     const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, bank_account: bank.value.trim(),
-                    card_account: card.value.trim(), out_account: outA.value.trim(), in_account: inA.value.trim()};
+                    card_account: card.value.trim(), out_account: outA.value.trim(), in_account: inA.value.trim(), use_categories: useCats.checked};
     stSave({...saved, ...choice}); go.disabled = true;
     try { await download("/web/api/statements/export-folder", {method: "POST", json: {folder, ...choice}}); toast("Folder downloaded."); close(); }
     catch (e) { toast(e.message); go.disabled = false; }
@@ -1004,6 +1007,16 @@ function statementFolderDialog(folder, count) {
   document.addEventListener("keydown", onKey);
   document.body.append(overlay); sync();
 }
+// Suggested category per transaction (same idea as invoices): expenses first, then money that is not an expense.
+function stCatSelect(r, label) {
+  const items = (ME.tax_categories || {}).transactions || [];
+  const opt = c => h("option", {value: c.id, selected: c.id === r.category ? true : null}, c.schedule_c_line === "-" ? c.name : `${c.name} (Sch. C ${c.schedule_c_line})`);
+  return h("select", {"aria-label": label, class: "st-cat", title: r.category_reason || null, style: "width:180px"},
+    h("optgroup", {label: "Business expenses"}, ...items.filter(c => c.group === "expense").map(opt)),
+    h("optgroup", {label: "Not an expense"}, ...items.filter(c => c.group !== "expense").map(opt)));
+}
+function stCatName(id) { const c = (((ME.tax_categories || {}).transactions) || []).find(x => x.id === id); return c ? c.name : "Uncategorised"; }
+const ST_CAT_FIELDS = r => ({category: r.category || null, category_status: r.category_status || null, category_reason: r.category_reason || null});
 function stTotals(rows) {
   let tin = 0, tout = 0; rows.forEach(r => { tin += Number(r.money_in || 0); tout += Number(r.money_out || 0); });
   return {tin: Math.round(tin * 100) / 100, tout: Math.round(tout * 100) / 100};
@@ -1036,27 +1049,62 @@ function statementResult() {
   let saveTimer = null;
   const persist = () => { if (!s.id) return; clearTimeout(saveTimer); saveState.textContent = "Saving…";
     saveTimer = setTimeout(async () => {
-      try { await api(`/web/api/statements/${s.id}/rows`, {method: "POST", json: {rows: s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, needs_review: !!r.needs_review}))}});
+      try { await api(`/web/api/statements/${s.id}/rows`, {method: "POST", json: {rows: s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, needs_review: !!r.needs_review, ...ST_CAT_FIELDS(r)}))}});
         saveState.textContent = "All corrections saved."; }
       catch (e) { saveState.textContent = "Not saved: " + e.message; }
     }, 600); };
-  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; r.needs_review = false; i.closest("tr").classList.remove("flag"); paintSummary(); persist(); }); return i; };
+  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; r.needs_review = false; i.closest("tr").classList.remove("flag"); paintSummary(); paintCats(); persist(); }); return i; };
+  // Category per row. A choice is kept, rows with the same payee follow, and it is remembered for next time.
+  const catSels = [];
+  // "Check" (please confirm) shows as an amber outline; the reason is in the tooltip.
+  const markCat = (sel, r) => { const unsure = r.category_status === "check" || r.category_status === "uncategorised";
+    sel.style.borderColor = unsure ? "#D99A1E" : ""; sel.style.background = unsure ? "#FFF8EA" : "";
+    sel.title = (unsure ? "Please check: " : "") + (r.category_reason || ""); };
+  const repaintCats = () => s.rows.forEach((r, i) => { if (catSels[i]) { catSels[i].value = r.category || "uncategorised"; markCat(catSels[i], r); } });
+  const catCell = (r, i) => {
+    const sel = stCatSelect(r, "Category, row " + (i + 1)); catSels[i] = sel; markCat(sel, r);
+    sel.addEventListener("change", async () => {
+      r.category = sel.value; r.category_status = "customer_set"; r.category_reason = "You chose this category.";
+      if (!s.id) { repaintCats(); paintCats(); return; }
+      try {
+        const d = await api(`/web/api/statements/${s.id}/category`, {method: "POST", json: {row: i, category: sel.value}});
+        (d.statement.transactions || []).forEach((t, j) => { if (s.rows[j]) Object.assign(s.rows[j], ST_CAT_FIELDS(t)); });
+        toast(d.also_changed ? `Saved. ${d.also_changed} other row${d.also_changed === 1 ? "" : "s"} with the same payee changed too.` : (d.remembered ? "Saved. RAMVORA will remember this payee." : "Saved."));
+      } catch (e) { toast(e.message); }
+      repaintCats(); paintCats();
+    });
+    return sel;
+  };
   const table = h("div", {class: "card st-tbl-card", style: "overflow:auto"}, h("h2", {}, "Transactions"),
     h("p", {class: "muted small"}, "Highlighted rows need a look. Fix any value here before downloading; the files use what you see. ", saveState),
-    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["Date", "Description", "Money out", "Money in", "Balance", ""].map(x => h("th", {}, x)))),
+    h("p", {class: "muted small"}, "Each transaction has a suggested category; an amber one means please confirm it. Change one and RAMVORA remembers it for that payee. ", (ME.tax_categories || {}).disclaimer || ""),
+    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["Date", "Description", "Money out", "Money in", "Balance", "Category", ""].map(x => h("th", {}, x)))),
       h("tbody", {}, ...s.rows.map((r, i) => h("tr", {class: r.needs_review ? "flag" : null, title: (r.notes || []).join("; ") || null},
         h("td", {}, cell(r, "date", {type: "date", "aria-label": "Date, row " + (i + 1)})),
-        h("td", {}, cell(r, "description", {"aria-label": "Description, row " + (i + 1), style: "min-width:220px"})),
-        h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:110px"})),
-        h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:110px"})),
+        h("td", {}, cell(r, "description", {"aria-label": "Description, row " + (i + 1), style: "min-width:180px"})),
+        h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:96px"})),
+        h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:96px"})),
         h("td", {class: "num small"}, r.balance != null ? money(r.balance) : "—"),
+        h("td", {}, catCell(r, i)),
         h("td", {}, r.needs_review ? h("span", {class: "badge warn", title: (r.notes || []).join("; ")}, "Check") : null))))));
+  // Totals by category
+  const cats = h("div", {class: "card", style: "overflow:auto"});
+  const paintCats = () => {
+    const by = {};
+    s.rows.forEach(r => { const k = r.category || "uncategorised"; const t = by[k] || (by[k] = {out: 0, in: 0, n: 0}); t.out += Number(r.money_out || 0); t.in += Number(r.money_in || 0); t.n++; });
+    const keys = Object.keys(by).sort((a, b) => (by[b].out + by[b].in) - (by[a].out + by[a].in));
+    cats.replaceChildren(h("h2", {}, "By category"),
+      h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, ...["Category", "Transactions", "Money out", "Money in"].map(x => h("th", {}, x)))),
+        h("tbody", {}, ...keys.map(k => h("tr", {}, h("td", {}, stCatName(k)), h("td", {class: "num"}, String(by[k].n)),
+          h("td", {class: "num"}, by[k].out ? money(Math.round(by[k].out * 100) / 100, cur) : "—"),
+          h("td", {class: "num"}, by[k].in ? money(Math.round(by[k].in * 100) / 100, cur) : "—"))))));
+  };
   // Downloads
   const saved = stSaved();
   const radio = (value, label, hint) => h("label", {class: "opt"}, h("input", {type: "radio", name: "st-target", value, checked: (saved.target || "excel") === value}),
     h("span", {}, h("strong", {}, label), h("span", {class: "muted small", style: "display:block"}, hint)));
   const targets = h("fieldset", {}, h("legend", {}, "Download for"),
-    radio("excel", "Excel / spreadsheet", "A .CSV file: date, description, money out, money in, balance"),
+    radio("excel", "Excel / spreadsheet", "A .CSV file: date, description, money out, money in, balance, category"),
     radio("online", "QuickBooks Online", "Transactions > Bank transactions > Upload from file"),
     radio("desktop", "QuickBooks Desktop", "An .IIF file: File > Utilities > Import > IIF Files"));
   const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
@@ -1069,26 +1117,29 @@ function statementResult() {
   acctType.addEventListener("change", acctHint); acctHint();   // the example name follows the account type
   const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
   const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
   const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
     h("span", {class: "small"}, "Statement is for"), acctType, h("span", {class: "small"}, "Its name in QuickBooks"), acct,
     h("span", {class: "small"}, "Money out goes to"), outAcct, h("span", {class: "small"}, "Money in goes to"), inAcct),
-    h("p", {class: "muted small"}, "Use exact QuickBooks names. Sort the transactions into the right accounts in QuickBooks afterwards. Back up your company file first, or try a sample company."));
+    h("label", {class: "opt"}, useCats, h("span", {}, h("strong", {}, "Book each transaction to its category"),
+      h("span", {class: "muted small", style: "display:block"}, "For example Utilities or Meals. QuickBooks adds any of these accounts it doesn't have yet. Transfers, loans, refunds and uncategorised rows use the two accounts above."))),
+    h("p", {class: "muted small"}, "Use exact QuickBooks names. Back up your company file first, or try a sample company."));
   const sync = () => desk.classList.toggle("hidden", targets.querySelector("input:checked").value !== "desktop");
   targets.addEventListener("change", sync);
   const go = h("button", {class: "btn primary"}, "Download");
   go.addEventListener("click", async () => {
     const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, account_type: acctType.value,
-                    account: acct.value.trim(), out_account: outAcct.value.trim(), in_account: inAcct.value.trim()};
+                    account: acct.value.trim(), out_account: outAcct.value.trim(), in_account: inAcct.value.trim(), use_categories: useCats.checked};
     stSave(choice); go.disabled = true;
-    const rows = s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance}));
+    const rows = s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, ...ST_CAT_FIELDS(r)}));
     try { await download("/web/api/statements/export", {method: "POST", json: {rows, filename: s.filename || "statement", ...choice}}); toast("File downloaded."); }
     catch (e) { toast(e.message); } finally { go.disabled = false; }
   });
   const dl = h("div", {class: "card grid st-dl", style: "gap:12px"}, h("h2", {}, "Download"), targets,
     h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt, h("p", {class: "muted small"}, "Match the computer where the file will be opened: look at the date in the corner of its screen.")),
     desk, h("div", {class: "row", style: "justify-content:flex-end"}, go));
-  paintSummary(); sync();
-  return [summary, table, dl];
+  paintSummary(); paintCats(); sync();
+  return [summary, table, cats, dl];
 }
 
 VIEWS.account = async () => {
