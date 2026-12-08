@@ -122,3 +122,81 @@ def build(rows: list[dict[str, Any]], target: str, date_format: str, **options: 
         return online_csv(good, date_format), "csv", len(good), skipped
     return iif(good, date_format, options.get("account_type", "bank"), options.get("account", ""),
                options.get("out_account", ""), options.get("in_account", "")), "iif", len(good), skipped
+
+
+def _stem(filename: str) -> str:
+    import os
+    import re
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", os.path.splitext(filename or "")[0]).strip("-")[:60] or "statement"
+
+
+SUFFIX = {"excel": "spreadsheet", "online": "quickbooks-online", "desktop": "quickbooks-desktop"}
+
+
+def folder_zip(statements: list[dict[str, Any]], target: str, date_format: str, *, folder_name: str = "",
+               bank_account: str = "", card_account: str = "", out_account: str = "", in_account: str = "",
+               ) -> tuple[bytes, int, list[str]]:
+    """Every saved statement in a folder, as one ZIP: a file per statement for the chosen target (each
+    statement keeps its own account type: bank or credit card), plus a notes file. For Excel, also one
+    combined spreadsheet with a Statement column. Returns (zip bytes, statements included, notes)."""
+    import zipfile
+    if target not in TARGETS or date_format not in DATE_FORMATS:
+        raise ValueError("Unknown option.")
+    buf = io.BytesIO()
+    used: set[str] = set()
+    notes: list[str] = []
+    included = 0
+    combined = io.StringIO()
+    cw = csv.writer(combined, lineterminator="\r\n")
+    cw.writerow(["Statement", "Date", "Description", "Money out", "Money in", "Balance"])
+    fmt = DATE_FORMATS[date_format]
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for st in statements:
+            filename = st.get("filename") or "statement.pdf"
+            rows = st.get("transactions") or []
+            try:
+                good, skipped = clean_rows(rows)
+            except ValueError as exc:
+                notes.append(f"{filename}: left out ({exc})")
+                continue
+            if not good:
+                notes.append(f"{filename}: left out (no rows with a date and an amount)")
+                continue
+            card = st.get("document_type") == "credit_card_statement"
+            kind = "credit_card" if card else "bank"
+            if target == "excel":
+                text, ext = excel_csv(good, date_format), "csv"
+                for r in good:
+                    cw.writerow([_csv_safe(filename), r["date"].strftime(fmt), _csv_safe(r["description"]),
+                                 f"{r['money_out']:.2f}" if r["money_out"] else "",
+                                 f"{r['money_in']:.2f}" if r["money_in"] else "",
+                                 f"{r['balance']:.2f}" if r["balance"] is not None else ""])
+            elif target == "online":
+                text, ext = online_csv(good, date_format), "csv"
+            else:
+                text, ext = iif(good, date_format, kind, card_account if card else bank_account,
+                                out_account, in_account), "iif"
+            name = f"{_stem(filename)}-{SUFFIX[target]}.{ext}"
+            n = 2
+            while name in used:
+                name = f"{_stem(filename)}-{n}-{SUFFIX[target]}.{ext}"
+                n += 1
+            used.add(name)
+            z.writestr(name, text.encode("utf-8"))
+            included += 1
+            line = f"{filename}: {len(good)} transaction(s) -> {name}" + (" (credit card)" if card else "")
+            if skipped:
+                line += f"; {len(skipped)} row(s) left out: " + " ".join(skipped[:20])
+            notes.append(line)
+        if target == "excel" and included:
+            z.writestr("all-statements-spreadsheet.csv", ("﻿" + combined.getvalue()).encode("utf-8"))
+        head = [f"RAMVORA export of the folder \"{folder_name or 'Unfiled'}\"",
+                f"Dates in the files: {'month first (12/31/2026)' if date_format == 'mdy' else 'day first (31/12/2026)'}", ""]
+        if target == "desktop":
+            head += ["QuickBooks Desktop: import each .iif file (File > Utilities > Import > IIF Files).",
+                     "Bank statements go into the bank account, credit card statements into the card account.", ""]
+        elif target == "online":
+            head += ["QuickBooks Online: upload each .csv into its own account",
+                     "(Transactions > Bank transactions > Upload from file).", ""]
+        z.writestr("READ_ME.txt", "\r\n".join(head + notes) + "\r\n")
+    return buf.getvalue(), included, notes

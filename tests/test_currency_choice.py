@@ -112,7 +112,7 @@ def test_old_database_gets_the_new_column(tmp_path, monkeypatch):
     init_db()
     with sqlite3.connect(db) as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(background_jobs)")}
-        assert "currency" in cols and conn.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert "currency" in cols and conn.execute("PRAGMA user_version").fetchone()[0] >= 10
     init_db()  # running again is harmless
 
 

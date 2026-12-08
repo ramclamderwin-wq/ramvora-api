@@ -237,6 +237,8 @@ def fail_document(doc_id: str, message: str) -> None:
 # (they are often client names). Deleting a folder never deletes invoices: they become Unfiled.
 
 MAX_FOLDERS = 200
+# What a folder may hold. "both" (stored as NULL) is every folder made before 2026-12-08.
+FOLDER_KINDS = ("both", "invoices", "statements")
 MAX_FOLDER_NAME = 60
 
 
@@ -256,16 +258,51 @@ def _clean_folder_name(name: Any) -> str:
 
 
 def list_folders(account_id: int) -> list[dict[str, Any]]:
-    """This account's folders, A to Z, each with how many saved invoices it holds."""
+    """This account's folders, A to Z, each with how many saved invoices ("count") and saved bank
+    statements ("statements") it holds, and what it may hold ("kind")."""
     now = _now().isoformat()
     with _connect() as conn:
-        rows = conn.execute("SELECT id, name_enc, created_at FROM folders WHERE account_id=?", (account_id,)).fetchall()
+        rows = conn.execute("SELECT id, name_enc, created_at, kind FROM folders WHERE account_id=?", (account_id,)).fetchall()
         counts = {r["folder_id"]: r["n"] for r in conn.execute(
             "SELECT folder_id, COUNT(*) AS n FROM invoice_documents WHERE account_id=? AND expires_at>? "
             "GROUP BY folder_id", (account_id, now))}
+        statements = {r["folder_id"]: r["n"] for r in conn.execute(
+            "SELECT folder_id, COUNT(*) AS n FROM bank_statements WHERE account_id=? AND expires_at>? "
+            "GROUP BY folder_id", (account_id, now))}
     out = [{"id": r["id"], "name": (_dec(r["name_enc"]) or {}).get("name") or "Folder",
-            "created_at": r["created_at"], "count": counts.get(r["id"], 0)} for r in rows]
+            "created_at": r["created_at"], "count": counts.get(r["id"], 0),
+            "statements": statements.get(r["id"], 0), "kind": r["kind"] or "both"} for r in rows]
     return sorted(out, key=lambda f: f["name"].lower())
+
+
+def folder_accepts(folder: dict[str, Any] | None, what: str) -> bool:
+    """Whether a folder may hold "invoices" or "statements"."""
+    return folder is not None and folder.get("kind", "both") in ("both", what)
+
+
+def _check_kind(kind: Any) -> str:
+    if kind not in FOLDER_KINDS:
+        raise FolderError("Choose what the folder is for: invoices and statements, invoices only, or statements only.")
+    return kind
+
+
+def set_folder_kind(account_id: int, folder_id: str, kind: Any) -> dict[str, Any] | None:
+    """Change what a folder may hold. Refused while it holds something the new kind would not allow,
+    so nothing is ever hidden or moved without the customer doing it."""
+    kind = _check_kind(kind)
+    folder = get_folder(account_id, folder_id)
+    if not folder:
+        return None
+    if kind == "invoices" and folder["statements"]:
+        raise FolderError(f"\"{folder['name']}\" holds {folder['statements']} bank statement(s). Move them to another "
+                          "folder first, or keep it for invoices and statements.")
+    if kind == "statements" and folder["count"]:
+        raise FolderError(f"\"{folder['name']}\" holds {folder['count']} invoice(s). Move them to another "
+                          "folder first, or keep it for invoices and statements.")
+    with _connect() as conn:
+        conn.execute("UPDATE folders SET kind=? WHERE id=? AND account_id=?",
+                     (None if kind == "both" else kind, folder_id, account_id))
+    return get_folder(account_id, folder_id)
 
 
 def _unfiled_count(account_id: int) -> int:
@@ -286,8 +323,9 @@ def _check_unique(account_id: int, name: str, except_id: str | None = None) -> N
             raise FolderError(f"You already have a folder called \"{f['name']}\".")
 
 
-def create_folder(account_id: int, name: Any) -> dict[str, Any]:
+def create_folder(account_id: int, name: Any, kind: Any = "both") -> dict[str, Any]:
     _fernet()
+    kind = _check_kind(kind)
     clean = _clean_folder_name(name)
     if len(list_folders(account_id)) >= MAX_FOLDERS:
         raise FolderError(f"You can have up to {MAX_FOLDERS} folders.")
@@ -295,9 +333,9 @@ def create_folder(account_id: int, name: Any) -> dict[str, Any]:
     folder_id = uuid.uuid4().hex
     now = _now().isoformat()
     with _connect() as conn:
-        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at) VALUES (?,?,?,?)",
-                     (folder_id, account_id, _enc({"name": clean}), now))
-    return {"id": folder_id, "name": clean, "created_at": now, "count": 0}
+        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at, kind) VALUES (?,?,?,?,?)",
+                     (folder_id, account_id, _enc({"name": clean}), now, None if kind == "both" else kind))
+    return {"id": folder_id, "name": clean, "created_at": now, "count": 0, "statements": 0, "kind": kind}
 
 
 def rename_folder(account_id: int, folder_id: str, name: Any) -> dict[str, Any] | None:
@@ -319,6 +357,9 @@ def delete_folder(account_id: int, folder_id: str) -> int | None:
     with _connect() as conn:
         moved = conn.execute("UPDATE invoice_documents SET folder_id=NULL WHERE account_id=? AND folder_id=?",
                              (account_id, folder_id)).rowcount
+        # Saved bank statements in the folder are kept too.
+        conn.execute("UPDATE bank_statements SET folder_id=NULL WHERE account_id=? AND folder_id=?",
+                     (account_id, folder_id))
         conn.execute("DELETE FROM folders WHERE id=? AND account_id=?", (folder_id, account_id))
     forget_folder(account_id, folder_id)
     return int(moved)
@@ -327,8 +368,12 @@ def delete_folder(account_id: int, folder_id: str) -> int | None:
 def move_documents(account_id: int, ids: Iterable[str], folder_id: str | None) -> int:
     """Put these saved invoices in a folder (None = Unfiled). Invoices from one uploaded file
     move together, so a bundle is never split across folders."""
-    if folder_id is not None and not get_folder(account_id, folder_id):
-        raise FolderError("That folder was not found. It may have been deleted.")
+    if folder_id is not None:
+        folder = get_folder(account_id, folder_id)
+        if not folder:
+            raise FolderError("That folder was not found. It may have been deleted.")
+        if not folder_accepts(folder, "invoices"):
+            raise FolderError(f"\"{folder['name']}\" is for bank statements only.")
     ids = [i for i in ids if isinstance(i, str)][:MAX_LIST]
     if not ids:
         return 0
@@ -602,6 +647,23 @@ def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
     return sorted(docs, key=lambda d: (d.get("page_start") or 0))
 
 
+def folder_documents(account_id: int, folder: str, cap: int = 5000) -> list[dict[str, Any]]:
+    """Every finished invoice in a folder ("unfiled" = in no folder), oldest first, for a whole-folder export."""
+    sql = "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? AND status='done'"
+    args: list[Any] = [account_id, _now().isoformat()]
+    if folder == "unfiled":
+        sql += " AND folder_id IS NULL"
+    else:
+        sql += " AND folder_id=?"
+        args.append(folder)
+    with _connect() as conn:
+        rows = conn.execute(sql + " ORDER BY created_at, id LIMIT ?", (*args, cap)).fetchall()
+    docs = _with_folder_names(account_id, [_row_view(r) for r in rows])
+    for d, r in zip(docs, rows):
+        d["result"] = _dec(r["result_enc"])
+    return docs
+
+
 def get_documents(account_id: int, ids: Iterable[str]) -> list[dict[str, Any]]:
     out = []
     for doc_id in list(dict.fromkeys(ids))[:MAX_LIST]:
@@ -754,6 +816,7 @@ def purge_expired() -> dict[str, int]:
         expired_files = {_file_id(r) for r in conn.execute(
             "SELECT id, original_of FROM invoice_documents WHERE expires_at<=?", (now,))}
         docs = conn.execute("DELETE FROM invoice_documents WHERE expires_at<=?", (now,)).rowcount
+        statements = conn.execute("DELETE FROM bank_statements WHERE expires_at<=?", (now,)).rowcount
         expired = _unneeded_files(conn, expired_files)
         sessions = conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,)).rowcount
         tokens = conn.execute("DELETE FROM email_tokens WHERE expires_at<=?", (now,)).rowcount
@@ -765,7 +828,7 @@ def purge_expired() -> dict[str, int]:
         conn.execute("UPDATE invoice_documents SET status='failed', error='Processing did not finish.' "
                      "WHERE status='processing' AND created_at<?", (stale,))
     originals = remove_original_files(expired) + sweep_orphan_originals()
-    return {"results": int(docs), "sessions": int(sessions), "email_links": int(tokens), "original_files": originals}
+    return {"results": int(docs), "statements": int(statements), "sessions": int(sessions), "email_links": int(tokens), "original_files": originals}
 
 
 # --------------------------------------------------------------------------- export

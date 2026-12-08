@@ -314,8 +314,12 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     enforce_account_access(me.account)
     chosen = _chosen_currency(currency)
     folder_id = folder_id.strip() or None
-    if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
-        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    if folder_id:
+        folder = invoice_store.get_folder(int(me.account["id"]), folder_id)
+        if not folder:
+            raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+        if not invoice_store.folder_accepts(folder, "invoices"):
+            raise ApiError(422, "invalid_request", f"\"{folder['name']}\" is for bank statements only. Pick another folder.")
     if (file.filename or "").lower().endswith(".pdf"):
         # A PDF over the page limits is read in the background instead of being refused.
         from fastapi.concurrency import run_in_threadpool
@@ -452,6 +456,11 @@ def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_leng
 
 class FolderBody(BaseModel):
     name: str = Field(max_length=200)
+    kind: str = Field(default="both", pattern="^(both|invoices|statements)$")  # ignored by rename
+
+
+class FolderKindBody(BaseModel):
+    kind: str = Field(pattern="^(both|invoices|statements)$")
 
 
 class MoveBody(BaseModel):
@@ -462,14 +471,19 @@ class MoveBody(BaseModel):
 @router.get("/folders")
 def get_folders(me: WebSession = Depends(current)) -> dict[str, Any]:
     account_id = int(me.account["id"])
-    return {"items": invoice_store.list_folders(account_id), "unfiled": invoice_store._unfiled_count(account_id),
-            "max": invoice_store.MAX_FOLDERS}
+    out = {"items": invoice_store.list_folders(account_id), "unfiled": invoice_store._unfiled_count(account_id),
+           "max": invoice_store.MAX_FOLDERS}
+    if _statements_on():
+        from app import statement_store
+        out["unfiled_statements"] = statement_store.folder_counts(account_id)[1]
+    return out
 
 
 @router.post("/folders")
 def create_folder(body: FolderBody, me: WebSession = Depends(current)) -> dict[str, Any]:
     try:
-        return invoice_store.create_folder(int(me.account["id"]), body.name)
+        kind = body.kind if _statements_on() else "both"   # folder types only matter once statements exist
+        return invoice_store.create_folder(int(me.account["id"]), body.name, kind)
     except invoice_store.FolderError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
 
@@ -478,6 +492,18 @@ def create_folder(body: FolderBody, me: WebSession = Depends(current)) -> dict[s
 def rename_folder(folder_id: str, body: FolderBody, me: WebSession = Depends(current)) -> dict[str, Any]:
     try:
         folder = invoice_store.rename_folder(int(me.account["id"]), folder_id, body.name)
+    except invoice_store.FolderError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not folder:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    return folder
+
+
+@router.post("/folders/{folder_id}/kind")
+def set_folder_kind(folder_id: str, body: FolderKindBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """What a folder holds: invoices and statements, invoices only, or statements only."""
+    try:
+        folder = invoice_store.set_folder_kind(int(me.account["id"]), folder_id, body.kind)
     except invoice_store.FolderError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not folder:
@@ -664,6 +690,26 @@ def export_invoices(body: ExportBody, me: WebSession = Depends(current)) -> Plai
     if not docs:
         raise ApiError(404, "not_found", "None of the selected results are available to export.")
     return _export(docs, body.format, f"ramvora-export-{len(docs)}")
+
+
+class FolderExportBody(BaseModel):
+    folder: str = Field(pattern="^(unfiled|[0-9a-f]{32})$")
+    format: str = Field(pattern="^(json|csv|items_csv)$")
+
+
+@router.post("/invoices/export-folder")
+def export_invoice_folder(body: FolderExportBody, me: WebSession = Depends(current)) -> PlainTextResponse:
+    """Every invoice in one folder (or Unfiled), in one file."""
+    import re as _re
+    account_id = int(me.account["id"])
+    folder = None if body.folder == "unfiled" else invoice_store.get_folder(account_id, body.folder)
+    if body.folder != "unfiled" and not folder:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    docs = invoice_store.folder_documents(account_id, body.folder)
+    if not docs:
+        raise ApiError(404, "not_found", "This folder has no finished invoices to export.")
+    name = _re.sub(r"[^A-Za-z0-9_-]+", "-", folder["name"] if folder else "unfiled").strip("-")[:40] or "folder"
+    return _export(docs, body.format, f"ramvora-{name}-invoices-{len(docs)}")
 
 
 class QuickBooksCheckBody(BaseModel):
@@ -859,8 +905,8 @@ def delete_account(body: DeleteAccountBody, response: Response, me: WebSession =
 
 
 # --------------------------------------------------------------------------- bank statements
-# Owner request 2026-12-05. Switched off unless BANK_STATEMENTS=on. Nothing is stored: the statement
-# is read, shown for review, and the customer downloads files made from the reviewed rows.
+# Owner request 2026-12-05. Switched off unless BANK_STATEMENTS=on. Since 2026-12-08 what was read is
+# saved (encrypted, 90 days, never the PDF) in the customer's folders; see app/statement_store.py.
 
 def _require_statements() -> None:
     if not _statements_on():
@@ -868,7 +914,8 @@ def _require_statements() -> None:
 
 
 @router.post("/statements/read")
-async def read_statement(file: UploadFile = File(...), me: WebSession = Depends(current)) -> dict[str, Any]:
+async def read_statement(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
+                         me: WebSession = Depends(current)) -> dict[str, Any]:
     import asyncio
     from fastapi import HTTPException
     from fastapi.concurrency import run_in_threadpool
@@ -879,6 +926,13 @@ async def read_statement(file: UploadFile = File(...), me: WebSession = Depends(
     core.enforce_account_access(me.account)
     pid = default_product().id
     core._record_request(me.account, pid)
+    from app import statement_store
+    folder_id = folder_id.strip() or None
+    if folder_id:
+        try:
+            statement_store.check_folder(int(me.account["id"]), folder_id)
+        except invoice_store.FolderError as exc:
+            raise ApiError(422, "invalid_request", f"{exc} Pick another folder.") from exc
     filename = os.path.basename(file.filename or "statement.pdf")[:200]
     if not filename.lower().endswith(".pdf"):
         raise ApiError(415, "unsupported_file", "Upload the bank statement as a PDF.")
@@ -918,6 +972,14 @@ async def read_statement(file: UploadFile = File(...), me: WebSession = Depends(
         raise
     statement["filename"] = filename
     statement["pages_charged"] = pages
+    # Saved (encrypted) in the chosen folder so it can be opened, corrected and exported later.
+    try:
+        saved = statement_store.save(int(me.account["id"]), int(me.user["id"]), statement, folder_id)
+        statement.update(id=saved["id"], folder_id=folder_id, expires_at=saved["expires_at"], saved=True)
+    except invoice_store.StorageNotConfigured:
+        logger.error("results_storage_unconfigured")
+        statement["saved"] = False
+        statement["warnings"].append("This statement could not be saved right now; download the files before you leave.")
     return statement
 
 
@@ -960,3 +1022,107 @@ def export_statement(body: StatementExportBody, me: WebSession = Depends(current
     response.headers["X-Export-Included"] = str(written)
     response.headers["X-Export-Skipped"] = str(len(skipped))
     return response
+
+
+# Saved statements (owner request 2026-12-08): filed in the customer's folders like invoices.
+
+class StatementIdsBody(BaseModel):
+    ids: list[str] | None = Field(default=None, max_length=200)
+    all: bool = False
+
+
+class StatementMoveBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    folder_id: str | None = Field(default=None, max_length=64)  # null = Unfiled
+
+
+class SavedRow(StatementRow):
+    needs_review: bool = False
+
+
+class StatementRowsBody(BaseModel):
+    rows: list[SavedRow] = Field(max_length=3000)
+
+
+class StatementFolderExportBody(BaseModel):
+    folder: str = Field(pattern="^(unfiled|[0-9a-f]{32})$")
+    target: str = Field(pattern="^(excel|online|desktop)$")
+    date_format: str = Field(default="mdy", pattern="^(mdy|dmy)$")
+    bank_account: str = Field(default="", max_length=100)
+    card_account: str = Field(default="", max_length=100)
+    out_account: str = Field(default="", max_length=100)
+    in_account: str = Field(default="", max_length=100)
+
+
+@router.get("/statements")
+def list_saved_statements(me: WebSession = Depends(current), folder: str = Query("", pattern="^(|unfiled|[0-9a-f]{32})$"),
+                          limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    from app import statement_store
+    _require_statements()
+    return statement_store.list_statements(int(me.account["id"]), folder=folder, limit=limit, offset=offset)
+
+
+@router.post("/statements/move")
+def move_statements(body: StatementMoveBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_store
+    _require_statements()
+    try:
+        moved = statement_store.move(int(me.account["id"]), body.ids, body.folder_id or None)
+    except invoice_store.FolderError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    return {"status": "moved", "moved": moved}
+
+
+@router.post("/statements/delete")
+def delete_statements(body: StatementIdsBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_store
+    _require_statements()
+    deleted = statement_store.delete(int(me.account["id"]), None if body.all else (body.ids or []))
+    return {"status": "deleted", "deleted": deleted}
+
+
+@router.post("/statements/export-folder")
+def export_statement_folder(body: StatementFolderExportBody, me: WebSession = Depends(current)) -> Response:
+    """Every saved statement in one folder (or Unfiled) as one ZIP, a file per statement."""
+    import re as _re
+    from app import statement_export, statement_store
+    _require_statements()
+    account_id = int(me.account["id"])
+    folder = None if body.folder == "unfiled" else invoice_store.get_folder(account_id, body.folder)
+    if body.folder != "unfiled" and not folder:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    statements = statement_store.folder_statements(account_id, body.folder)
+    if not statements:
+        raise ApiError(404, "not_found", "This folder has no saved bank statements to export.")
+    data, included, _notes = statement_export.folder_zip(
+        statements, body.target, body.date_format, folder_name=folder["name"] if folder else "Unfiled",
+        bank_account=body.bank_account, card_account=body.card_account, out_account=body.out_account,
+        in_account=body.in_account)
+    if not included:
+        raise ApiError(422, "invalid_request", "None of the statements in this folder have rows with a date and an amount.")
+    name = _re.sub(r"[^A-Za-z0-9_-]+", "-", folder["name"] if folder else "unfiled").strip("-")[:40] or "folder"
+    suffix = statement_export.SUFFIX[body.target]
+    return Response(data, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="ramvora-{name}-statements-{suffix}.zip"',
+        "Cache-Control": "no-store", "X-Export-Included": str(included)})
+
+
+@router.get("/statements/{statement_id}")
+def get_saved_statement(statement_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import statement_store
+    _require_statements()
+    found = statement_store.get_statement(int(me.account["id"]), statement_id)
+    if not found:
+        raise ApiError(404, "not_found", "That statement was not found. It may have been deleted or expired.")
+    return found
+
+
+@router.post("/statements/{statement_id}/rows")
+def save_statement_rows(statement_id: str, body: StatementRowsBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Keep the customer's corrections to a saved statement."""
+    from app import statement_store
+    _require_statements()
+    found = statement_store.save_rows(int(me.account["id"]), statement_id, [r.model_dump() for r in body.rows])
+    if not found:
+        raise ApiError(404, "not_found", "That statement was not found. It may have been deleted or expired.")
+    return found

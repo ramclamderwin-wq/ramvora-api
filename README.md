@@ -263,5 +263,16 @@ statement PDF; RAMVORA lists every transaction (date, description, money out, mo
 checks opening balance + money in − money out against the closing balance, flags rows that disagree
 with the running balance, and lets the customer correct rows before downloading a spreadsheet (CSV),
 a QuickBooks Online bank upload (CSV) or a QuickBooks Desktop import (IIF: cheques and deposits, or
-card charges and refunds). Free tools only (PDF text, Tesseract for scanned pages). Nothing is
-stored; pages are counted like invoice pages, and a file with no transactions is not charged.
+card charges and refunds). Free tools only (PDF text, Tesseract for scanned pages). Pages are counted
+like invoice pages, and a file with no transactions is not charged.
+
+What is read is saved (`app/statement_store.py`, table `bank_statements`, schema v11): encrypted with
+`RESULTS_ENCRYPTION_KEY`, deleted after `RESULTS_RETENTION_DAYS` (90), with the account, or by the
+customer. The PDF itself is not kept. Corrections on the review screen are saved automatically.
+Statements go in the same folders as invoices. Each folder has a type, chosen when it is made and
+changeable later: invoices and statements (every existing folder), invoices only, or statements only,
+so customers can keep them together per client or apart. A type change is refused while the folder
+holds something the new type would not allow. **Export this folder** downloads every statement in a
+folder as one ZIP (a file per statement for Excel, QuickBooks Online or Desktop, plus one combined
+spreadsheet for Excel); Invoice history has the same button for invoices (CSV, line items or JSON).
+With `BANK_STATEMENTS` off, folders behave exactly as before.
