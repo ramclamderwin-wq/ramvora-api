@@ -692,6 +692,12 @@ def export_invoices(body: ExportBody, me: WebSession = Depends(current)) -> Plai
     return _export(docs, body.format, f"ramvora-export-{len(docs)}")
 
 
+def _folder_file_name(folder: dict[str, Any] | None) -> str:
+    """A tidy file-name part for a folder: "Chrome check - statements" -> "Chrome-check-statements"."""
+    import re as _re
+    return _re.sub(r"[^A-Za-z0-9]+", "-", folder["name"] if folder else "unfiled").strip("-")[:40].strip("-") or "folder"
+
+
 class FolderExportBody(BaseModel):
     folder: str = Field(pattern="^(unfiled|[0-9a-f]{32})$")
     format: str = Field(pattern="^(json|csv|items_csv)$")
@@ -708,7 +714,7 @@ def export_invoice_folder(body: FolderExportBody, me: WebSession = Depends(curre
     docs = invoice_store.folder_documents(account_id, body.folder)
     if not docs:
         raise ApiError(404, "not_found", "This folder has no finished invoices to export.")
-    name = _re.sub(r"[^A-Za-z0-9_-]+", "-", folder["name"] if folder else "unfiled").strip("-")[:40] or "folder"
+    name = _folder_file_name(folder)
     return _export(docs, body.format, f"ramvora-{name}-invoices-{len(docs)}")
 
 
@@ -1100,10 +1106,10 @@ def export_statement_folder(body: StatementFolderExportBody, me: WebSession = De
         in_account=body.in_account)
     if not included:
         raise ApiError(422, "invalid_request", "None of the statements in this folder have rows with a date and an amount.")
-    name = _re.sub(r"[^A-Za-z0-9_-]+", "-", folder["name"] if folder else "unfiled").strip("-")[:40] or "folder"
+    name = _folder_file_name(folder)
     suffix = statement_export.SUFFIX[body.target]
     return Response(data, media_type="application/zip", headers={
-        "Content-Disposition": f'attachment; filename="ramvora-{name}-statements-{suffix}.zip"',
+        "Content-Disposition": f'attachment; filename="ramvora-{name}-{suffix}.zip"',
         "Cache-Control": "no-store", "X-Export-Included": str(included)})
 
 

@@ -178,3 +178,25 @@ def test_website_has_folder_types_saved_statements_and_folder_export():
                    "/web/api/folders/${fo.id}/kind", "Corrections are saved automatically.", "savedStatementView(arg)"):
         assert needle in html, needle
     assert "Nothing is saved: if you leave or reload this page" not in html
+
+
+# Re-check 18 notes (Claude in Chrome, 2026-12-08)
+
+def test_folder_export_file_names_are_tidy(on):
+    c = register(on)
+    f = folder(c, "Chrome check - statements")
+    read(c, folder_id=f["id"])
+    r = c.post("/web/api/statements/export-folder", json={"folder": f["id"], "target": "desktop"})
+    assert 'filename="ramvora-Chrome-check-statements-quickbooks-desktop.zip"' in r.headers["content-disposition"]
+    g = folder(c, "Chrome check - invoices")
+    inv = upload(c).json()
+    c.post("/web/api/invoices/move", json={"ids": [inv["id"]], "folder_id": g["id"]})
+    r = c.post("/web/api/invoices/export-folder", json={"folder": g["id"], "format": "csv"})
+    assert 'filename="ramvora-Chrome-check-invoices-invoices-1.csv"' in r.headers["content-disposition"]
+
+
+def test_single_statement_download_example_name_follows_the_account_type():
+    html = open("app/static/app.html", encoding="utf-8").read()
+    assert 'acct.placeholder = acctType.value === "credit_card" ? "Credit Card" : "Checking"' in html
+    assert 'acctType.addEventListener("change", acctHint); acctHint();' in html
+    assert "(a 3-page statement uses 3 pages)" in html

@@ -900,7 +900,7 @@ VIEWS.statements = async (arg) => {
     h("p", {class: "muted"}, "Upload a statement PDF (the one your bank emails or lets you download works best; scanned statements are read too, less reliably). RAMVORA lists every transaction, checks the totals against the opening and closing balance, and makes files for Excel and QuickBooks."),
     h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")),
     h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), status,
-    h("p", {class: "muted small"}, `Each page is counted against your monthly pages. What is read is saved in your account, encrypted, for ${ME.storage.retention_days} days (the PDF itself is not kept). You can delete it at any time.`));
+    h("p", {class: "muted small"}, `Each page is counted against your monthly pages (a 3-page statement uses 3 pages). What is read is saved in your account, encrypted, for ${ME.storage.retention_days} days (the PDF itself is not kept). You can delete it at any time.`));
   // Saved statements in the chosen folder.
   const data = await api("/web/api/statements?" + new URLSearchParams({folder: ST_FOLDER, limit: 200}));
   const sel = new Set(), bulk = [];
@@ -1063,7 +1063,10 @@ function statementResult() {
   dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
   const acctType = h("select", {"aria-label": "Account type"}, h("option", {value: "bank"}, "Bank account"), h("option", {value: "credit_card"}, "Credit card"));
   acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank";   // follows the statement read
+  const acctHint = () => { acct.placeholder = acctType.value === "credit_card" ? "Credit Card" : "Checking"; };
+
   const acct = h("input", {type: "text", maxlength: "100", placeholder: "Checking", value: saved.account || "", "aria-label": "Account name in QuickBooks"});
+  acctType.addEventListener("change", acctHint); acctHint();   // the example name follows the account type
   const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
   const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
   const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
