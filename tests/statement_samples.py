@@ -344,3 +344,61 @@ def card_statement() -> tuple[bytes, dict]:
 def _long(iso):
     mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][int(iso[5:7]) - 1]
     return f"{mon} {int(iso[8:10])}, {iso[:4]}"
+
+
+# An online-banking export (owner's real file, 2026-12-08): a row number before each date, the bank's
+# transaction code glued to the description, a Reference column, "0.00" in the empty Debit / Credit
+# column, a long row whose amounts wrap to the next line, two pages, no balances at all, and a
+# "TOTAL MOVEMENTS" line at the end. Day-first dates. Every name and number here is made up.
+ROWS_NUMBERED = [
+    ("2026-05-05", "404167IFT OUT BB SAMPLE PAYEE ONE AND TWO 10900001", "1250.00", None, True),
+    ("2026-05-05", "401097Outgoing ACH IFT TRF Char", "1.50", None, False),
+    ("2026-05-08", "401117CORPORATE PAYMENT COMMISSION", "1.00", None, False),
+    ("2026-05-08", "406264Staff wages May", "700.00", None, False),
+    ("2026-05-15", "804155ACH INC BB Example Client A 10900002", None, "2600.00", False),
+    ("2026-05-23", "806260Parcel 18001", None, "1526.24", False),
+    ("2026-05-31", "401154Mthly Account Service Fee", "4.00", None, False),
+    ("2026-06-08", "406264Office rent June", "1200.00", None, False),
+    ("2026-06-12", "804168IFT INC BB Example Client B 10900003", None, "2000.00", False),
+]
+
+
+def numbered_export(total_out: str | None = None) -> tuple[bytes, dict]:
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    cols = ((60, "No."), (100, "Date"), (150, "Type"), (210, "Description"), (358, "Reference"), (489, "Debits"), (587, "Credits"))
+
+    def head(page):
+        c.setFont("Helvetica-Bold", 10); c.drawString(47, 760, "EXAMPLE BANK / Business Online")
+        c.setFont("Helvetica", 9)
+        c.drawRightString(600, 760, "Date:   01/10/26"); c.drawRightString(600, 748, f"Page:   {page}")
+        c.drawString(47, 735, "Customer: EXAMPLE COMPANY LTD")
+        c.drawString(47, 722, "Account:    0000000000          Chequing Account")
+        c.drawString(47, 709, "Currency:   USD")
+        c.setFont("Helvetica-Bold", 9)
+        for x, t in cols:
+            c.drawString(x, 685, t)
+        c.setFont("Helvetica", 7.5)
+        return 668
+
+    y = head(1)
+    tout = tin = D("0")
+    rows = []
+    for n, (day, desc, o, i, wrap) in enumerate(ROWS_NUMBERED):
+        if n == 6:
+            c.drawString(200, 50, "Example Bank 2026 / All rights reserved"); c.showPage(); y = head(2)
+        c.drawRightString(70, y, str(n)); c.drawString(92, y, f"{day[8:10]}/{day[5:7]}/{day[0:4]}")
+        c.drawString(150, y, desc)
+        if wrap:
+            y -= 12
+        c.drawRightString(413, y, "0")
+        c.drawRightString(520, y, _money(o or "0")); c.drawRightString(614, y, _money(i or "0"))
+        y -= 14
+        tout += D(o or "0"); tin += D(i or "0")
+        clean = desc[6:].replace("  ", " ")
+        rows.append({"date": day, "description": clean, "money_out": o, "money_in": i, "balance": None})
+    c.drawString(200, y - 10, "TOTAL MOVEMENTS")
+    c.drawRightString(520, y - 10, _money(total_out or tout)); c.drawRightString(614, y - 10, _money(tin))
+    c.drawString(200, 50, "Example Bank 2026 / All rights reserved")
+    c.save()
+    return buf.getvalue(), {"rows": rows, "total_out": f"{tout:.2f}", "total_in": f"{tin:.2f}", "currency": "USD"}

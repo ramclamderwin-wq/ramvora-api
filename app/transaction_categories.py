@@ -77,7 +77,8 @@ _RULES: tuple[tuple[str, re.Pattern, str, str, str], ...] = (
     ("out", _rx(r"service (?:charge|fee)", r"monthly (?:maintenance |service )?fee", r"maintenance fee",
                 r"overdraft", r"\bnsf\b", r"returned item fee", r"wire (?:transfer )?fee", r"\batm fee\b",
                 r"foreign (?:transaction|exchange) fee", r"\bbank fee", r"annual (?:membership )?fee", r"late (?:payment )?fee",
-                r"stop payment fee", r"paper statement fee"),
+                r"stop payment fee", r"paper statement fee",
+                r"\b(?:trf|transfer|ach|wire|ift)\s+char(?:ge)?s?\b", r"payment commission"),
      "bank_fees", "suggested", "A fee charged by the bank or card company."),
     # Credit card payments and transfers move money between the customer's own accounts.
     ("out", _rx(r"payment to (?:credit )?card", r"credit card (?:payment|pmt|autopay)", r"card ending \d+",
@@ -126,7 +127,7 @@ _RULES: tuple[tuple[str, re.Pattern, str, str, str], ...] = (
     ("in", _rx(r"\brefund\b", r"\breturn\b", r"\breversal\b", r"credit adj", r"\bcashback\b", r"cash back",
                r"\brebate\b", r"chargeback", r"merchandise credit", r"purchase return"),
      "refund", "check", "Money back from a seller. It lowers what you spent with them."),
-    ("in", _rx(r"\bdeposit\b", r"\bzelle\b", r"\bvenmo\b", r"cash app", r"\bach credit\b", r"\binvoice\b",
+    ("in", _rx(r"\bdeposit\b", r"\bzelle\b", r"\b(?:ach|ift|eft)\s+inc\b", r"\bvenmo\b", r"cash app", r"\bach credit\b", r"\binvoice\b",
                r"\bremote deposit\b", r"\bedi pymnts?\b"),
      "income", "check", "Money received. If it is a payment from a customer it is income; confirm it."),
     # Checks and person-to-person payments out: who was paid is not on the statement.

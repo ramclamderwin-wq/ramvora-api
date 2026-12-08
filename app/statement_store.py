@@ -49,7 +49,9 @@ def _recheck(statement: dict[str, Any]) -> None:
     statement["flagged_count"] = sum(1 for r in rows if r.get("needs_review"))
     opening, closing = statement.get("opening_balance"), statement.get("closing_balance")
     if opening is None or closing is None:
-        statement["check"] = {"balance_matches": None, "difference": None}
+        from app.bank_statements import printed_totals_check
+        statement["check"] = (printed_totals_check(tout, tin, statement.get("printed_totals"))
+                              or {"balance_matches": None, "difference": None})
         return
     card = statement.get("document_type") == "credit_card_statement"
     diff = (_money(opening) + (tout - tin if card else tin - tout)) - _money(closing)

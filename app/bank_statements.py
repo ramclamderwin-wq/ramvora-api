@@ -137,6 +137,11 @@ _OPENING = re.compile(r"\b(opening|beginning|previous|starting|start)\s+balance\
 _CLOSING = re.compile(r"\b(closing|ending|new|final|end)\s+balance\b|\bbalance\s+(carried|c/?f)\b|\bcarried\s+forward\b", re.I)
 _OUT_HEAD = re.compile(r"^(debits?|withdrawals?|money\s*out|paid\s*out|payments?|charges?|dr|debit\s*amount|amount\s*debited|cheques?)$", re.I)
 _IN_HEAD = re.compile(r"^(credits?|deposits?|money\s*in|paid\s*in|receipts?|cr|credit\s*amount|amount\s*credited|lodgements?)$", re.I)
+_REF_HEAD = re.compile(r"^(ref\.?|reference|ref\.?\s*no\.?)$", re.I)
+# A printed totals line under the table ("TOTAL MOVEMENTS  90,870.90  88,493.80"): money out and in.
+_TOTALS_LABEL = re.compile(r"^(totals?|total\s+(movements?|transactions|debits\s*(and|&|/)\s*credits))\s*:?$", re.I)
+# A row number printed before the date ("12  15/05/2026 ...").
+_ROW_NO = re.compile(r"^\d{1,5}\.?$")
 _BAL_HEAD = re.compile(r"^(balance|running\s*balance|ledger\s*balance|available\s*balance)$", re.I)
 _PERIOD = re.compile(r"(?:statement\s+)?(?:period|from|for)\b[^\n]{0,40}", re.I)
 _CODES = ("USD", "TTD", "JMD", "XCD", "BBD", "BSD", "KYD", "BZD", "CAD", "EUR", "GBP", "DOP", "GYD", "BMD", "AWG", "ANG", "HTG", "SRD")
@@ -168,6 +173,7 @@ class Row:
     desc_left: float
     desc_right: float
     lines: int = 1
+    bottom: float | None = None     # lower edge of the row's last line: only text right below continues it
     cols: "Columns | None" = None   # the column headers in force where the row was printed
     money_out: Decimal | None = None
     money_in: Decimal | None = None
@@ -180,6 +186,7 @@ class Columns:
     out_x: float | None = None
     in_x: float | None = None
     bal_x: float | None = None
+    ref_x: float | None = None      # left edge of a "Reference" column: its numbers are not description
 
     def known(self) -> bool:
         return self.out_x is not None or self.in_x is not None or self.bal_x is not None
@@ -208,6 +215,8 @@ def _header_columns(line: Line) -> Columns | None:
             cols.in_x, segs["in"] = centre, seg
         elif _BAL_HEAD.match(text) and cols.bal_x is None:
             cols.bal_x, segs["bal"] = centre, seg
+        elif _REF_HEAD.match(text) and cols.ref_x is None:
+            cols.ref_x = left          # reference numbers are printed from here up to the amount columns
     # Each header heads its own column: "Payments and credits" in one block is a section title.
     found = len(set(segs.values()))
     return cols if found >= 2 and (cols.out_x is not None or cols.in_x is not None) else None
@@ -278,8 +287,24 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     period_closing: list[RawDate] = []      # dates on the closing balance line ("Ending balance on ...")
     all_text: list[str] = []
     warnings: list[str] = []
+    printed: tuple[Decimal, Decimal] | None = None   # money out, money in from a printed totals line
+
+    def description(words_after: list[Word], cols: Columns) -> tuple[str, float, float, list[Word]]:
+        dw = list(words_after)
+        # A second date (value date / posting date) right after the first is not description.
+        second = _parse_date_start(" ".join(w.text for w in dw[:3])) if dw else None
+        if second:
+            dw = dw[len(second.text.split()):]
+        dw = [w for w in dw if w.text not in ("$",)
+              and not (cols.ref_x is not None and w.text.isdigit()
+                       and cols.ref_x - 2 <= (w.left + w.right) / 2 < min(x for x in (cols.out_x, cols.in_x, 1e9) if x is not None) - 20)]
+        left = dw[0].left if dw else (words_after[0].left if words_after else 0.0)
+        right = dw[-1].right if dw else left
+        return " ".join(w.text for w in dw).strip(), left, max(right, left + 1), dw
+
     for page_no, lines in enumerate(pages, start=1):
         last_row: Row | None = None
+        pending_row: tuple[RawDate, list[Word]] | None = None   # a dated line whose amounts wrapped below
         in_bal_table = False
         period_window = 0
         pending_closing: float | None = None
@@ -287,6 +312,12 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
             words = _line_words(line)
             if not words:
                 continue
+            # A row number before the date ("7  15/05/2026 ..."): read the row from the date.
+            if (len(words) > 2 and _ROW_NO.match(words[0].text)
+                    and not _parse_date_start(" ".join(w.text for w in words[:4]))):
+                after = _parse_date_start(" ".join(w.text for w in words[1:5]))
+                if after and after.year:
+                    words = words[1:]
             text = " ".join(w.text for w in words)
             all_text.extend(seg.text for seg in line.segments)
             for code in _CODES:
@@ -330,6 +361,26 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 if _only_dates_and_amounts(words):
                     continue
                 in_bal_table = False
+            # The amounts of a long row printed on the line below it (only a reference number before them).
+            if pending_row is not None:
+                p_rd, p_words = pending_row
+                pending_row = None
+                if (amounts and not _parse_date_start(text) and not _NOT_A_ROW.search(text)
+                        and all(w.text.isdigit() for w in words[:amounts[0][0]])):
+                    desc, left, right, _ = description(p_words, cols)
+                    last_row = Row(p_rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
+                                   bottom=max(w.bottom for w in words))
+                    rows.append(last_row)
+                    continue
+            # Printed totals ("TOTAL MOVEMENTS  90,870.90  88,493.80") let the reading be checked when
+            # the statement has no opening or closing balance.
+            if (len(amounts) == 2 and cols.out_x is not None and cols.in_x is not None
+                    and _TOTALS_LABEL.match(" ".join(w.text for w in words[:amounts[0][0]]))):
+                a, b = amounts[0][1], amounts[1][1]
+                out_a, in_a = (a, b) if abs(a.x - cols.out_x) <= abs(b.x - cols.out_x) else (b, a)
+                printed = (out_a.value, in_a.value)
+                last_row = None
+                continue
             rd = _parse_date_start(text)
             if rd and rd.year:
                 full_dates.append(rd)
@@ -349,29 +400,29 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 continue
             if rd and amounts and not _NOT_A_ROW.search(text):
                 # Description: words after the date and before the first amount.
-                n_date_words = len(rd.text.split())
-                first_amt = amounts[0][0]
-                desc_words = words[n_date_words:first_amt]
-                # A second date (value date / posting date) right after the first is not description.
-                if desc_words and _parse_date_start(" ".join(w.text for w in desc_words[:3])):
-                    second = _parse_date_start(" ".join(w.text for w in desc_words[:3]))
-                    desc_words = desc_words[len(second.text.split()):]
-                desc_words = [w for w in desc_words if w.text not in ("$",)]
-                desc = " ".join(w.text for w in desc_words).strip()
+                desc, left, right, desc_words = description(words[len(rd.text.split()):amounts[0][0]], cols)
                 if not desc and len(on_line) >= 2 and _only_dates_and_amounts(words):
                     last_row = None            # a stray balance-by-date line, not a transaction
                     continue
-                left = desc_words[0].left if desc_words else words[0].right
-                right = desc_words[-1].right if desc_words else left
-                last_row = Row(rd, desc, [a for _, a in amounts], page_no, left, max(right, left + 1), cols=cols)
+                if not desc_words:
+                    left = right = words[0].right
+                    right = left + 1
+                last_row = Row(rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
+                               bottom=max(w.bottom for w in words))
                 rows.append(last_row)
                 continue
+            # A dated row with no amounts under Debit / Credit headers: its amounts may be on the next line.
+            if rd and rd.year and not amounts and cols.known() and not _NOT_A_ROW.search(text):
+                pending_row = (rd, words[len(rd.text.split()):])
             # A text-only line under a transaction continues its description.
             if (last_row is not None and not amounts and not rd and last_row.lines < 3
                     and not _NOT_A_ROW.search(text) and words[0].left >= last_row.desc_left - 8
-                    and (min(a.x for a in last_row.amounts) > words[-1].right)):
+                    and (min(a.x for a in last_row.amounts) > words[-1].right)
+                    and (last_row.bottom is None
+                         or min(w.top for w in words) - last_row.bottom < 1.6 * max(w.bottom - w.top for w in words))):
                 last_row.description = (last_row.description + " " + text).strip()
                 last_row.lines += 1
+                last_row.bottom = max(w.bottom for w in words)
                 continue
             last_row = None
     currency = max(currency_votes, key=currency_votes.get) if currency_votes else None
@@ -412,7 +463,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     if card:
         warnings.append("This looks like a credit card statement: money out is purchases and charges, money in "
                         "is payments and refunds. The balance is the amount owed.")
-    return _summarise(txs, opening, closing, currency, order, warnings, card, period)
+    return _summarise(txs, opening, closing, currency, order, warnings, card, period, printed)
 
 
 def _period(found: list[RawDate], order: str) -> tuple[date | None, date] | None:
@@ -450,6 +501,8 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
     if not amts:
         r.notes.append("no amount found")
         return
+    if len(amts) > 1 and any(a.value for a in amts):
+        amts = [a for a in amts if a.value] or amts      # "0.00" printed in the empty Debit or Credit column
     if len(amts) > 1:
         r.notes.append("more than one amount on the line")
     a = amts[0]
@@ -559,7 +612,18 @@ def _to_date(rd: RawDate, order: str, year_hint: int | None, prev: date | None,
 
 
 def _clean_desc(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()[:300]
+    text = re.sub(r"^\d{4,8}(?=[A-Za-z])", "", text.strip())   # a bank's transaction code glued on ("404167IFT OUT")
+    return re.sub(r"\s+", " ", text.replace("''", "'")).strip()[:300]
+
+
+def printed_totals_check(total_out: Decimal, total_in: Decimal, printed: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Compare money out / in with the totals printed on the statement (used when it has no balances)."""
+    if not printed:
+        return None
+    d_out = total_out - Decimal(str(printed["money_out"]))
+    d_in = total_in - Decimal(str(printed["money_in"]))
+    return {"balance_matches": d_out == 0 and d_in == 0, "difference": f"{abs(d_out) + abs(d_in):.2f}",
+            "basis": "printed_totals", "money_out_difference": f"{d_out:.2f}", "money_in_difference": f"{d_in:.2f}"}
 
 
 def _fmt(x: Decimal | None) -> str | None:
@@ -568,7 +632,8 @@ def _fmt(x: Decimal | None) -> str | None:
 
 def _summarise(txs: list[dict[str, Any]], opening: Decimal | None, closing: Decimal | None, currency: str | None,
                order: str, warnings: list[str], card: bool = False,
-               period: tuple[date | None, date] | None = None) -> dict[str, Any]:
+               period: tuple[date | None, date] | None = None,
+               printed: tuple[Decimal, Decimal] | None = None) -> dict[str, Any]:
     total_in = sum((Decimal(t["money_in"]) for t in txs if t["money_in"]), Decimal("0.00"))
     total_out = sum((Decimal(t["money_out"]) for t in txs if t["money_out"]), Decimal("0.00"))
     if closing is None:
@@ -588,6 +653,11 @@ def _summarise(txs: list[dict[str, Any]], opening: Decimal | None, closing: Deci
             sums = "plus money out minus money in" if card else "plus money in minus money out"
             warnings.append(f"Opening balance {sums} is off by {abs(diff):.2f} from the "
                             "closing balance. Some transactions may be missing or misread; check the flagged rows.")
+    elif printed is not None:
+        check = printed_totals_check(total_out, total_in, {"money_out": printed[0], "money_in": printed[1]})
+        if not check["balance_matches"]:
+            warnings.append(f"Money out and money in are off by {check['difference']} from the totals printed on the "
+                            "statement. Some transactions may be missing or misread; check the flagged rows.")
     else:
         warnings.append("The opening or closing balance was not found, so the totals could not be checked. "
                         "Compare the totals with the statement.")
@@ -602,7 +672,9 @@ def _summarise(txs: list[dict[str, Any]], opening: Decimal | None, closing: Deci
         "closing_balance_source": "statement" if closing is not None else ("last row" if closing_from_rows is not None else None),
         "total_money_in": f"{total_in:.2f}", "total_money_out": f"{total_out:.2f}",
         "transaction_count": len(txs), "flagged_count": flagged,
-        "check": check, "date_order": "mdy" if order == "mdy" else "dmy",
+        "check": check,
+        "printed_totals": ({"money_out": _fmt(printed[0]), "money_in": _fmt(printed[1])} if printed else None),
+        "date_order": "mdy" if order == "mdy" else "dmy",
         "transactions": txs, "warnings": warnings,
         "period_start": (period[0].isoformat() if period and period[0] else min(days) if days else None),
         "period_end": (period[1].isoformat() if period else max(days) if days else None),

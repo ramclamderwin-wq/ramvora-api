@@ -1038,7 +1038,10 @@ function statementResult() {
     const t = stTotals(s.rows);
     const open = s.opening_balance != null ? Number(s.opening_balance) : null, close = s.closing_balance != null ? Number(s.closing_balance) : null;
     const card = s.document_type === "credit_card_statement";   // the balance is money owed
-    const diff = open != null && close != null ? Math.round(((card ? open + t.tout - t.tin : open + t.tin - t.tout) - close) * 100) / 100 : null;
+    let diff = open != null && close != null ? Math.round(((card ? open + t.tout - t.tin : open + t.tin - t.tout) - close) * 100) / 100 : null;
+    // No balances, but the statement prints its own money out / money in totals: check against those.
+    const pt = diff === null ? s.printed_totals : null;
+    if (pt) diff = Math.round((Math.abs(t.tout - Number(pt.money_out)) + Math.abs(t.tin - Number(pt.money_in))) * 100) / 100;
     const flagged = s.rows.filter(r => r.needs_review).length;
     summary.replaceChildren(h("h2", {}, s.filename || "Statement"),
       h("dl", {class: "kv"},
@@ -1049,6 +1052,8 @@ function statementResult() {
         h("dt", {}, "Closing balance"), h("dd", {}, money(s.closing_balance, cur), s.closing_balance_source === "last row" ? h("span", {class: "muted small"}, " (from the last row)") : null),
         h("dt", {}, "Transactions"), h("dd", {}, `${s.rows.length}` + (flagged ? ` · ${flagged} to check` : ""))),
       diff === null ? h("div", {class: "banner warn"}, "The opening or closing balance was not found, so the totals could not be checked. Compare them with the statement.")
+        : pt ? (diff === 0 ? h("div", {class: "banner ok"}, `The totals add up: money out ${money(pt.money_out, cur)} and money in ${money(pt.money_in, cur)} match the totals printed on the statement. (It shows no opening or closing balance.)`)
+              : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(diff, cur)}. `), `The statement's printed totals are money out ${money(pt.money_out, cur)} and money in ${money(pt.money_in, cur)}. Check the highlighted rows against the statement and correct them below.`)))
         : diff === 0 ? h("div", {class: "banner ok"}, card ? "The totals add up: previous balance + money out (purchases) − money in (payments) = new balance."
                                                           : "The totals add up: opening balance + money in − money out = closing balance.")
         : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
