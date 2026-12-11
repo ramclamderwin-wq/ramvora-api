@@ -441,6 +441,17 @@ async function process(files, queue) {
 const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;
 const JOB_WORDS = {queued: "Waiting its turn", running: "Reading", done: "Finished", cancelled: "Cancelled", failed: "Stopped"};
 let JOBS_BOX = null, JOBS_TIMER = null, JOBS_ACTIVE = new Set();
+// Finished files leave the "Large files" list after a day, or straight away with "Hide".
+// Only the card goes: the invoices stay in the history. Remembered in this browser.
+const JOBS_HIDDEN_KEY = "rv-hidden-jobs", JOB_SHOW_MS = 24 * 3600 * 1000;
+function hiddenJobs() { try { return new Set(JSON.parse(localStorage.getItem(JOBS_HIDDEN_KEY) || "[]")); } catch (e) { return new Set(); } }
+function hideJob(id) { const s = hiddenJobs(); s.add(id); try { localStorage.setItem(JOBS_HIDDEN_KEY, JSON.stringify([...s].slice(-200))); } catch (e) {} refreshJobs(); }
+function jobShown(j, hidden, now) {
+  if (j.status === "queued" || j.status === "running") return true;
+  if (hidden.has(j.id)) return false;
+  const ended = Date.parse(j.finished_at || j.created_at || "");
+  return !ended || now - ended < JOB_SHOW_MS;
+}
 function showJobInvoices(job) { FILTERS = {...NO_FILTERS(), job: job.id, job_name: job.filename}; location.hash = "#invoices"; route(); }
 function jobRow(j) {
   const active = j.status === "queued" || j.status === "running";
@@ -458,13 +469,14 @@ function jobRow(j) {
     h("span", {class: "muted small", style: "flex-basis:100%"}, line),
     j.error ? h("span", {class: "muted small", style: "flex-basis:100%"}, j.error) : null,
     h("div", {class: "row"}, j.invoices_found || j.unreadable ? h("button", {class: "btn light small", onclick: () => showJobInvoices(j)}, "Show these invoices") : null,
-      active ? cancel : null));
+      active ? cancel : h("button", {class: "btn light small", onclick: () => hideJob(j.id), "aria-label": `Hide ${j.filename} from this list`}, "Hide")));
 }
 async function refreshJobs() {
   if (!JOBS_BOX || !document.body.contains(JOBS_BOX)) { clearTimeout(JOBS_TIMER); return; }
   let data;
   try { data = await api("/web/api/jobs"); } catch (e) { return; }
-  const recent = data.items.slice(0, 8);
+  const hidden = hiddenJobs(), now = Date.now();
+  const recent = data.items.filter(j => jobShown(j, hidden, now)).slice(0, 8);
   JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
   JOBS_BOX.replaceChildren(...recent.map(jobRow));
   // A file that just finished or was stopped gives back pages it did not use: refresh "pages left".
@@ -919,6 +931,22 @@ function folderLine(d) {
   return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "Folder:"), sel);
 }
 
+// "Check" on a line: click once you have looked at it and it turns green; click "Checked" to undo.
+function lineCheck(d, it) {
+  const flagged = (it.fields_needing_review || []).length;
+  if (!flagged && !it.checked) return h("span", {class: "badge ok"}, "Adds up");
+  const mark = async () => {
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: [{line_no: it.line_no, checked: !!flagged}]}});
+      toast(flagged ? `Line ${it.line_no} marked as checked.` : `Line ${it.line_no} needs checking again.`); route(); }
+    catch (e) { toast(e.message); }
+  };
+  return flagged
+    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: mark,
+        title: "Click when you have checked this line against the invoice", "aria-label": `Mark line ${it.line_no} as checked`}, "Check")
+    : h("button", {type: "button", class: "badge ok", style: "cursor:pointer;border:0", onclick: mark,
+        title: "You checked this line. Click to undo.", "aria-label": `Undo: line ${it.line_no} needs checking again`}, "✓ Checked");
+}
+
 function directionLine(d, sent) {
   const sel = h("select", {"aria-label": "Is this a bill you received or an invoice you sent?"},
     h("option", {value: "received"}, "A bill I received (expense)"), h("option", {value: "sent"}, "An invoice I sent (sale)"));
@@ -978,7 +1006,7 @@ VIEWS.invoice = async id => {
       h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
         try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
         catch (e) { toast(e.message); } }, "Tax category for line " + it.line_no) : "—"),
-      h("td", {}, (it.fields_needing_review || []).length ? h("span", {class: "badge warn"}, "Check") : h("span", {class: "badge ok"}, "Adds up"))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
+      h("td", {}, lineCheck(d, it))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
   const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
   const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
   $("title").textContent = f.supplier_name || d.filename || "Invoice";

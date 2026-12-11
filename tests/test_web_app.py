@@ -502,3 +502,43 @@ def test_billing_page_shows_a_pending_cancellation_and_it_can_be_undone(stripe_e
     assert sc["plan"] == "free" and sc["kind"] == "cancel" and sc["effective_at"] == "2100-01-01"
     assert c.post("/web/api/billing/keep-plan").json()["action"] == "kept"
     assert ("subscriptions", "update", {"cancel_at_period_end": False}) in stripe_env.fake.calls
+
+
+# ----------------------------------------------------------------- "Check" on a line (owner request 2026-12-11:
+# "i can click on the check so that it turns green and doesnt look like it needs to be checked")
+
+def _flagged_line_doc(c):
+    lines = ["Acme Supplies LLC", "Invoice No: INV-1001", "Date: 2026-03-15", "Qty Description Unit Price Amount",
+             "2 Olive oil 41.25 99.00", "1 Dish soap 1.00 1.00", "Subtotal: 100.00", "Sales Tax: 8.25", "Total Due: USD 108.25"]
+    d = upload(c, lines=lines).json()
+    items = d["result"]["line_items"]
+    assert items[0]["fields_needing_review"]                      # 2 x 41.25 is not 99.00: flagged
+    return d
+
+
+def test_a_flagged_line_can_be_marked_as_checked_and_undone(env):
+    c = register(env)
+    d = _flagged_line_doc(c)
+    before = c.get("/web/api/invoices").json()["items"][0]["needs_review"]
+    r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"line_items": [{"line_no": 1, "checked": True}]})
+    assert r.status_code == 200, r.text
+    line = r.json()["result"]["line_items"][0]
+    assert line["fields_needing_review"] == [] and line["checked"]["fields"] and line["checked"]["checked_at"]
+    assert line["line_total"] == d["result"]["line_items"][0]["line_total"]          # values unchanged
+    after = c.get("/web/api/invoices").json()["items"][0]["needs_review"]
+    if not any(i["fields_needing_review"] for i in r.json()["result"]["line_items"]):
+        assert "line_items" not in after
+    # Undo: it needs checking again, as before.
+    r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"line_items": [{"line_no": 1, "checked": False}]})
+    line = r.json()["result"]["line_items"][0]
+    assert line["fields_needing_review"] == d["result"]["line_items"][0]["fields_needing_review"] and "checked" not in line
+    assert c.get("/web/api/invoices").json()["items"][0]["needs_review"] == before
+    # Another account cannot mark it.
+    other = register(env, "other@corp.test")
+    assert other.post(f"/web/api/invoices/{d['id']}/edit", json={"line_items": [{"line_no": 1, "checked": True}]}).status_code == 404
+
+
+def test_the_check_badge_is_a_button_on_the_invoice_page():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert "function lineCheck(d, it)" in html and '"✓ Checked"' in html and "checked: !!flagged" in html

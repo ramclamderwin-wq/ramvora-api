@@ -353,3 +353,11 @@ def test_upload_page_does_not_keep_saying_reading_after_a_file_ends():
     assert "`Reading in the background ·" not in html
     start = html.index("async function refreshJobs()")
     assert "loadMe()" in html[start:html.index("function jobsCard()")]
+
+
+def test_finished_files_leave_the_upload_page_list():
+    # Owner request 2026-12-11: "after upload for these to not be there all the time".
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert "JOB_SHOW_MS = 24 * 3600 * 1000" in html and "function jobShown(j, hidden, now)" in html
+    assert 'data.items.filter(j => jobShown(j, hidden, now))' in html and '"Hide")' in html

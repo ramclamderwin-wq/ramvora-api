@@ -594,8 +594,17 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
             line_edits[name] = {"original": first, "value": new, "edited_at": when}
             target[name] = new
             target["fields_needing_review"] = [f for f in (target.get("fields_needing_review") or []) if f != name]
+        # The customer looked at the line and says it is right ("Check" -> "Checked"), or takes that back.
+        if change.get("checked") is True and target.get("fields_needing_review"):
+            target["checked"] = {"fields": list(target["fields_needing_review"]), "checked_at": when}
+            target["fields_needing_review"] = []
+        elif change.get("checked") is False and target.get("checked"):
+            target["fields_needing_review"] = sorted(set(target.get("fields_needing_review") or [])
+                                                     | set(target.pop("checked").get("fields") or []))
     if lines and not any(i.get("fields_needing_review") for i in lines):
         review.discard("line_items")
+    elif any(change.get("checked") is False for change in line_items or []) and any(i.get("fields_needing_review") for i in lines):
+        review.add("line_items")
     result["fields_needing_review"] = sorted(review)
     if "review_required" in result:
         result["review_required"] = bool(review)

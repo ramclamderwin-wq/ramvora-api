@@ -608,6 +608,7 @@ class LineEdit(BaseModel):
     quantity: str | None = Field(default=None, max_length=30)
     unit_price: str | None = Field(default=None, max_length=30)
     line_total: str | None = Field(default=None, max_length=30)
+    checked: bool | None = None     # the customer looked at the line: it no longer needs checking
 
 
 class EditBody(BaseModel):
