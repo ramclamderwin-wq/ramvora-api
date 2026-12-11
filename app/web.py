@@ -245,7 +245,7 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
                    "free": p.is_free, "available": p.is_free or bool(p.stripe_price_id)} for p in product.plans],
         "storage": {"ready": invoice_store.storage_ready(), "retention_days": invoice_store.retention_days()},
         "tax_categories": _tax_categories(int(acc["id"])),
-        "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on()},
+        "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on(), "appfolio_export": _appfolio_on()},
         "currency_choices": _currency_choices(),
         "csrf": me.csrf,
     }
@@ -275,6 +275,11 @@ def _currency_choices() -> list[str]:
 def _quickbooks_on() -> bool:
     from app import quickbooks
     return quickbooks.enabled()
+
+
+def _appfolio_on() -> bool:
+    from app import appfolio
+    return appfolio.enabled()
 
 
 def _statements_on() -> bool:
@@ -826,6 +831,48 @@ def quickbooks_export(body: QuickBooksBody, me: WebSession = Depends(current)) -
     name = f"ramvora-quickbooks-{body.target}-{body.mode}-{len(plan.entries)}.{ext}"
     media = "text/plain; charset=utf-8" if ext == "iif" else "text/csv; charset=utf-8"
     response = _file_response(text, name, media)
+    response.headers["X-Export-Included"] = str(len(plan.entries))
+    response.headers["X-Export-Skipped"] = str(len(plan.skipped))
+    return response
+
+
+class AppFolioBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+    property_name: str = Field(default="", max_length=100)
+    accounts: dict[str, str] = Field(default_factory=dict, max_length=40)
+    due_days: int = Field(default=0, ge=0, le=365)
+    date_format: str = Field(default="mdy", pattern="^(mdy|dmy)$")
+
+
+def _appfolio_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
+    from app import appfolio
+    if not appfolio.enabled():
+        raise ApiError(404, "not_found", "Not Found")
+    docs = invoice_store.get_documents(int(me.account["id"]), ids)
+    if not docs:
+        raise ApiError(404, "not_found", "None of the selected results are available to export.")
+    return docs
+
+
+@router.post("/invoices/appfolio/check")
+def appfolio_check(body: QuickBooksCheckBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """What an AppFolio bill file would contain, before it is made."""
+    from app import appfolio
+    return appfolio.summary(_appfolio_docs(body.ids, me))
+
+
+@router.post("/invoices/appfolio")
+def appfolio_export(body: AppFolioBody, me: WebSession = Depends(current)) -> PlainTextResponse:
+    from app import appfolio
+    docs = _appfolio_docs(body.ids, me)
+    if any(len(k) > 40 or len(v) > 100 for k, v in body.accounts.items()):
+        raise ApiError(422, "invalid_request", "Account names can be up to 100 characters.")
+    text, plan = appfolio.build(docs, property_name=body.property_name, accounts=body.accounts,
+                                due_days=body.due_days, date_format=body.date_format)
+    if not plan.entries:
+        raise ApiError(422, "invalid_request", "None of the selected invoices can go into AppFolio yet. "
+                                               "Check the reasons listed and fix the invoices first.")
+    response = _file_response(text, f"ramvora-appfolio-bills-{len(plan.entries)}.csv", "text/csv; charset=utf-8")
     response.headers["X-Export-Included"] = str(len(plan.entries))
     response.headers["X-Export-Skipped"] = str(len(plan.skipped))
     return response

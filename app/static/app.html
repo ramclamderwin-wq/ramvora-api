@@ -540,7 +540,7 @@ VIEWS.invoices = async () => {
                  exportControl: invoiceFolderExport(FILTERS.folder)}),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
-      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, mk("Delete", del, "danger"))),
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
       table,
       pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
         h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
@@ -686,6 +686,64 @@ function addOwnCategory() {
 const QB_KEY = "ramvora.qb";
 function qbSaved() { try { return JSON.parse(localStorage.getItem(QB_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function qbSave(v) { try { localStorage.setItem(QB_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+// AppFolio bill upload file (best-guess layout: AppFolio does not publish its template).
+const AF_KEY = "rv-appfolio";
+function afSaved() { try { return JSON.parse(localStorage.getItem(AF_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function afSave(v) { try { localStorage.setItem(AF_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+async function appfolioDialog(ids) {
+  let info;
+  try { info = await api("/web/api/invoices/appfolio/check", {method: "POST", json: {ids}}); } catch (e) { toast(e.message); return; }
+  const saved = afSaved(), accSaved = saved.accounts || {};
+  const prop = h("input", {type: "text", maxlength: "100", "aria-label": "Property in AppFolio", value: saved.property_name || "", placeholder: "e.g. 123 Main Street"});
+  const propBox = h("fieldset", {}, h("legend", {}, "1. Property"), prop,
+    h("p", {class: "muted small"}, "Used for every bill in this file. Type it exactly as it is named in AppFolio. Leave it empty to fill in the Property column yourself."));
+  const due = h("input", {type: "number", min: "0", max: "365", step: "1", "aria-label": "Days until due", value: saved.due_days ?? 0, style: "width:90px"});
+  const dueBox = h("fieldset", {}, h("legend", {}, "2. Due date"), h("label", {class: "row small", style: "gap:8px"}, due, "days after the bill date (0 = due on the bill date)"));
+  const accInputs = {};
+  const accBox = h("fieldset", {}, h("legend", {}, "3. GL accounts"),
+    h("p", {class: "muted small"}, "Each bill goes to the GL account for its tax category. Change a name to match your AppFolio chart of accounts exactly."),
+    h("div", {class: "qb-acc"}, ...info.categories.flatMap(c => {
+      const input = h("input", {type: "text", maxlength: "100", "aria-label": "AppFolio GL account for " + catName(c.category), value: accSaved[c.category] || c.default_account});
+      accInputs[c.category] = input;
+      return [h("span", {class: "small"}, `${catName(c.category) || c.category} · ${c.count}`), input];
+    })));
+  const dayFirstHere = (() => { try { const parts = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type);
+    return parts.indexOf("day") < parts.indexOf("month"); } catch (e) { return false; } })();
+  const dateFmt = h("select", {"aria-label": "Dates in the file"},
+    h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026"));
+  dateFmt.value = saved.date_format || (dayFirstHere ? "dmy" : "mdy");
+  const skipped = info.skipped.length ? h("details", {}, h("summary", {class: "small"}, `${info.skipped.length} left out (cannot be imported yet)`),
+    h("ul", {class: "small"}, ...info.skipped.map(x => h("li", {}, `${x.label}: ${x.reason}`)))) : null;
+  const notes = [
+    info.flagged ? `${info.flagged} have values marked to check. The Description column says which ones.` : null,
+    info.payee_missing ? `${info.payee_missing} have no supplier name; they use "Supplier to check".` : null].filter(Boolean);
+  const go = h("button", {class: "btn primary", disabled: !info.included}, info.included ? `Download ${info.included} for AppFolio` : "Nothing to download");
+  const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Download for AppFolio"});
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  go.addEventListener("click", async () => {
+    const accounts = {}; Object.entries(accInputs).forEach(([k, el]) => { accounts[k] = el.value.trim(); });
+    const days = Math.max(0, Math.min(365, parseInt(due.value, 10) || 0));
+    const choice = {property_name: prop.value.trim(), due_days: days, date_format: dateFmt.value};
+    afSave({...choice, accounts: {...accSaved, ...accounts}});
+    go.disabled = true;
+    try { await download("/web/api/invoices/appfolio", {method: "POST", json: {ids, ...choice, accounts}}); toast("AppFolio file downloaded."); close(); }
+    catch (e) { toast(e.message); go.disabled = false; }
+  });
+  overlay.append(h("div", {class: "qb-box"},
+    h("h2", {}, "Download for AppFolio"),
+    h("p", {}, `${fmt(info.included)} bill${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`),
+    h("div", {class: "banner warn small"}, "AppFolio does not publish its bill upload layout, so check this file's columns against the template in your AppFolio account before your first import: " + info.columns.join(", ") + "."),
+    ...notes.map(n => h("div", {class: "banner warn small"}, n)), skipped,
+    propBox, dueBox, info.categories.length ? accBox : null,
+    h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt),
+    h("p", {class: "muted small"}, "A .CSV file with one bill per row. Only bills you received go in: invoices you sent are left out."),
+    h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay);
+}
+
 async function quickbooksDialog(ids) {
   let info;
   try { info = await api("/web/api/invoices/quickbooks/check", {method: "POST", json: {ids}}); } catch (e) { toast(e.message); return; }
