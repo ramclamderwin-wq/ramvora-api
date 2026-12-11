@@ -355,6 +355,19 @@ function uploadCurrencyPicker() {
   return h("label", {class: "f"}, "Currency", sel, note);
 }
 
+// Bills you received (default, as before) or invoices you sent to your customers.
+let UPLOAD_DIRECTION = (() => { try { return localStorage.getItem("rv-upload-direction") === "sent" ? "sent" : ""; } catch (e) { return ""; } })();
+function uploadDirectionPicker() {
+  const sel = h("select", {"aria-label": "What are you uploading?"},
+    h("option", {value: ""}, "Bills I received (expenses)"), h("option", {value: "sent"}, "Invoices I sent (sales to my customers)"));
+  sel.value = UPLOAD_DIRECTION;
+  const note = h("span", {class: "muted small"});
+  const sync = () => { note.textContent = UPLOAD_DIRECTION ? "Each invoice shows your customer's name and counts as income, not an expense. You can change it on any invoice later." : ""; };
+  sel.addEventListener("change", () => { UPLOAD_DIRECTION = sel.value; try { localStorage.setItem("rv-upload-direction", UPLOAD_DIRECTION); } catch (e) {} sync(); });
+  sync();
+  return h("label", {class: "f"}, "What are these?", sel, note);
+}
+
 function dropzone(compact) {
   const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
   const queue = h("div", {class: "queue"});
@@ -366,7 +379,7 @@ function dropzone(compact) {
     h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
     h("span", {class: "muted small"}, "Bigger PDFs (up to 5,000 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
-  return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker()), zone, input, queue);
+  return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker(), uploadDirectionPicker()), zone, input, queue);
 }
 
 async function process(files, queue) {
@@ -384,6 +397,7 @@ async function process(files, queue) {
     const fd = new FormData(); fd.append("file", files[i]);
     if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
     if (UPLOAD_CURRENCY) fd.append("currency", UPLOAD_CURRENCY);
+    if (UPLOAD_DIRECTION) fd.append("direction", UPLOAD_DIRECTION);
     const isPdf = /\.pdf$/i.test(files[i].name);
     if (files[i].size > BIG_FILE_MAX) {
       sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
@@ -606,6 +620,7 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
     return h("tr", {},
       selectable ? h("td", {}, box) : null,
       h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || ""),
+        d.direction === "sent" ? h("div", {class: "small"}, h("span", {class: "badge info"}, "Sent"), " ", d.customer_name ? "To " + d.customer_name : h("span", {class: "muted"}, "Customer not found")) : null,
         d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
         d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null),
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
@@ -620,7 +635,7 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
 
 // Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
 const CAT_STATUS = {not_applicable: "Not a purchase", suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
-function catName(id) { const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id) || ownCat(id); return c ? c.name : ""; }
+function catName(id) { if (id === "sales_income") return "Sales income"; const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id) || ownCat(id); return c ? c.name : ""; }
 // Categories the customer adds themselves ("Your categories"). Saved ones are offered in every menu;
 // an unsaved one only shows on the rows that already use it.
 const ADD_OWN = "__add_own__";
@@ -682,7 +697,11 @@ async function quickbooksDialog(ids) {
     radio("qb-target", "online", "QuickBooks Online", "Downloads a .CSV file", saved.target === "online"));
   const mode = h("fieldset", {}, h("legend", {}, "2. What are these?"),
     radio("qb-mode", "bills", "Bills (not paid yet)", "Go into Accounts Payable, to be paid later", (saved.mode || "bills") === "bills"),
-    radio("qb-mode", "paid", "Paid receipts (already paid)", "Recorded as money already spent from a bank or card account", saved.mode === "paid"));
+    radio("qb-mode", "paid", "Paid receipts (already paid)", "Recorded as money already spent from a bank or card account", saved.mode === "paid"),
+    radio("qb-mode", "sales", "Invoices I sent (sales)", "Go into Accounts Receivable, as money your customers owe you", saved.mode === "sales"));
+  // Open on the kind that the selected invoices actually are.
+  if (info.sales && info.sales.included && !info.included) mode.querySelector('input[value="sales"]').checked = true;
+  if (info.sales && !info.sales.included && info.included && saved.mode === "sales") mode.querySelector('input[value="bills"]').checked = true;
   const payType = h("select", {"aria-label": "Paid from"}, h("option", {value: "bank"}, "Bank account (checking)"), h("option", {value: "credit_card"}, "Credit card"));
   payType.value = saved.payment_type || "bank";
   const payName = h("input", {type: "text", maxlength: "100", "aria-label": "Account name in QuickBooks", value: saved.payment_account || ""});
@@ -711,18 +730,34 @@ async function quickbooksDialog(ids) {
   const sync = () => {
     const t = target.querySelector("input:checked").value, m = mode.querySelector("input:checked").value;
     paidBox.classList.toggle("hidden", m !== "paid");
+    accBox.classList.toggle("hidden", m === "sales" || !info.categories.length);
+    salesBox.classList.toggle("hidden", m !== "sales");
+    paintSkipped(m === "sales" ? (info.sales || {}).skipped || [] : info.skipped);
+    const n = m === "sales" ? (info.sales || {}).included || 0 : info.included;
+    go.disabled = !n; go.textContent = n ? `Download ${n} for QuickBooks` : "Nothing to download";
+    countLine.textContent = m === "sales" ? `${fmt(n)} invoice${n === 1 ? "" : "s"} you sent · total ${money((info.sales || {}).total || 0, "USD")}`
+                                          : `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`;
     howTo.textContent = t === "desktop"
       ? "In QuickBooks Desktop: back up your company file first, then File > Utilities > Import > IIF Files. Try it on a sample company the first time."
+      : m === "sales" ? "In QuickBooks Online: Settings > Import data > Invoices. Customers and the products or services must match QuickBooks; check each invoice before saving."
       : (m === "bills" ? "In QuickBooks Online: Settings > Import data > Bills (in some regions it must first be turned on under QuickBooks Labs). The expense accounts above must already exist in QuickBooks with exactly these names. Tick \"Add new suppliers that don't already exist\", then check the columns."
                        : "In QuickBooks Online: Transactions > Bank transactions > Upload from file, pick the account they were paid from (choose the one-column amount option), then review each line under For review.");
   };
   [target, mode].forEach(x => x.addEventListener("change", sync));
-  const skipped = info.skipped.length ? h("details", {}, h("summary", {class: "small"}, `${info.skipped.length} left out (cannot be imported yet)`),
-    h("ul", {class: "small"}, ...info.skipped.map(x => h("li", {}, `${x.label}: ${x.reason}`)))) : null;
+  const skipped = h("div", {});
+  const paintSkipped = list => skipped.replaceChildren(...(list.length ? [h("details", {}, h("summary", {class: "small"}, `${list.length} left out (cannot be imported yet)`),
+    h("ul", {class: "small"}, ...list.map(x => h("li", {}, `${x.label}: ${x.reason}`))))] : []));
   const notes = [
     info.flagged ? `${info.flagged} have values marked to check. The file notes which ones in the memo.` : null,
     info.supplier_missing ? `${info.supplier_missing} have no supplier name; they use "Supplier to check".` : null].filter(Boolean);
   const go = h("button", {class: "btn primary", disabled: !info.included}, info.included ? `Download ${info.included} for QuickBooks` : "Nothing to download");
+  const countLine = h("p", {}, `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`);
+  const salesInput = h("input", {type: "text", maxlength: "100", "aria-label": "QuickBooks income account for sales", value: accSaved.sales_income || ((info.sales || {}).default_account || "Sales")});
+  accInputs.sales_income = salesInput;
+  const salesBox = h("fieldset", {class: "hidden"}, h("legend", {}, "3. Income account"),
+    h("div", {class: "qb-acc"}, h("span", {class: "small"}, "Sales income"), salesInput),
+    (info.sales || {}).customer_missing ? h("p", {class: "small"}, `${info.sales.customer_missing} have no customer name; they use "Customer to check".`) : null,
+    h("p", {class: "muted small"}, "Each invoice goes to Accounts Receivable for its customer. Change the account name to match your QuickBooks exactly."));
   const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Download for QuickBooks"});
   const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
   const onKey = e => { if (e.key === "Escape") close(); };
@@ -737,9 +772,9 @@ async function quickbooksDialog(ids) {
   });
   overlay.append(h("div", {class: "qb-box"},
     h("h2", {}, "Download for QuickBooks"),
-    h("p", {}, `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`),
+    countLine,
     ...notes.map(n => h("div", {class: "banner warn small"}, n)), skipped,
-    target, mode, paidBox, info.categories.length ? accBox : null, dateBox, howTo,
+    target, mode, paidBox, accBox, salesBox, dateBox, howTo,
     h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
   overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
   document.addEventListener("keydown", onKey);
@@ -826,13 +861,27 @@ function folderLine(d) {
   return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "Folder:"), sel);
 }
 
+function directionLine(d, sent) {
+  const sel = h("select", {"aria-label": "Is this a bill you received or an invoice you sent?"},
+    h("option", {value: "received"}, "A bill I received (expense)"), h("option", {value: "sent"}, "An invoice I sent (sale)"));
+  sel.value = sent ? "sent" : "received";
+  sel.addEventListener("change", async () => {
+    try { await api(`/web/api/invoices/${d.id}/direction`, {method: "POST", json: {direction: sel.value}});
+      toast(sel.value === "sent" ? "Marked as an invoice you sent." : "Marked as a bill you received."); route(); }
+    catch (e) { toast(e.message); sel.value = sent ? "sent" : "received"; }
+  });
+  return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "This is:"), sel);
+}
+
 VIEWS.invoice = async id => {
   const [d] = await Promise.all([api("/web/api/invoices/" + encodeURIComponent(id)), loadFolders()]);
   const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
   const money2 = ["subtotal", "tax", "discount", "shipping", "total"];
   const edits = r.edits || {};
   const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
-  const fields = FIELD_LABELS.map(([k, label]) => {
+  const sent = r.direction === "sent";
+  const LABELS = sent ? [["supplier_name", "From (your business)"], ["customer_name", "Customer"], ...FIELD_LABELS.slice(1)] : FIELD_LABELS;
+  const fields = LABELS.map(([k, label]) => {
     const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
     return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
       edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null);
@@ -843,7 +892,7 @@ VIEWS.invoice = async id => {
     const view = () => { box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Invoice details"),
       h("button", {class: "btn light small", onclick: edit}, "Edit")), h("div", {class: "fields"}, fields)); };
     const edit = () => {
-      const inputs = FIELD_LABELS.map(([k, label]) => [k, h("input", {value: f[k] ?? "", "aria-label": label,
+      const inputs = LABELS.map(([k, label]) => [k, h("input", {value: f[k] ?? "", "aria-label": label,
         placeholder: k === "invoice_date" ? "YYYY-MM-DD" : k === "currency" ? "e.g. USD" : money2.includes(k) ? "0.00" : "",
         // A plain text box: the browser's date picker silently turns an invalid date into "" (blank),
         // which would erase the date (recheck 14). The server checks the date and explains any problem.
@@ -856,7 +905,7 @@ VIEWS.invoice = async id => {
         catch (e) { toast(e.message); }
       };
       box.replaceChildren(h("h2", {}, "Edit invoice details"),
-        h("div", {class: "grid g2"}, ...inputs.map(([k, el]) => h("label", {class: "f"}, FIELD_LABELS.find(x => x[0] === k)[1], el))),
+        h("div", {class: "grid g2"}, ...inputs.map(([k, el]) => h("label", {class: "f"}, LABELS.find(x => x[0] === k)[1], el))),
         h("p", {class: "muted small"}, "Leave a box empty if the value is not on the invoice. RAMVORA keeps its first reading so you can always see what changed."),
         h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
     };
@@ -882,6 +931,7 @@ VIEWS.invoice = async id => {
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
         h("button", {class: "btn danger small", onclick: del}, "Delete"))),
     folderLine(d),
+    directionLine(d, sent),
     d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
     flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),

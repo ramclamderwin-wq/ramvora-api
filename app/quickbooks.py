@@ -33,7 +33,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 TARGETS = ("desktop", "online")
-MODES = ("bills", "paid")
+MODES = ("bills", "paid", "sales")   # sales: invoices the customer sent (app/sales.py)
 PAYMENT_TYPES = ("bank", "credit_card")
 
 # Default account per suggested tax category. Names follow QuickBooks' usual expense accounts;
@@ -57,8 +57,12 @@ DEFAULT_ACCOUNTS: dict[str, str] = {
     "utilities": "Utilities",
     "software_subscriptions": "Software & Subscriptions",
     "inventory": "Cost of Goods Sold",
+    "sales_income": "Sales",
     "uncategorised": "Uncategorized Expense",
 }
+AR_ACCOUNT = "Accounts Receivable"
+SALES_TAX_ACCOUNT = "Sales Tax Payable"
+UNKNOWN_CUSTOMER = "Customer to check"
 COGS_CATEGORIES = {"inventory"}
 DEFAULT_PAYMENT_ACCOUNT = {"bank": "Checking", "credit_card": "Credit Card"}
 AP_ACCOUNT = "Accounts Payable"
@@ -85,6 +89,8 @@ class Entry:
     flagged: list[str]
     filename: str
     category_name: str = ""        # the customer's own category: its name is the account name
+    customer: str = ""             # invoices the customer sent: who it was sent to
+    tax: Decimal = Decimal("0")    # invoices the customer sent: the sales tax/GST on it
 
 
 @dataclass
@@ -126,8 +132,9 @@ def _day(value: Any) -> date | None:
         return None
 
 
-def plan(docs: list[dict[str, Any]]) -> Plan:
-    """Decide which invoices go into the file, and why any are left out."""
+def plan(docs: list[dict[str, Any]], mode: str = "bills") -> Plan:
+    """Decide which invoices go into the file, and why any are left out. Bills and paid receipts
+    never include invoices the customer sent; the "sales" file has only those."""
     entries: list[Entry] = []
     skipped: list[dict[str, Any]] = []
     for d in docs:
@@ -138,6 +145,13 @@ def plan(docs: list[dict[str, Any]]) -> Plan:
             skipped.append({"id": d.get("id"), "label": _clean(label, 80), "reason": reason})
         if d.get("status") not in (None, "done"):
             skip("It could not be read.")
+            continue
+        sent = res.get("direction") == "sent"
+        if sent and mode != "sales":
+            skip("It is an invoice you sent (sales), not a bill. Download it with \"Invoices I sent\".")
+            continue
+        if not sent and mode == "sales":
+            skip("It is a bill you received, not an invoice you sent.")
             continue
         kind = (d.get("document_type") or res.get("document_type") or "invoice").lower()
         if kind == "statement":
@@ -162,6 +176,17 @@ def plan(docs: list[dict[str, Any]]) -> Plan:
             skip("No date was found. Add it on the invoice page first.")
             continue
         supplier = _clean(f.get("supplier_name"), _NAME_MAX)
+        if sent:
+            tax = _amount(f.get("tax")) or Decimal("0")
+            if tax < 0 or tax >= total:
+                tax = Decimal("0")
+            entries.append(Entry(
+                doc_id=str(d.get("id") or ""), supplier=supplier or UNKNOWN_SUPPLIER, supplier_known=bool(supplier),
+                number=_clean(f.get("invoice_number")), day=day, total=total, category="sales_income",
+                flagged=list(d.get("needs_review") or res.get("fields_needing_review") or []),
+                filename=_clean(d.get("filename"), 120),
+                customer=_clean(f.get("customer_name"), _NAME_MAX) or UNKNOWN_CUSTOMER, tax=tax))
+            continue
         tc = res.get("tax_category") or {}
         category = tc.get("category") if tc.get("category") in DEFAULT_ACCOUNTS else "uncategorised"
         own_name = ""
@@ -194,7 +219,8 @@ def accounts_for(entries: list[Entry], overrides: dict[str, str] | None) -> dict
 def _memo(e: Entry) -> str:
     check = ", ".join(_FIELD_WORDS.get(x, x.replace("_", " ")) for x in e.flagged)
     parts = [f"Invoice {e.number}" if e.number else "", f"RAMVORA: check {check}" if check else "",
-             "" if e.supplier_known else "supplier not read", e.filename]
+             ("customer not read" if e.customer == UNKNOWN_CUSTOMER else "") if e.customer
+             else ("" if e.supplier_known else "supplier not read"), e.filename]
     return _clean(" - ".join(p for p in parts if p), _MEMO_MAX)
 
 
@@ -213,12 +239,37 @@ def _date_fmt(date_format: str) -> str:
     return DATE_FORMATS[date_format]
 
 
+def _sales_iif(entries: list[Entry], accounts: dict[str, str], fmt: str) -> str:
+    """Invoices the customer sent, as QuickBooks Desktop invoices: Accounts Receivable is debited with
+    the total; the income account is credited with the amount before tax and the tax goes to a
+    sales tax liability account."""
+    income = accounts.get("sales_income") or DEFAULT_ACCOUNTS["sales_income"]
+    rows: list[list[str]] = [["!ACCNT", "NAME", "ACCNTTYPE"], ["ACCNT", AR_ACCOUNT, "AR"], ["ACCNT", income, "INC"]]
+    if any(e.tax for e in entries):
+        rows.append(["ACCNT", SALES_TAX_ACCOUNT, "OCLIAB"])
+    rows.append(["!CUST", "NAME"])
+    for name in dict.fromkeys(e.customer for e in entries):
+        rows.append(["CUST", name])
+    head = ["TRNSTYPE", "DATE", "ACCNT", "NAME", "AMOUNT", "DOCNUM", "MEMO"]
+    rows += [["!TRNS", *head], ["!SPL", *head], ["!ENDTRNS"]]
+    for e in entries:
+        day, num, memo = e.day.strftime(fmt), _clean(e.number, _DOCNUM_MAX), _memo(e)
+        rows.append(["TRNS", "INVOICE", day, AR_ACCOUNT, e.customer, _money(e.total), num, memo])
+        rows.append(["SPL", "INVOICE", day, income, e.customer, _money(-(e.total - e.tax)), num, memo])
+        if e.tax:
+            rows.append(["SPL", "INVOICE", day, SALES_TAX_ACCOUNT, e.customer, _money(-e.tax), num, memo])
+        rows.append(["ENDTRNS"])
+    return _ascii("".join("\t".join(r) + "\r\n" for r in rows))
+
+
 def iif(entries: list[Entry], mode: str, accounts: dict[str, str], *, payment_type: str = "bank",
         payment_account: str = "", date_format: str = "mdy") -> str:
     """QuickBooks Desktop IIF (tab-separated). Lists first so missing accounts and vendors are added."""
     if mode not in MODES or payment_type not in PAYMENT_TYPES:
         raise ValueError("Unknown option.")
     fmt = _date_fmt(date_format)
+    if mode == "sales":
+        return _sales_iif(entries, accounts, fmt)
     pay_name = _clean(payment_account, _ACCOUNT_MAX) or DEFAULT_PAYMENT_ACCOUNT[payment_type]
     rows: list[list[str]] = [["!ACCNT", "NAME", "ACCNTTYPE"]]
     seen: set[str] = set()
@@ -259,6 +310,17 @@ def online_csv(entries: list[Entry], mode: str, accounts: dict[str, str], *, dat
     fmt = _date_fmt(date_format)
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
+    if mode == "sales":
+        # QuickBooks Online invoice import: one line per invoice, amount before tax plus the tax.
+        income = accounts.get("sales_income") or DEFAULT_ACCOUNTS["sales_income"]
+        w.writerow(["Invoice no.", "Customer", "Invoice date", "Due date", "Memo", "Item(Product/Service)",
+                    "Item description", "Item quantity", "Item rate", "Item amount", "Item tax amount"])
+        for e in entries:
+            day = e.day.strftime(fmt)
+            w.writerow([_csv_safe(e.number), _csv_safe(e.customer), day, day, _csv_safe(_memo(e)), _csv_safe(income),
+                        _csv_safe(f"Invoice {e.number}".strip()), "1", _money(e.total - e.tax), _money(e.total - e.tax),
+                        _money(e.tax)])
+        return buf.getvalue()
     if mode == "bills":
         w.writerow(["Bill no.", "Supplier", "Bill date", "Due date", "Memo", "Account", "Line description", "Line amount"])
         for e in entries:
@@ -281,7 +343,7 @@ def build(docs: list[dict[str, Any]], target: str, mode: str, *, accounts: dict[
     if target not in TARGETS or mode not in MODES or payment_type not in PAYMENT_TYPES:
         raise ValueError("Unknown option.")
     _date_fmt(date_format)
-    p = plan(docs)
+    p = plan(docs, mode)
     names = accounts_for(p.entries, accounts)
     if target == "desktop":
         return iif(p.entries, mode, names, payment_type=payment_type, payment_account=payment_account,
@@ -292,6 +354,7 @@ def build(docs: list[dict[str, Any]], target: str, mode: str, *, accounts: dict[
 def summary(docs: list[dict[str, Any]]) -> dict[str, Any]:
     """What the download window shows before the file is made."""
     p = plan(docs)
+    sales = plan(docs, "sales")
     cats: dict[str, int] = {}
     names: dict[str, str] = {}
     for e in p.entries:
@@ -305,4 +368,8 @@ def summary(docs: list[dict[str, Any]]) -> dict[str, Any]:
         "skipped": p.skipped,
         "categories": [{"category": c, "count": n, "default_account": names[c]} for c, n in cats.items()],
         "default_payment_account": DEFAULT_PAYMENT_ACCOUNT,
+        # Invoices the customer sent: downloaded separately ("Invoices I sent").
+        "sales": {"included": len(sales.entries), "total": _money(sum((e.total for e in sales.entries), Decimal("0.00"))),
+                  "customer_missing": sum(1 for e in sales.entries if e.customer == UNKNOWN_CUSTOMER),
+                  "default_account": DEFAULT_ACCOUNTS["sales_income"], "skipped": sales.skipped},
     }

@@ -100,6 +100,9 @@ MAX_FILE_JOBS_PER_KEY = int(os.getenv("MAX_FILE_JOBS_PER_KEY", "1"))
 # Extra OCR passes for hard photos (shadows, stamps, small text). Only runs when the
 # first reading does not reconcile; set to "false" to always use a single pass.
 PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
+# Scanned invoices with a ruled "Date | Invoice #" box: read the box again when the first reading
+# has no invoice number or date (owner report 2026-12-11). HEADER_BOX_RESCUE=off switches it off.
+HEADER_BOX_RESCUE = os.getenv("HEADER_BOX_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
 OCR_LANGUAGES = os.getenv("OCR_LANGUAGES", "eng+spa")
 _FILE_PROCESSING_SEMAPHORE = asyncio.Semaphore(int(os.getenv("MAX_CONCURRENT_FILE_JOBS", "2")))
 _FILE_JOBS_BY_KEY: dict[int, int] = {}
@@ -697,6 +700,36 @@ def _low_confidence_fields(result: dict[str, Any], word_conf: dict[str, float]) 
     return low
 
 
+def _header_box_rescue(image: Image.Image, text: str) -> str:
+    """Add the invoice number and date from a boxed header when the reading missed them.
+    Only what is missing is added, as labelled lines; the reading itself is unchanged."""
+    if not HEADER_BOX_RESCUE:
+        return text
+    remaining = _ocr_remaining()
+    if remaining is not None and remaining < 6:
+        return text
+    fields = (extract_invoice_fields(text).get("fields") or {})
+    number, date = fields.get("invoice_number"), fields.get("invoice_date")
+    has_number = bool(number and re.search(r"\d", str(number)))
+    if has_number and date:
+        return text
+    from app import header_box
+    try:
+        box = header_box.read(image, timeout=min(_ocr_timeout(), 20.0))
+    except RuntimeError:
+        return text                      # out of time: keep the first reading
+    except Exception:                    # never let the extra look fail the page
+        logger.exception("header_box_rescue_failed")
+        return text
+    if not box:
+        return text
+    extra = header_box.as_lines(header_box.HeaderBox(None if has_number else box.number, None if date else box.date))
+    if not extra:
+        return text
+    logger.info("header_box_rescue number=%s date=%s", bool(box.number and not has_number), bool(box.date and not date))
+    return extra + "\n" + text
+
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
@@ -754,7 +787,7 @@ def _ocr_image(image: Image.Image) -> str:
         if text.strip():
             for key, conf in (info.readings.get(text) or {}).items():
                 info.word_conf[key] = min(info.word_conf.get(key, 100.0), conf)
-            return text
+            return _header_box_rescue(image, text)
         return pytesseract.image_to_string(
             prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=_ocr_timeout()
         )

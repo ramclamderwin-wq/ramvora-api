@@ -525,6 +525,38 @@ def _supplier(lines: list[str]) -> str | None:
     return _fix_legal_suffix(_supplier_raw(lines))
 
 
+# "Make all checks payable to Riverbend Repair Shop. Thank you ..." names who is paid: the supplier.
+_PAYABLE_TO = re.compile(
+    r"\b(?:make\s+(?:all\s+)?(?:checks?|cheques?)(?:\s+(?:and|&)\s+money\s+orders?)?\s+payable\s+to|"
+    r"(?:checks?|cheques?)\s+(?:should\s+be\s+|are\s+to\s+be\s+)?(?:made\s+)?payable\s+to|"
+    r"pay\s+to\s+the\s+order\s+of)\s*:?\s*([^\n!]{2,80})", re.I)
+_PAYEE_END = re.compile(r"\.(?:\s|$)|\s{2,}|\s+(?:thank|thanks)\b|,\s", re.I)
+_ABBREV_END = re.compile(r"\b(?:inc|ltd|llc|co|corp|[A-Z])$", re.I)
+_FINANCE_PAYEE = re.compile(r"\b(?:finance|financial|capital|funding|factor(?:s|ing)?|bank)\b", re.I)
+
+
+def _payee(text: str) -> str | None:
+    """The name after "make checks payable to", when it reads as a name (not a finance company
+    the invoice was sold to)."""
+    m = _PAYABLE_TO.search(text)
+    if not m:
+        return None
+    value, pos = m.group(1), 0
+    while True:
+        end = _PAYEE_END.search(value, pos)
+        if end and end.group(0).startswith(".") and _ABBREV_END.search(value[:end.start()]):
+            pos = end.start() + 1              # "Acme Inc. Thank you": the period belongs to "Inc."
+            continue
+        break
+    value = value[:end.start()] if end else value
+    value = value.strip(" :;-\"'")
+    if not value or _FINANCE_PAYEE.search(value) or len(value) > 60:
+        return None
+    if not (_looks_like_a_name(value) or (_COMPANY_END.search(value) and _plausible_text(value))):
+        return None
+    return value
+
+
 # "123 Main Street", "45 Harbor Way, Suite 200": an address line, never a company name.
 _ADDRESS_LINE = re.compile(
     r"^\s*(?:\d+[A-Za-z]?\s+[\w .'-]*\b(?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|lane|ln|way|"
@@ -577,9 +609,15 @@ def _segments(line: str) -> list[str]:
     return out
 
 
+# Addresses without a house number, common in the Caribbean and Central America:
+# "Big Creek Road, Independence Village", "Stann Creek District".
+_PLACE_LINE = re.compile(
+    r"\b(?:street|avenue|road|highway|boulevard|lane|drive)\b\.?\s*,|\b(?:village|district|parish)\b", re.I)
+
+
 def _looks_like_address_or_contact(seg: str) -> bool:
     return bool(_ADDRESS_LINE.match(seg) or _POSTCODE_CITY.match(seg) or _CONTACT.search(seg)
-                or _ID_LINE.search(seg) or re.match(r"^\d", seg))
+                or _ID_LINE.search(seg) or re.match(r"^\d", seg) or _PLACE_LINE.search(seg))
 
 
 _NAME_JOINERS = {"and", "of", "de", "the", "du", "des", "la", "le", "y", "et", "und", "for", "&", "van", "von", "da", "di"}
@@ -904,7 +942,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
 
     # "No" must be a whole word: "INVOICE Northwind" is not "Invoice No: rthwind".
     _no = r"(?:number|nr\b|no\b|n[o°º]\b|#|num(?:ber)?\b)"
-    _value = r"[\s.:;?#\-]*([A-Z0-9][A-Z0-9./_-]{1,})"
+    # The number must contain a digit: "Invoice #" over a "Riverbend Repair Shop" line is not number "Riverbend".
+    _value = r"[\s.:;?#\-]*((?=[A-Z0-9./_-]*\d)[A-Z0-9][A-Z0-9./_-]{1,})"
     is_credit = bool(re.search(r"\b(?:credit\s+(?:note|memo)|nota\s+de\s+cr[eé]dito|gutschrift|avoir)\b|\bNdC\b", text, re.I))
     credit_number = _first_match([
         r"\b(?:credit\s*(?:note|memo)\s*" + _no + r"|nota\s+de\s+cr[eé]dito\s*" + _no + r"?|ndc\s*" + _no +
@@ -916,6 +955,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     ], text)
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
+    payee = _payee(text)
+    if payee:
+        supplier = _fix_legal_suffix(payee)
 
     # Layout text puts columns side by side ("Total in words ...   SUB_TOTAL : 725.30 EUR"); a label
     # in a right-hand column is not at the start of its line. Each column on its own line:

@@ -301,7 +301,7 @@ def count_pages(job_id: str) -> int:
 
 def create_job(key_record: dict[str, Any], source: BinaryIO, filename: str, *, kind: str,
                product_id: str, user_id: int | None = None, folder_id: str | None = None,
-               currency: str | None = None) -> dict[str, Any]:
+               currency: str | None = None, direction: str | None = None) -> dict[str, Any]:
     """Store the file, check it, reserve its pages and queue it. Raises JobError (nothing charged)."""
     from app.invoice_store import _fernet as results_fernet
     from app.main import _reserve_page_usage
@@ -342,10 +342,10 @@ def create_job(key_record: dict[str, Any], source: BinaryIO, filename: str, *, k
         with _connect() as conn:
             conn.execute(
                 """INSERT INTO background_jobs(id,account_id,user_id,source,product_id,folder_id,status,filename_enc,
-                   file_bytes,pages_total,reservation_id,created_at,updated_at,expires_at,currency)
-                   VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?)""",
+                   file_bytes,pages_total,reservation_id,created_at,updated_at,expires_at,currency,direction)
+                   VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)""",
                 (job_id, account_id, user_id, kind, product_id, folder_id, _enc(os.path.basename(filename)[:200] or "upload.pdf"),
-                 size, pages, reservation, _iso(now), _iso(now), _iso(expires), currency))
+                 size, pages, reservation, _iso(now), _iso(now), _iso(expires), currency, direction))
     except BaseException:
         remove_job_files([job_id])
         raise
@@ -608,6 +608,9 @@ def _save_invoice(row, start: int, end: int, pages: list, flagged: set[int]) -> 
         if chosen:
             from app import currency_choice
             currency_choice.apply(part, chosen)
+        if ("direction" in row.keys()) and row["direction"]:
+            from app import sales
+            sales.apply(part, row["direction"])
         part["source"] = {"type": "pdf", "filename": filename, "ocr_used": ocr_used, "pages": n, "pages_charged": n,
                           "background_job": job_id, "page_start": start, "page_end": end,
                           "file_pages": row["pages_total"]}

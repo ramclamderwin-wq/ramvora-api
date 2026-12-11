@@ -34,7 +34,7 @@ SCHEMA_VERSION = "commercial_invoice.v1"
 
 INCOTERMS = ("EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP")
 _UOM = (
-    r"pcs|pc|pieces?|units?|ea|each|ctns?|cartons?|boxes|box|bx|kgs?|kg|lbs?|lb|"
+    r"pcs|pc|pieces?|units?|ea|each|hrs?|hours?|ctns?|cartons?|boxes|box|bx|kgs?|kg|lbs?|lb|"
     r"g|m|mtrs?|meters?|l|ltrs?|litres?|liters?|pairs?|prs|dozen|doz|sets?|rolls?|bags?|"
     r"drums?|pallets?|plts?|cases?|cs|ft|yds?|sqm|m2|m3|cbm|unidades|uds|cajas"
 )
@@ -270,20 +270,46 @@ def _join_space_thousands(text: str) -> str:
                      for line in text.splitlines())
 
 
-def extract_line_items(text: str, currency: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    lines = [line.strip() for line in _clean_text(_join_space_thousands(text)).splitlines() if line.strip()]
+# "130.00T": QuickBooks marks taxable lines with a T after the amount (OCR sometimes reads it as 1/I/l).
+_TAX_MARK = re.compile(r"(\d[.,]\d{2})T(?=\s|$)")
+_TAX_MARK_MISREAD = re.compile(r"(\d[.,]\d{2})[1Il](?=\s*$)", re.M)
+_BAR_BETWEEN_AMOUNTS = re.compile(r"(?<=\d[.,]\d{2})\s+\|\s+(?=\d)")
+
+
+_MONEY_PAIR_END = re.compile(r"\d[.,]\d{2}\s+\d[\d,]*[.,]\d{2}\s*$")
+
+
+def _strip_tax_marks(text: str) -> str:
+    if not _TAX_MARK.search(text):
+        return text
+    text = _TAX_MARK_MISREAD.sub(r"\1", _TAX_MARK.sub(r"\1", text))
+    return _BAR_BETWEEN_AMOUNTS.sub("   ", text)   # a column rule read as "|" between rate and amount
+
+
+def extract_line_items(text: str, currency: str | None = None, expected_total: Decimal | None = None
+                       ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Rows of the line-item table. Without a readable column header (a scan that lost the header
+    row), rows are still read when ``expected_total`` is given, but only kept if their line
+    totals add up to it exactly - otherwise nothing is guessed."""
+    lines = [line.strip() for line in _clean_text(_join_space_thousands(_strip_tax_marks(text))).splitlines() if line.strip()]
     issues: list[dict[str, str]] = []
     header_index = _find_table_header(lines)
-    if header_index is None:
+    headerless = header_index is None
+    if headerless and expected_total is None:
         issues.append({"severity": "warning", "field": "line_items",
                        "message": "No line-item table header (quantity and price/amount columns) was found."})
         return [], issues
-    header = lines[header_index]
+    header = "" if headerless else lines[header_index]
     items: list[dict[str, Any]] = []
-    for line in lines[header_index + 1:]:
+    for line in lines[(0 if headerless else header_index + 1):]:
         if _END_OF_TABLE.match(line):
+            if headerless and not items:
+                continue                       # above the table: keep looking for its first row
             break
         row = _parse_row(line, header, currency)
+        if headerless and row is not None and (row["line_total"] is None or row["unit_price"] is None
+                                               or not _MONEY_PAIR_END.search(line)):
+            row = None                         # without a header only rows ending "price amount" (money) count
         if row is None:
             # Not a row (fewer than two trailing numbers): treat text as a wrapped
             # description of the previous row, and flag it for review.
@@ -293,6 +319,16 @@ def extract_line_items(text: str, currency: str | None = None) -> tuple[list[dic
                 items[-1].setdefault("_notes", []).append("description continued on next line")
             continue
         items.append(row)
+
+    if headerless:
+        line_sum = sum((_dec(i["line_total"]) or Decimal(0)) for i in items)
+        if not items or abs(line_sum - expected_total) > Decimal("0.02"):
+            issues.append({"severity": "warning", "field": "line_items",
+                           "message": "No line-item table header (quantity and price/amount columns) was found."})
+            return [], issues
+        for item in items:                     # "Labour  hr  250.00  250.00": one of it
+            if item["quantity"] is None and item["unit_price"] == item["line_total"]:
+                item["quantity"] = "1"
 
     for number, item in enumerate(items, start=1):
         item["line_no"] = number
@@ -327,7 +363,11 @@ def extract_commercial_invoice(raw_text: str) -> dict[str, Any]:
     freight = _label_amount(text, r"(?:freight|shipping|flete|env[ií]o)")
     insurance = _label_amount(text, r"(?:insurance|seguro)")
 
-    items, item_issues = extract_line_items(text, fields["currency"])
+    expected = _dec(fields["subtotal"])
+    if expected is None and _dec(fields["total"]) is not None:
+        expected = _dec(fields["total"]) - (_dec(fields["tax"]) or Decimal(0)) - (_dec(fields["shipping"]) or Decimal(0)) \
+            + abs(_dec(fields["discount"]) or Decimal(0))
+    items, item_issues = extract_line_items(text, fields["currency"], expected)
     issues = [{"severity": "warning", "field": "header", "message": message} for message in base["warnings"]]
     issues.extend(item_issues)
 

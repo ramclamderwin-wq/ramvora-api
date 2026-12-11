@@ -20,6 +20,7 @@ import base64
 import csv
 import io
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -29,6 +30,8 @@ from typing import Any, Iterable
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.security import _connect
+
+logger = logging.getLogger(__name__)
 
 RETENTION_DAYS_DEFAULT = 90
 MAX_LIST = 200
@@ -124,6 +127,7 @@ def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
         "source_type": (result.get("source") or {}).get("type"),
         "tax_category": (result.get("tax_category") or {}).get("category"),
         "tax_category_status": (result.get("tax_category") or {}).get("status"),
+        **({"direction": "sent", "customer_name": f.get("customer_name")} if result.get("direction") == "sent" else {}),
         **({k: result["_bundle"][k] for k in ("page_start", "page_end", "file_pages", "index", "count")}
            if isinstance(result.get("_bundle"), dict) else {}),
     }
@@ -421,6 +425,7 @@ def _row_view(row) -> dict[str, Any]:
         "job_id": row["job_id"] if "job_id" in row.keys() else None,
         "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
         "edited": summary.get("edited") or [],
+        "direction": summary.get("direction") or "received", "customer_name": summary.get("customer_name"),
         "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
@@ -511,7 +516,7 @@ def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
 
 
 EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
-                   "discount", "shipping", "total")
+                   "discount", "shipping", "total", "customer_name")
 _AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "total"}
 EDITABLE_LINE_FIELDS = ("description", "quantity", "unit_price", "line_total")
 
@@ -596,6 +601,8 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         result["review_required"] = bool(review)
     for key in ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax", "total"):
         summary[key] = current.get(key)
+    if result.get("direction") == "sent":
+        summary["customer_name"] = current.get("customer_name")
     summary["needs_review"] = sorted(review)
     summary["edited"] = sorted(edits) + (["line_items"] if any(i.get("edits") for i in lines) else [])
     with _connect() as conn:
@@ -670,6 +677,34 @@ def folder_documents(account_id: int, folder: str, cap: int = 5000) -> list[dict
     for d, r in zip(docs, rows):
         d["result"] = _dec(r["result_enc"])
     return docs
+
+
+def set_direction(account_id: int, doc_id: str, direction: str | None) -> dict[str, Any] | None:
+    """Switch one invoice between "bill I received" (None) and "invoice I sent" ("sent")."""
+    from app import sales
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM invoice_documents WHERE id=? AND account_id=? AND status='done' AND expires_at>?",
+                           (doc_id, account_id, _now().isoformat())).fetchone()
+    if not row:
+        return None
+    result, old = _dec(row["result_enc"]) or {}, _dec(row["summary_enc"]) or {}
+    if direction == sales.SENT:
+        sales.apply(result, sales.SENT)
+    else:
+        sales.unapply(result)
+        try:
+            from app.categories import categorise
+            categorise(result, account_id, row["folder_id"] if "folder_id" in row.keys() else None)
+        except Exception:
+            logger.exception("tax_category_failed")
+    summary = summarise(result, old.get("filename") or "")
+    for key in ("page_start", "page_end", "file_pages", "index", "count", "original_first", "edited"):
+        if key in old:
+            summary[key] = old[key]
+    with _connect() as conn:
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
+                     (_enc(summary), _enc(result), len(summary["needs_review"]), doc_id, account_id))
+    return get_document(account_id, doc_id)
 
 
 def get_documents(account_id: int, ids: Iterable[str]) -> list[dict[str, Any]]:
@@ -880,15 +915,19 @@ def _looks_numeric(text: str) -> bool:
 def export_csv(docs: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(_CSV_FIELDS)
+    # Invoices the customer sent add two columns at the end; files without them are unchanged.
+    sales = any((d.get("result") or {}).get("direction") == "sent" for d in docs)
+    w.writerow(_CSV_FIELDS + (["type", "customer_name"] if sales else []))
     for d in docs:
         f = (d.get("result") or {}).get("fields") or {}
         tc = (d.get("result") or {}).get("tax_category") or {}
+        sent = (d.get("result") or {}).get("direction") == "sent"
         w.writerow([_safe(v) for v in [d.get("filename"), f.get("supplier_name"), f.get("invoice_number"),
                     f.get("invoice_date"), f.get("currency"), f.get("subtotal"), f.get("tax"), f.get("total"),
                     d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
                     _cat_name(tc.get("category"), tc.get("name")), tc.get("schedule_c_line"), tc.get("status"),
-                    _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]])
+                    _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]
+                    + ([("sent" if sent else "received"), f.get("customer_name") if sent else ""] if sales else [])])
     return buf.getvalue()
 
 

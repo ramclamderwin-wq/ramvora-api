@@ -142,7 +142,9 @@ CATEGORIES: tuple[Category, ...] = (
               r"stock (?:items?|purchase)")),
 )
 UNCATEGORISED = Category("uncategorised", "Uncategorised", "-", (), ())
-BY_ID = {c.id: c for c in (*CATEGORIES, UNCATEGORISED)}
+# Invoices the customer SENT (app/sales.py): money coming in. Never suggested for a bill.
+SALES_INCOME = Category("sales_income", "Sales income (invoices you sent)", "1", (), ())
+BY_ID = {c.id: c for c in (*CATEGORIES, SALES_INCOME, UNCATEGORISED)}
 _COMPILED = {c.id: ([re.compile(p, re.I) for p in c.supplier], [re.compile(p, re.I) for p in c.words]) for c in CATEGORIES}
 
 

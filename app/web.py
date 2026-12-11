@@ -259,6 +259,14 @@ def _chosen_currency(code: str) -> str | None:
         raise ApiError(422, "invalid_request", "Choose a currency from the list, or \"Auto\".") from exc
 
 
+def _chosen_direction(direction: str) -> str | None:
+    from app import sales
+    try:
+        return sales.valid(direction)
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+
+
 def _currency_choices() -> list[str]:
     from app import currency_choice
     return list(currency_choice.CHOICES)
@@ -331,6 +339,10 @@ def _web_result(text: str) -> dict[str, Any]:
     ci = core._commercial_invoice_result(text)
     result["line_items"] = ci.get("line_items") or []
     result["line_items_total"] = ci.get("line_items_total")
+    from app import sales
+    found = sales.bill_to(text, (result.get("fields") or {}).get("supplier_name"))
+    if found:
+        result["bill_to"] = found     # used if the customer says this is an invoice they sent
     result["line_item_issues"] = [i for i in (ci.get("issues") or []) if str(i.get("field", "")).startswith("line_items")]
     if result["line_item_issues"] or any(item.get("fields_needing_review") for item in result["line_items"]):
         result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | {"line_items"})
@@ -339,13 +351,14 @@ def _web_result(text: str) -> dict[str, Any]:
 
 @router.post("/invoices")
 async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
-                         currency: str = Form("", max_length=8),
+                         currency: str = Form("", max_length=8), direction: str = Form("", max_length=16),
                          me: WebSession = Depends(current)) -> dict[str, Any]:
     from app import main as core
     from fastapi import HTTPException
     from app.main import enforce_account_access
     enforce_account_access(me.account)
     chosen = _chosen_currency(currency)
+    sent = _chosen_direction(direction)
     folder_id = folder_id.strip() or None
     if folder_id:
         folder = invoice_store.get_folder(int(me.account["id"]), folder_id)
@@ -359,7 +372,7 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
         head = await file.read(core.MAX_UPLOAD_BYTES + 1)
         await file.seek(0)
         if len(head) <= core.MAX_UPLOAD_BYTES and await run_in_threadpool(core._needs_background, head):
-            return {"job": await _start_job(file, folder_id, me, chosen)}
+            return {"job": await _start_job(file, folder_id, me, chosen, sent)}
     try:
         doc_id = invoice_store.start_document(int(me.account["id"]), int(me.user["id"]), "web", file.filename or "upload",
                                               folder_id)
@@ -382,6 +395,9 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     if chosen:
         from app import currency_choice
         currency_choice.apply(result, chosen)
+    if sent:
+        from app import sales
+        sales.apply(result, sent)
     pages = int((result.get("source") or {}).get("pages") or 1)
     invoices = result.get("invoices") if isinstance(result.get("invoices"), list) else []
     if len(invoices) > 1:
@@ -425,7 +441,7 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
 
 
 async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
-                     currency: str | None = None) -> dict[str, Any]:
+                     currency: str | None = None, direction: str | None = None) -> dict[str, Any]:
     from fastapi.concurrency import run_in_threadpool
     from app import jobs
     from app.main import _record_request
@@ -433,7 +449,7 @@ async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
     try:
         return await run_in_threadpool(jobs.create_job, me.account, file.file, file.filename or "upload.pdf",
                                        kind="web", product_id=default_product().id, user_id=int(me.user["id"]),
-                                       folder_id=folder_id, currency=currency)
+                                       folder_id=folder_id, currency=currency, direction=direction)
     except jobs.JobError as exc:
         raise ApiError(exc.status, exc.code, exc.message) from exc
     except invoice_store.StorageNotConfigured as exc:
@@ -442,18 +458,19 @@ async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
 
 @router.post("/jobs")
 async def upload_large_file(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
-                            currency: str = Form("", max_length=8),
+                            currency: str = Form("", max_length=8), direction: str = Form("", max_length=16),
                             me: WebSession = Depends(current)) -> dict[str, Any]:
     """A large PDF (up to 5,000 pages / 200 MB), read in the background."""
     from app.main import enforce_account_access
     enforce_account_access(me.account)
     chosen = _chosen_currency(currency)
+    sent = _chosen_direction(direction)
     folder_id = folder_id.strip() or None
     if folder_id and not invoice_store.get_folder(int(me.account["id"]), folder_id):
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
     if not (file.filename or "").lower().endswith(".pdf"):
         raise ApiError(415, "unsupported_file", "Large files must be PDFs. Photos can be uploaded the normal way.")
-    return {"job": await _start_job(file, folder_id, me, chosen)}
+    return {"job": await _start_job(file, folder_id, me, chosen, sent)}
 
 
 @router.get("/jobs")
@@ -625,10 +642,23 @@ def set_invoice_category(doc_id: str, body: CategoryBody, me: WebSession = Depen
     if not doc:
         raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
     remembered = False
-    if body.line_no is None and body.remember:
+    if body.line_no is None and body.remember and (doc.get("result") or {}).get("direction") != "sent":
         remembered = categories.remember_category(account_id, doc.get("supplier_name"), body.category,
                                                   doc.get("folder_id"))
     doc["remembered_for_supplier"] = remembered
+    return doc
+
+
+class DirectionBody(BaseModel):
+    direction: str = Field(min_length=1, max_length=16)
+
+
+@router.post("/invoices/{doc_id}/direction")
+def set_invoice_direction(doc_id: str, body: DirectionBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Mark an invoice as one the customer sent (sales) or a bill they received."""
+    doc = invoice_store.set_direction(int(me.account["id"]), doc_id, _chosen_direction(body.direction))
+    if not doc:
+        raise ApiError(404, "not_found", "That invoice result was not found. It may have been deleted.")
     return doc
 
 
@@ -758,7 +788,7 @@ class QuickBooksCheckBody(BaseModel):
 class QuickBooksBody(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=200)
     target: str = Field(pattern="^(desktop|online)$")
-    mode: str = Field(pattern="^(bills|paid)$")
+    mode: str = Field(pattern="^(bills|paid|sales)$")
     payment_type: str = Field(default="bank", pattern="^(bank|credit_card)$")
     payment_account: str = Field(default="", max_length=100)
     accounts: dict[str, str] = Field(default_factory=dict, max_length=40)

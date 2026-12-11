@@ -181,6 +181,10 @@ _PARTY_LABEL = re.compile(
 _STOP_LINE = re.compile(r"^(items?|description|no\.?|qty|quantity|summary|total|subtotal|invoice|date)\b", re.I)
 
 
+_TABLE_ROW = re.compile(r"\d[.,]\d{2}\D{0,3}\s+\S*\s*\d[\d,]*[.,]\d{2}")
+_DATE_ONLY = re.compile(r"^[:;.\s]*\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\s*$")
+
+
 def party_blocks(lines: list[Line], *, max_rows: int = 6) -> list[tuple[str, list[str]]]:
     """Return (label, value_lines) for labelled blocks, reading each column downwards."""
     blocks: list[tuple[str, list[str]]] = []
@@ -203,8 +207,8 @@ def party_blocks(lines: list[Line], *, max_rows: int = 6) -> list[tuple[str, lis
                         break
                     continue
                 text = " ".join(parts).strip()
-                if _STOP_LINE.match(text):
-                    break
+                if _STOP_LINE.match(text) or _TABLE_ROW.search(text) or _DATE_ONLY.match(text):
+                    break          # the block ended: a table row ("... 600.00 600.00T") or a date box below it
                 values.append(text)
             name = re.sub(r"\s*:\s*$", "", label.text).strip()
             if values:
