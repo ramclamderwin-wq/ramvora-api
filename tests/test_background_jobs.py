@@ -355,9 +355,11 @@ def test_upload_page_does_not_keep_saying_reading_after_a_file_ends():
     assert "loadMe()" in html[start:html.index("function jobsCard()")]
 
 
-def test_finished_files_leave_the_upload_page_list():
-    # Owner request 2026-12-11: "after upload for these to not be there all the time".
+
+def test_the_progress_line_shows_only_while_a_file_is_read():
+    # Owner request 2026-12-11: "i just dont want to see the upload blue line ... i dont want anything
+    # to be deleted". Finished files keep their card, numbers and "Show these invoices"; no bar.
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
-    assert "JOB_SHOW_MS = 24 * 3600 * 1000" in html and "function jobShown(j, hidden, now)" in html
-    assert 'data.items.filter(j => jobShown(j, hidden, now))' in html and '"Hide")' in html
+    assert 'active ? h("div", {class: "meter", style: "flex-basis:100%"}' in html
+    assert "const recent = data.items.slice(0, 8);" in html and "hideJob" not in html

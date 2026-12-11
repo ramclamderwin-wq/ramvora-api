@@ -441,17 +441,6 @@ async function process(files, queue) {
 const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;
 const JOB_WORDS = {queued: "Waiting its turn", running: "Reading", done: "Finished", cancelled: "Cancelled", failed: "Stopped"};
 let JOBS_BOX = null, JOBS_TIMER = null, JOBS_ACTIVE = new Set();
-// Finished files leave the "Large files" list after a day, or straight away with "Hide".
-// Only the card goes: the invoices stay in the history. Remembered in this browser.
-const JOBS_HIDDEN_KEY = "rv-hidden-jobs", JOB_SHOW_MS = 24 * 3600 * 1000;
-function hiddenJobs() { try { return new Set(JSON.parse(localStorage.getItem(JOBS_HIDDEN_KEY) || "[]")); } catch (e) { return new Set(); } }
-function hideJob(id) { const s = hiddenJobs(); s.add(id); try { localStorage.setItem(JOBS_HIDDEN_KEY, JSON.stringify([...s].slice(-200))); } catch (e) {} refreshJobs(); }
-function jobShown(j, hidden, now) {
-  if (j.status === "queued" || j.status === "running") return true;
-  if (hidden.has(j.id)) return false;
-  const ended = Date.parse(j.finished_at || j.created_at || "");
-  return !ended || now - ended < JOB_SHOW_MS;
-}
 function showJobInvoices(job) { FILTERS = {...NO_FILTERS(), job: job.id, job_name: job.filename}; location.hash = "#invoices"; route(); }
 function jobRow(j) {
   const active = j.status === "queued" || j.status === "running";
@@ -465,18 +454,17 @@ function jobRow(j) {
   return h("div", {class: "qitem", style: "flex-wrap:wrap"},
     h("span", {class: "name"}, j.filename),
     h("span", {class: "badge " + (j.status === "done" ? "ok" : active ? "info" : "warn")}, JOB_WORDS[j.status] || j.status),
-    h("div", {class: "meter", style: "flex-basis:100%"}, h("span", {style: `width:${pct}%`})),
+    active ? h("div", {class: "meter", style: "flex-basis:100%"}, h("span", {style: `width:${pct}%`})) : null,   // only while reading
     h("span", {class: "muted small", style: "flex-basis:100%"}, line),
     j.error ? h("span", {class: "muted small", style: "flex-basis:100%"}, j.error) : null,
     h("div", {class: "row"}, j.invoices_found || j.unreadable ? h("button", {class: "btn light small", onclick: () => showJobInvoices(j)}, "Show these invoices") : null,
-      active ? cancel : h("button", {class: "btn light small", onclick: () => hideJob(j.id), "aria-label": `Hide ${j.filename} from this list`}, "Hide")));
+      active ? cancel : null));
 }
 async function refreshJobs() {
   if (!JOBS_BOX || !document.body.contains(JOBS_BOX)) { clearTimeout(JOBS_TIMER); return; }
   let data;
   try { data = await api("/web/api/jobs"); } catch (e) { return; }
-  const hidden = hiddenJobs(), now = Date.now();
-  const recent = data.items.filter(j => jobShown(j, hidden, now)).slice(0, 8);
+  const recent = data.items.slice(0, 8);
   JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
   JOBS_BOX.replaceChildren(...recent.map(jobRow));
   // A file that just finished or was stopped gives back pages it did not use: refresh "pages left".
