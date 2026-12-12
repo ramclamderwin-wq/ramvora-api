@@ -100,6 +100,21 @@ def test_a_tax_mark_read_as_1_is_still_understood():
     assert [i["line_total"] for i in items] == ["45.00", "12.00"]
 
 
+def test_a_tax_mark_read_as_7_is_still_understood():
+    # Owner report 2026-12-12 (page 13 of the workshop scan): "117.32T" was read as "117.327",
+    # the lines no longer added up and none were shown.
+    text = "2 | Engine oil   ea   58.66   117.327\n1 | Grease   ea   5.00   5.00T\nGST   12.50%   15.29\nTotal   $137.61"
+    out = extract_commercial_invoice(text)
+    assert [(i["quantity"], i["unit_price"], i["line_total"]) for i in out["line_items"]] == [
+        ("2", "58.66", "117.32"), ("1", "5.00", "5.00")]
+
+
+def test_a_three_decimal_amount_is_left_alone_without_tax_marks():
+    # Only documents that mark taxable amounts with "T" have a trailing 7 treated as a misread T.
+    from app.commercial_invoice import _strip_tax_marks
+    assert _strip_tax_marks("Item   2   1.250   2.507") == "Item   2   1.250   2.507"
+
+
 GARBLED = """Bill To
 Harbor View Bakery
 i TOO ICI CI

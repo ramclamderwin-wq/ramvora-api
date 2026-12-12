@@ -273,11 +273,28 @@ def test_website_upload_of_a_big_scan_switches_to_background_reading(env, ocr):
     jobs.run_until_idle()
     rows = c.get("/web/api/invoices", params={"job": job["id"], "limit": 100}).json()
     assert rows["total"] == 18 and all(d["folder_id"] == fo["id"] for d in rows["items"])
-    d = c.get(f"/web/api/invoices/{rows['items'][-1]['id']}").json()
+    d = c.get(f"/web/api/invoices/{rows['items'][0]['id']}").json()   # page 1 is listed first
     assert d["page_start"] == 1 and d["bundle_count"] == 18 and d["original"]["type"] == "application/pdf"
     prev = c.get(f"/web/api/invoices/{d['id']}/preview?page=1")
     assert prev.status_code == 200 and prev.headers["x-page-count"] == "1"   # its own page only
     assert c.get("/web/api/jobs").json()["items"][0]["status"] == "done"
+
+
+def test_a_large_files_invoices_are_listed_in_page_order(env, ocr):
+    # Owner report 2026-12-12: "when i click the next arrow ... to me its going backwards". The list
+    # showed a large file's last page at the top, while Next on the invoice page goes to the next
+    # page of the file. Now a file's invoices are listed page 1 first, the newest upload still on top.
+    c = register(env)
+    job = web_upload(c, big(18)).json()["job"]
+    jobs.run_until_idle()
+    later = web_upload(c, big(1), name="later.pdf")
+    assert later.status_code == 200, later.text
+    items = c.get("/web/api/invoices", params={"limit": 100}).json()["items"]
+    assert items[0]["filename"] == "later.pdf"                 # the newest upload stays on top
+    assert [d["job_id"] for d in items[1:]] == [job["id"]] * 18
+    assert [d["page_start"] for d in items[1:]] == list(range(1, 19))
+    one = c.get(f"/web/api/invoices/{items[1]['id']}").json()
+    assert [s["id"] for s in one["file_invoices"]] == [d["id"] for d in items[1:]]   # "Next" walks down the list
 
 
 def test_website_small_files_are_unchanged(env, ocr):

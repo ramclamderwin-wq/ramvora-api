@@ -308,7 +308,7 @@ def _join_space_thousands(text: str) -> str:
 
 # "130.00T": QuickBooks marks taxable lines with a T after the amount (OCR sometimes reads it as 1/I/l).
 _TAX_MARK = re.compile(r"(\d[.,]\d{2})T(?=\s|$)")
-_TAX_MARK_MISREAD = re.compile(r"(\d[.,]\d{2})[1Il](?=\s*$)", re.M)
+_TAX_MARK_MISREAD = re.compile(r"(\d[.,]\d{2})[1Il7](?=\s*$)", re.M)   # "117.327": the T read as 7
 _BAR_BETWEEN_AMOUNTS = re.compile(r"(?<=\d[.,]\d{2})\s+\|\s+(?=\d)")
 
 

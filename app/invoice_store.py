@@ -443,6 +443,18 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
             "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? ORDER BY created_at DESC",
             (account_id, _now().isoformat())).fetchall()
     items = _with_folder_names(account_id, [_row_view(r) for r in rows])
+    # Newest upload first, but the invoices of one file in page order (page 1 first), so the list
+    # reads in the same direction as "Next" on the invoice page. A large file's invoices are saved
+    # one by one, which used to put its last page at the top.
+    newest: dict[str, str] = {}
+    for r, d in zip(rows, items):
+        key = d.get("job_id") or _file_id(r)
+        d["_file_key"] = key
+        newest[key] = max(newest.get(key, ""), d["created_at"])
+    items.sort(key=lambda d: (d["page_start"] if d.get("page_start") is not None else 0, d.get("bundle_index") or 0))
+    items.sort(key=lambda d: (newest[d["_file_key"]], d["_file_key"]), reverse=True)
+    for d in items:
+        d.pop("_file_key")
     needle = q.strip().lower()
 
     def keep(d: dict[str, Any]) -> bool:
