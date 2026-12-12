@@ -100,6 +100,44 @@ def test_a_tax_mark_read_as_1_is_still_understood():
     assert [i["line_total"] for i in items] == ["45.00", "12.00"]
 
 
+GARBLED = """Bill To
+Harbor View Bakery
+i TOO ICI CI
+Service van, replace wiper blades and check lights | hr   120.00   120.00T
+3 | Fuse   ea   yyy)   4,50T
+1 | Wiper blade   ea   18.25   18.25T
+GST   12.50%   17.84
+Total   $160.59"""
+
+
+def test_a_row_whose_price_was_misread_is_kept_and_flagged():
+    # Owner report 2026-12-12: "nothing shows on the line items". The scan lost the table header
+    # ("i TOO ICI CI") and read one unit price as "yyy)", so that row was dropped, the lines no
+    # longer added up to the total and every line was thrown away.
+    out = extract_commercial_invoice(GARBLED)
+    rows = [(i["quantity"], i["unit_of_measure"], i["unit_price"], i["line_total"]) for i in out["line_items"]]
+    assert rows == [("1", "hr", "120.00", "120.00"), ("3", "ea", "1.50", "4.50"), ("1", "ea", "18.25", "18.25")]
+    fuse = out["line_items"][1]
+    assert fuse["description"] == "Fuse" and fuse["fields_needing_review"] == ["unit_price"]
+    assert any("could not be read" in i["message"] for i in out["issues"])
+
+
+def test_a_misread_price_does_not_make_lines_that_do_not_add_up():
+    # The total still has to match: otherwise nothing is guessed, as before.
+    out = extract_commercial_invoice(GARBLED.replace("$160.59", "$999.00"))
+    assert out["line_items"] == []
+
+
+@pytest.mark.parametrize("line", [
+    "2 | Brake service   hr   labour   80.00",       # a word, not a misread price
+    "Fuse   ea   yyy)   4,50",                      # no quantity first
+    "3 | Fuse   yyy)   4,50",                       # no unit of measure
+])
+def test_only_the_exact_misread_price_shape_is_rescued(line):
+    from app.commercial_invoice import _garbled_price_row
+    assert _garbled_price_row(line.split(), None) is None
+
+
 def test_a_village_line_is_an_address_not_a_name():
     f = fields("Coastal Road, Seaside Village\nInvoice No: 12\nDate: 01/02/2026\nTotal 5.00")
     assert f["supplier_name"] != "Coastal Road, Seaside Village"

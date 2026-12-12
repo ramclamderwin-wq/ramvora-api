@@ -176,6 +176,39 @@ def _build_row(m: dict[str, Any], header: str, currency: str | None) -> dict[str
     }
 
 
+_MONEY_TOKEN = re.compile(r"^\d[\d,]*[.,]\d{2}$")
+
+
+def _garbled_price_row(tokens: list[str], currency: str | None) -> dict[str, Any] | None:
+    """"2 | Bulb  ea  yyy)  4,44": a scan misread the unit price but kept the quantity, the unit
+    and the line total. Keep the row, work the price out as total / quantity, and flag the price
+    for review. Only this exact shape counts: a whole-number quantity first, a unit of measure,
+    one unreadable token, then a money amount."""
+    if len(tokens) < 5 or not re.fullmatch(r"\d{1,4}", tokens[0]) or not _MONEY_TOKEN.match(tokens[-1]):
+        return None
+    garbled, unit = tokens[-2], tokens[-3]
+    if not _UOM_RE.match(unit) or _NUMBER.match(garbled) or re.fullmatch(r"[A-Za-z]{2,}", garbled):
+        return None                            # a real word: this is a description, not a misread price
+    description = " ".join(tokens[1:-3]).strip(" -|")
+    if not re.search(r"[A-Za-z]{2,}", description):
+        return None
+    qty, total = Decimal(tokens[0]), _dec(_normalise_amount(tokens[-1]))
+    if not qty or total is None:
+        return None
+    return {
+        "description": description,
+        "sku": None,
+        "hs_code_as_printed": None,
+        "quantity": format(qty.normalize(), "f"),
+        "unit_of_measure": unit.lower().rstrip("."),
+        "unit_price": format((total / qty).quantize(Decimal("0.01")), "f"),
+        "line_total": _normalise_amount(tokens[-1]),
+        "currency": currency,
+        "country_of_origin": None,
+        "_price_unreadable": True,
+    }
+
+
 def _parse_row(line: str, header: str, currency: str | None) -> dict[str, Any] | None:
     # Drop currency symbols/codes attached to amounts so "$2.50" / "USD 25.00" read as numbers.
     cleaned = re.sub(r"(?:BZ\$|[$€£])\s*(?=\d)", "", line)
@@ -184,6 +217,9 @@ def _parse_row(line: str, header: str, currency: str | None) -> dict[str, Any] |
     matched = _arithmetic_row(tokens)
     if matched is not None:
         return _build_row(matched, header, currency)
+    rescued = _garbled_price_row(tokens, currency)
+    if rescued is not None:
+        return rescued
     # Collect trailing numeric tokens (amounts) from the right.
     numeric_tail: list[str] = []
     while tokens and _NUMBER.match(tokens[-1]):
@@ -307,8 +343,8 @@ def extract_line_items(text: str, currency: str | None = None, expected_total: D
                 continue                       # above the table: keep looking for its first row
             break
         row = _parse_row(line, header, currency)
-        if headerless and row is not None and (row["line_total"] is None or row["unit_price"] is None
-                                               or not _MONEY_PAIR_END.search(line)):
+        if headerless and row is not None and not row.get("_price_unreadable") and (
+                row["line_total"] is None or row["unit_price"] is None or not _MONEY_PAIR_END.search(line)):
             row = None                         # without a header only rows ending "price amount" (money) count
         if row is None:
             # Not a row (fewer than two trailing numbers): treat text as a wrapped
@@ -343,6 +379,10 @@ def extract_line_items(text: str, currency: str | None = None, expected_total: D
                            "message": f"Quantity x unit price ({qty * price:.2f}) does not equal the line total ({total})."})
         if item.pop("_notes", None):
             review.append("description")
+        if item.pop("_price_unreadable", None):
+            review.append("unit_price")
+            issues.append({"severity": "warning", "field": f"line_items[{number}]",
+                           "message": f"The unit price could not be read; {item['unit_price']} was worked out as line total / quantity."})
         item["fields_needing_review"] = sorted(set(review))
     return items, issues
 
