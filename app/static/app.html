@@ -1,0 +1,1628 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAMVORA</title>
+<meta name="description" content="RAMVORA: upload invoices, review extracted data and export results.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%20role%3D%22img%22%20aria-label%3D%22RAMVORA%22%3E%3Ctitle%3ERAMVORA%3C/title%3E%3Cdefs%3E%3CclipPath%20id%3D%22rv-mark%22%3E%3Crect%20x%3D%220%22%20y%3D%2215.5%22%20width%3D%2264%22%20height%3D%2230.5%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230B1220%22/%3E%3Cpath%20clip-path%3D%22url%28%23rv-mark%29%22%20d%3D%22M21%2C50V18H34A7%2C7%200%200%201%2034%2C32H21M30%2C32L44.6%2C50%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%225%22%20stroke-linejoin%3D%22miter%22/%3E%3Crect%20x%3D%2244%22%20y%3D%2214%22%20width%3D%226%22%20height%3D%226%22%20fill%3D%22%232F5BFF%22/%3E%3C/svg%3E">
+<style>
+:root{--ink:#0B1220;--ink-2:#111A2C;--slate:#1B2533;--steel:#5E6B7D;--steel-2:#8E9AAD;--mist:#F4F6F9;--line:#E3E7EE;--white:#fff;
+--accent:#2F5BFF;--accent-ink:#1E40D8;--accent-soft:#EAF0FF;--gold:#C8A55A;--ok:#137A4B;--ok-bg:#E6F6EE;--warn:#9A5B00;--warn-bg:#FFF4DE;--bad:#B42318;--bad-bg:#FDECEA;
+--sans:Inter,"SF Pro Display","Segoe UI Variable","Segoe UI",-apple-system,system-ui,Roboto,Arial,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;font-family:var(--sans);color:var(--slate);background:var(--mist);-webkit-font-smoothing:antialiased;line-height:1.5}
+a{color:var(--accent-ink)}button{font:inherit}
+.shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100%}
+.side{background:var(--ink);color:#C9D2DE;display:flex;flex-direction:column;gap:4px;padding:20px 14px;position:sticky;top:0;height:100vh}
+.side .brand{display:flex;align-items:center;padding:4px 10px 20px}
+.side .brand svg.wordmark{width:126px;height:18px;stroke:none}.wordmark{height:18px;width:126px;display:block}
+.side nav{display:grid;gap:2px}
+.side a{display:flex;align-items:center;gap:10px;color:#C9D2DE;text-decoration:none;font-size:14.5px;font-weight:550;padding:9px 10px;border-radius:9px}
+.side a:hover{background:#ffffff10;color:#fff}.side a[aria-current=page]{background:#2F5BFF26;color:#fff}
+.side svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.side .group{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#6F7C91;margin:16px 10px 6px}
+.side .foot{margin-top:auto;display:grid;gap:8px;padding:12px 10px 0;border-top:1px solid #ffffff14;font-size:13px}
+.side .foot .who{color:#fff;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .foot button{background:none;border:0;color:#AAB4C3;text-align:left;padding:0;cursor:pointer}.side .foot button:hover{color:#fff}
+.main{min-width:0;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 28px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+.top h1{font-size:20px;letter-spacing:-.015em;color:var(--ink);margin:0}
+.top .right{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.menu-btn{display:none;background:none;border:1px solid var(--line);border-radius:9px;padding:7px 10px;cursor:pointer}
+.content{padding:24px 28px 56px;display:grid;gap:18px;max-width:1240px;width:100%;grid-template-columns:minmax(0,1fr)}
+.content>*,.grid>*,.card{min-width:0}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:0 1px 2px #0b12200a}
+.card h2{font-size:16px;color:var(--ink);margin:0 0 4px;letter-spacing:-.01em}
+.muted{color:var(--steel);font-size:14px}.small{font-size:12.5px}
+.grid{display:grid;gap:16px}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(3,minmax(0,1fr))}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.metric{display:grid;gap:4px}.metric .v{font-size:28px;font-weight:750;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.metric .l{font-size:13px;color:var(--steel)}
+.meter{height:10px;border-radius:99px;background:#E8ECF3;overflow:hidden}.meter span{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .6s}
+.meter.high span{background:#D98A1C}.meter.full span{background:var(--bad)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;border-radius:10px;padding:9px 15px;border:1px solid transparent;cursor:pointer;background:var(--ink);color:#fff;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#18233A}.btn:disabled{opacity:.5;cursor:default}
+.btn.primary{background:var(--accent)}.btn.primary:hover{background:var(--accent-ink)}
+.btn.light{background:#fff;color:var(--ink);border-color:var(--line)}.btn.light:hover{background:var(--mist)}
+.btn.danger{background:#fff;color:var(--bad);border-color:#F3C4BE}.btn.danger:hover{background:var(--bad-bg)}
+.btn.small{padding:6px 11px;font-size:13px}
+.btn:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,select,textarea{font:inherit;font-size:14.5px;border-radius:10px;padding:9px 12px;border:1px solid #CDD4DE;background:#fff;color:var(--slate);min-width:0}
+label.f{display:grid;gap:6px;font-size:13.5px;font-weight:600;color:var(--ink)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:650;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge.bad{background:var(--bad-bg);color:var(--bad)}
+.badge.info{background:var(--accent-soft);color:var(--accent-ink)}.badge.grey{background:var(--mist);color:var(--steel)}
+.banner{border-radius:12px;padding:12px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:14px}
+.banner.warn{background:var(--warn-bg);color:#6B4100;border:1px solid #F1D9A8}.banner.ok{background:var(--ok-bg);color:var(--ok);border:1px solid #BFE6D2}
+.banner.info{background:var(--accent-soft);color:var(--accent-ink);border:1px solid #C9D6FF}.banner.bad{background:var(--bad-bg);color:var(--bad);border:1px solid #F3C4BE}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;font-size:14px;background:#fff}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);font-weight:650;background:#FAFBFC;white-space:nowrap}
+tr:last-child td{border-bottom:0}tbody tr:hover{background:#FAFBFD}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+td a.rowlink{color:var(--ink);font-weight:600;text-decoration:none}td a.rowlink:hover{text-decoration:underline}
+.drop{border:2px dashed #C3CDDC;border-radius:14px;padding:34px 20px;text-align:center;background:#FBFCFE;cursor:pointer;transition:border-color .2s,background .2s;display:grid;gap:8px;justify-items:center}
+.drop.hot{border-color:var(--accent);background:var(--accent-soft)}
+.drop svg{width:42px;height:42px;stroke:var(--accent);fill:none;stroke-width:1.6}
+.drop strong{font-size:16px;color:var(--ink)}
+.queue{display:grid;gap:8px}
+.qitem{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fff}
+.qitem .name{flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid #C9D3E3;border-top-color:var(--accent);animation:spin .8s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px}
+.field{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#fff;display:grid;gap:3px}
+.field span{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--steel);font-weight:600}
+.field b{font-size:16px;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.field.flag{border-color:#E9B95A;background:var(--warn-bg)}.field.flag span::after{content:" · check";color:var(--warn)}
+.field.missing b{color:var(--steel-2);font-weight:500}
+.field.checked{border-color:#7CC59A;background:var(--ok-bg)}
+.field button.mark{justify-self:start;margin-top:4px;border:0;cursor:pointer}
+ul.warn{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px}
+.filters{display:grid;grid-template-columns:2fr repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end}
+.bulk{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.plans{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.plan{border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:6px;align-content:start;background:#fff}
+.plan.cur{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset;background:#FAFBFF}
+.plan .p{font-size:26px;font-weight:750;color:var(--ink);letter-spacing:-.02em}.plan .p small{font-size:13px;color:var(--steel);font-weight:500}
+.keybox{font-family:var(--mono);font-size:13.5px;background:var(--ink);color:#E7ECF4;border-radius:10px;padding:12px 14px;overflow-wrap:anywhere}
+pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#DCE3EE;border-radius:10px;padding:14px;overflow-x:auto;margin:0;white-space:pre}
+.empty{text-align:center;padding:36px 16px;color:var(--steel);display:grid;gap:10px;justify-items:center}
+.empty svg{width:44px;height:44px;stroke:#AAB4C3;fill:none;stroke-width:1.5}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--ink);color:#fff;padding:12px 16px;border-radius:12px;font-size:14px;box-shadow:0 10px 30px #0b122040;opacity:0;transform:translateY(8px);transition:.25s;z-index:50;max-width:min(420px,calc(100vw - 40px))}
+.toast.show{opacity:1;transform:none}
+.loading{padding:60px;text-align:center;color:var(--steel)}
+.hidden{display:none!important}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;font-size:14px}.kv dt{color:var(--steel)}.kv dd{margin:0;color:var(--ink);font-weight:550}
+@media (max-width:1060px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.plans{grid-template-columns:repeat(2,minmax(0,1fr))}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:820px){.shell{grid-template-columns:1fr}.side{position:fixed;inset:0 auto 0 0;width:260px;z-index:20;transform:translateX(-100%);transition:transform .25s}
+ .side.open{transform:none;box-shadow:0 0 0 100vmax #0b122066}.menu-btn{display:inline-flex}.g2,.g3{grid-template-columns:1fr}.content{padding:18px 16px 48px}.top{padding:12px 16px}}
+@media (max-width:520px){.g4,.plans,.filters{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.st-tbl tr.flag td{background:#FFF7E6}select.st-cat{width:100%;min-width:228px;max-width:285px}.st-catnote{max-width:285px;margin-top:3px;line-height:1.35;white-space:normal}.st-check{color:#8A5A00}.st-tbl input{font:inherit;padding:4px 6px;border:1px solid #E3E7EE;border-radius:6px;width:100%}
+.original-wrap{background:#F4F6F9;border:1px solid #E3E7EE;border-radius:12px;padding:10px;max-height:820px;overflow:auto;text-align:center}
+.original{max-width:100%;height:auto;background:#fff;box-shadow:0 1px 4px rgba(11,18,32,.12)}
+.qb-overlay{position:fixed;inset:0;background:#0b122099;display:flex;align-items:flex-start;justify-content:center;padding:24px 16px;overflow-y:auto;z-index:50}
+.qb-box{background:#fff;border-radius:14px;max-width:640px;width:100%;padding:22px;display:grid;gap:14px;box-shadow:0 10px 40px #0b122040}
+.st-dl select,.st-dl input[type=text]{max-width:100%;width:100%;min-width:0}.st-dl,.st-tbl-card{min-width:0}
+.qb-box fieldset,.st-dl fieldset{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px;margin:0}
+.qb-box legend,.st-dl legend{font-weight:650;color:var(--ink);padding:0 4px}
+.qb-box label.opt,.st-dl label.opt{display:flex;gap:8px;align-items:flex-start}
+.qb-acc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px;align-items:center}
+@media(max-width:560px){.qb-acc{grid-template-columns:minmax(0,1fr)}}
+</style></head>
+<body>
+<div class="shell">
+<aside class="side" id="side" aria-label="Main navigation">
+ <a class="brand" href="#overview" aria-label="RAMVORA: go to Overview"><svg class="wordmark" viewBox="-4 -5 321 50" role="img" aria-label="RAMVORA"><title>RAMVORA</title><defs><clipPath id="rv-cap-dash"><rect x="-10" y="0" width="333" height="40"/></clipPath></defs><g fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="miter" stroke-miterlimit="10"><path clip-path="url(#rv-cap-dash)" d="M2.5,45V2.5H17A9.5,9.5 0 0 1 17,21.5H2.5M14,21.5L34.32432432432432,45 M43.5625,45L61.0,-1.2L78.4375,45 M90.5,45V-2L108.0,25L125.5,-2V45 M138.5625,-5L156.0,41.2L173.4375,-5 M237.5,45V2.5H252A9.5,9.5 0 0 1 252,21.5H237.5M249,21.5L269.3243243243243,45 M278.5625,45L296.0,-1.2L313.4375,45"/><path d="M204.0,1.9A18.5,18.1 0 1 0 204.01,1.9Z"/></g></svg></a>
+ <nav id="nav"></nav>
+ <div class="foot"><span class="who" id="who"></span><span class="small" id="plan-chip"></span><button id="signout" type="button">Sign out</button></div>
+</aside>
+<div class="main">
+ <header class="top"><div class="row"><button class="menu-btn" id="menu" aria-label="Open menu">&#9776;</button><h1 id="title">RAMVORA</h1></div>
+  <div class="right"><span id="top-usage" class="muted small"></span><a class="btn primary small" href="#upload">Upload invoice</a></div></header>
+ <main class="content" id="view"><div class="loading">Loading your account…</div></main>
+</div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let ME = null, CSRF = "";
+const ICON = {
+  overview: '<path d="M3 13h8V3H3zM13 21h8v-8h-8zM13 3v6h8V3zM3 21h8v-4H3z"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/>',
+  invoices: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+  account: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
+  billing: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 15h4"/>',
+  developer: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+  statements: '<path d="M4 10h16M6 10v8M10 10v8M14 10v8M18 10v8M3 20h18M12 3l9 5H3z"/>',
+};
+const NAV = [["overview", "Overview"], ["upload", "Upload invoice"], ["invoices", "Invoice history"], ["", ""], ["account", "Account"], ["billing", "Plan & billing"], ["developer", "Developer API"]];
+
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (k === "html") e.innerHTML = v; else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const svg = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = ICON[name] || ""; return s; };
+const fmt = n => Number(n || 0).toLocaleString("en-US");
+// A bare date ("2027-01-01") is a calendar day, not a moment: show it as-is (in UTC), or viewers
+// west of UTC see the day before. Full timestamps keep the viewer's local time.
+const day = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", Object.assign({year: "numeric", month: "short", day: "numeric"},
+  /^\d{4}-\d{2}-\d{2}$/.test(String(iso)) ? {timeZone: "UTC"} : {}));
+// Allowance resets happen at a fixed moment in UTC (e.g. midnight UTC on the 1st). Show that calendar
+// day for everyone, or viewers in the Americas see "Dec 31" for a Jan 1 reset.
+const resetDay = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", {year: "numeric", month: "short", day: "numeric", timeZone: "UTC"});
+const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000));
+const money = (v, cur) => v == null || v === "" ? "—" : (cur ? cur + " " : "") + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3800); }
+
+async function api(path, opts = {}) {
+  const headers = {...(opts.headers || {})};
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  if ((opts.method || "GET") !== "GET") headers["X-CSRF-Token"] = CSRF;
+  let r = await fetch(path, {method: opts.method || "GET", headers, body: opts.body, credentials: "same-origin"});
+  // Signing in on another tab gives this browser a new session, so this page's security token is stale.
+  // Fetch the current one and try once more instead of showing "Your session expired".
+  if (r.status === 403 && headers["X-CSRF-Token"] !== undefined && !opts._retried) {
+    const d = await r.clone().json().catch(() => ({}));
+    if (d.error && d.error.code === "csrf_failed") {
+      const me = await fetch("/web/api/me", {credentials: "same-origin"});
+      if (me.ok) { const m = await me.json(); ME = m; CSRF = m.csrf; return api(path, {...opts, headers: opts.headers, _retried: true}); }
+    }
+  }
+  if (r.status === 401) { location.href = "/login"; throw new Error("Please sign in."); }
+  if (opts.raw) { if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d.error && d.error.message) || "Request failed."); } return r; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((d.error && d.error.message) || (typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again.")); e.code = d.error && d.error.code; e.status = r.status; throw e; }
+  return d;
+}
+// Upload with a progress percentage (fetch cannot report upload progress). Same errors as api().
+function apiUpload(path, body, onProgress, retried) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", path); x.withCredentials = true; x.setRequestHeader("X-CSRF-Token", CSRF);
+    x.upload.onprogress = e => { if (e.lengthComputable && onProgress) onProgress(Math.min(100, Math.round(100 * e.loaded / e.total))); };
+    x.onerror = () => reject(new Error("The upload was interrupted. Check your connection and try again."));
+    x.onload = async () => {
+      let d = {}; try { d = JSON.parse(x.responseText || "{}"); } catch (e) { /* not JSON */ }
+      if (x.status === 401) { location.href = "/login"; return reject(new Error("Please sign in.")); }
+      if (x.status === 403 && !retried && d.error && d.error.code === "csrf_failed") {
+        try { await loadMe(); resolve(await apiUpload(path, body, onProgress, true)); } catch (e) { reject(e); } return;
+      }
+      if (x.status < 200 || x.status >= 300) {
+        const e = new Error((d.error && d.error.message) || (typeof d.detail === "string" ? d.detail : "Something went wrong. Please try again."));
+        e.code = d.error && d.error.code; e.status = x.status; return reject(e);
+      }
+      resolve(d);
+    };
+    x.send(body);
+  });
+}
+async function download(path, opts) {
+  const r = await api(path, {...opts, raw: true});
+  const cd = r.headers.get("content-disposition") || "", name = (cd.match(/filename="([^"]+)"/) || [])[1] || "ramvora-export";
+  const url = URL.createObjectURL(await r.blob()); const a = h("a", {href: url, download: name}); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+async function loadMe() { ME = await api("/web/api/me"); CSRF = ME.csrf; paintChrome(); return ME; }
+
+function usageBlock(u, compact) {
+  const pct = u.monthly_limit ? Math.min(100, Math.round(100 * u.used / u.monthly_limit)) : 0;
+  return h("div", {class: "metric"},
+    h("span", {class: "l"}, "Pages processed this period"),
+    h("span", {class: "v"}, fmt(u.used), h("span", {class: "muted", style: "font-size:16px;font-weight:500"}, " / " + fmt(u.monthly_limit))),
+    h("div", {class: "meter" + (pct >= 100 ? " full" : pct >= 80 ? " high" : "")}, h("span", {style: `width:${pct}%`})),
+    compact ? null : h("span", {class: "muted small"}, `${fmt(u.remaining)} pages left · resets ${resetDay(u.resets_at)}`));
+}
+function limitBanner() {
+  const u = ME.usage;
+  if (u.remaining > 0) return null;
+  return h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "You've used all " + fmt(u.monthly_limit) + " pages this period. "), "New invoices can't be processed until " + resetDay(u.resets_at) + " unless you upgrade. RAMVORA never charges for extra pages."),
+    h("a", {class: "btn primary small", href: "#billing"}, "Upgrade plan"));
+}
+function holdBanner() {
+  if (ME.account.on_hold) return h("div", {class: "banner bad"}, "Your account is paused for a billing review. Contact support@ramvora.io.");
+  if (ME.account.subscription_status === "past_due") return h("div", {class: "banner warn"}, h("span", {}, "Your last payment didn't go through. Update your card to keep your plan."), h("button", {class: "btn small", onclick: openPortal}, "Update payment"));
+  return null;
+}
+
+function paintChrome() {
+  const cur = (location.hash.slice(1).split("/")[0]) || "overview";
+  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
+  $("nav").replaceChildren(...nav.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
+  $("who").textContent = ME.user.name || ME.user.email;
+  $("plan-chip").textContent = ME.account.plan.name + " plan";
+  $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
+}
+
+// ----------------------------------------------------------------- views
+const VIEWS = {};
+
+VIEWS.overview = async () => {
+  const [recent] = await Promise.all([api("/web/api/invoices?limit=6"), loadFolders()]);
+  const flagged = recent.items.filter(d => d.review_count).length;
+  const qs = new URLSearchParams(location.search);
+  const banners = [];
+  if (qs.get("checkout") === "success") { banners.push(h("div", {class: "banner ok"}, "Payment received. Your new plan appears here as soon as Stripe confirms it (usually a few seconds).")); history.replaceState(null, "", "/app#overview"); setTimeout(() => route(), 5000); }
+  let planIntent = null; try { planIntent = localStorage.getItem("rv-plan"); } catch (e) {}
+  if (planIntent && ME.account.plan.id === "free") banners.push(h("div", {class: "banner info"}, h("span", {}, "You picked the ", h("strong", {}, planIntent[0].toUpperCase() + planIntent.slice(1)), " plan. Finish subscribing to unlock more pages."),
+    h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: () => changePlan(planIntent)}, "Continue to payment"), h("button", {class: "btn light small", onclick: e => { try { localStorage.removeItem("rv-plan"); } catch (_) {} e.target.closest(".banner").remove(); }}, "Not now"))));
+  return [
+    ...banners, holdBanner(), limitBanner(),
+    h("div", {class: "grid g4"},
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Current plan"), h("span", {class: "v"}, ME.account.plan.name), h("a", {href: "#billing", class: "small"}, ME.account.plan.id === "free" ? "Upgrade" : "Manage plan")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Pages remaining"), h("span", {class: "v"}, fmt(ME.usage.remaining)), h("span", {class: "muted small"}, "of " + fmt(ME.usage.monthly_limit) + " this period")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Allowance resets"), h("span", {class: "v", style: "font-size:22px"}, resetDay(ME.usage.resets_at)), h("span", {class: "muted small"}, "Website and API share it")),
+      h("div", {class: "card metric"}, h("span", {class: "l"}, "Need review"), h("span", {class: "v"}, fmt(flagged)), h("span", {class: "muted small"}, "in your recent invoices"))),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card"}, h("h2", {}, "Usage this period"), h("p", {class: "muted"}, "Pages processed through the website and the API, combined."), usageBlock(ME.usage)),
+      h("div", {class: "card"}, h("h2", {}, "Upload an invoice"), h("p", {class: "muted"}, "PDF, scan or phone photo. Results in seconds."), dropzone(true))),
+    h("div", {class: "card"}, h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Recent invoices"), h("a", {href: "#invoices", class: "small"}, "View all")),
+      recent.items.length ? invoiceTable(recent.items, false) : emptyState("No invoices yet", "Upload your first invoice to see the extracted data here.")),
+  ];
+};
+
+function emptyState(title, text) {
+  return h("div", {class: "empty"}, svg("invoices"), h("strong", {style: "color:var(--ink)"}, title), h("span", {}, text), h("a", {class: "btn primary small", href: "#upload"}, "Upload invoice"));
+}
+
+// ----------------------------------------------------------------- folders
+// One person can keep each client's work apart. A folder holds invoices and bank statements together,
+// or only one of them (the customer's choice). Deleting a folder never deletes anything in it.
+let FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0};
+async function loadFolders() { try { FOLDERS = await api("/web/api/folders"); } catch (e) { FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0}; } return FOLDERS; }
+function folderName(id) { const f = FOLDERS.items.find(x => x.id === id); return f ? f.name : ""; }
+const stOn = () => !!(ME && (ME.features || {}).bank_statements);
+const KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank statements only"};
+// Whether a folder may hold "invoices" or "statements" (folders made before folder types hold both).
+const accepts = (f, what) => !what || !f.kind || f.kind === "both" || f.kind === what;
+let UPLOAD_FOLDER = ""; try { UPLOAD_FOLDER = localStorage.getItem("rv-upload-folder") || ""; } catch (e) {}
+let STATEMENT_FOLDER = ""; try { STATEMENT_FOLDER = localStorage.getItem("rv-statement-folder") || ""; } catch (e) {}
+// New folder. With bank statements switched on, the customer also chooses what it is for.
+function newFolder(what) {
+  if (!stOn()) {
+    const name = window.prompt("Name for the new folder (for example the client's business name):");
+    if (name == null || !name.trim()) return Promise.resolve(null);
+    return api("/web/api/folders", {method: "POST", json: {name}}).then(async f => { await loadFolders(); toast(`Folder "${f.name}" created.`); return f; }, e => { toast(e.message); return null; });
+  }
+  return new Promise(resolve => {
+    const name = h("input", {type: "text", maxlength: "60", placeholder: "For example the client's business name", "aria-label": "Folder name"});
+    const kinds = h("fieldset", {}, h("legend", {}, "This folder is for"),
+      ...["both", "invoices", "statements"].map(k => h("label", {class: "opt"}, h("input", {type: "radio", name: "fold-kind", value: k, checked: k === "both"}),
+        h("span", {}, h("strong", {}, KIND_LABEL[k]), h("span", {class: "muted small", style: "display:block"},
+          k === "both" ? "One folder per client for everything" : k === "invoices" ? "Bank statements can't be put here" : "Invoices can't be put here")))));
+    const err = h("p", {class: "small", style: "color:var(--bad);margin:0"});
+    const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "New folder"});
+    const done = f => { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(f); };
+    const onKey = e => { if (e.key === "Escape") done(null); };
+    const create = h("button", {class: "btn primary"}, "Create folder");
+    const submit = async () => {
+      if (!name.value.trim()) { err.textContent = "Give the folder a name."; name.focus(); return; }
+      create.disabled = true;
+      try { const f = await api("/web/api/folders", {method: "POST", json: {name: name.value, kind: kinds.querySelector("input:checked").value}});
+        await loadFolders(); toast(`Folder "${f.name}" created.`); done(f); }
+      catch (e) { err.textContent = e.message; create.disabled = false; }
+    };
+    create.addEventListener("click", submit);
+    name.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+    overlay.append(h("div", {class: "qb-box", style: "max-width:480px"}, h("h2", {}, "New folder"),
+      h("label", {class: "f"}, "Name", name), kinds, err,
+      h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: () => done(null)}, "Cancel"), create)));
+    overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
+    document.addEventListener("keydown", onKey);
+    document.body.append(overlay); name.focus();
+  });
+}
+function folderOptions(current, {all = false, unfiledLabel = "Unfiled (no folder)", create = false, what = ""} = {}) {
+  return [all ? h("option", {value: "", selected: current === "" ? true : null}, "All folders") : null,
+    h("option", {value: all ? "unfiled" : "", selected: current === (all ? "unfiled" : "") ? true : null}, unfiledLabel),
+    ...FOLDERS.items.filter(f => accepts(f, what)).map(f => h("option", {value: f.id, selected: f.id === current ? true : null}, f.name)),
+    create ? h("option", {value: "__new"}, "+ New folder…") : null];
+}
+// "Save to folder" on the upload pages. Invoices and statements remember their own choice.
+function uploadFolderPicker(what = "invoices") {
+  const key = what === "statements" ? "rv-statement-folder" : "rv-upload-folder";
+  const get = () => what === "statements" ? STATEMENT_FOLDER : UPLOAD_FOLDER;
+  const set = v => { if (what === "statements") STATEMENT_FOLDER = v; else UPLOAD_FOLDER = v; try { localStorage.setItem(key, v); } catch (e) {} };
+  const f0 = FOLDERS.items.find(f => f.id === get());
+  if (get() && (!f0 || !accepts(f0, what))) set("");
+  const sel = h("select", {"aria-label": what === "statements" ? "Folder for this statement" : "Folder for these uploads"}, ...folderOptions(get(), {create: true, what}));
+  sel.addEventListener("change", async () => {
+    if (sel.value === "__new") {
+      const f = await newFolder(what);
+      if (f && accepts(f, what)) set(f.id);
+      sel.replaceChildren(...folderOptions(get(), {create: true, what}).filter(Boolean));
+    } else set(sel.value);
+  });
+  return h("label", {class: "f"}, "Save to folder", sel);
+}
+
+let UPLOAD_CURRENCY = (() => { try { return localStorage.getItem("rv-upload-currency") || ""; } catch (e) { return ""; } })();
+function uploadCurrencyPicker() {
+  const choices = ME.currency_choices || [];
+  if (UPLOAD_CURRENCY && !choices.includes(UPLOAD_CURRENCY)) UPLOAD_CURRENCY = "";
+  const sel = h("select", {"aria-label": "Currency for these uploads"},
+    h("option", {value: ""}, "Auto (website reads it from each document)"), ...choices.map(c => h("option", {value: c}, c)));
+  sel.value = UPLOAD_CURRENCY;
+  const note = h("span", {class: "muted small"});
+  const sync = () => { note.textContent = UPLOAD_CURRENCY ? `Every invoice in these uploads is saved in ${UPLOAD_CURRENCY}. Amounts are not converted.` : ""; };
+  sel.addEventListener("change", () => { UPLOAD_CURRENCY = sel.value; try { localStorage.setItem("rv-upload-currency", UPLOAD_CURRENCY); } catch (e) {} sync(); });
+  sync();
+  return h("label", {class: "f"}, "Currency", sel, note);
+}
+
+// Bills you received (default, as before) or invoices you sent to your customers.
+let UPLOAD_DIRECTION = (() => { try { return localStorage.getItem("rv-upload-direction") === "sent" ? "sent" : ""; } catch (e) { return ""; } })();
+function uploadDirectionPicker() {
+  const sel = h("select", {"aria-label": "What are you uploading?"},
+    h("option", {value: ""}, "Bills I received (expenses)"), h("option", {value: "sent"}, "Invoices I sent (sales to my customers)"));
+  sel.value = UPLOAD_DIRECTION;
+  const note = h("span", {class: "muted small"});
+  const sync = () => { note.textContent = UPLOAD_DIRECTION ? "Each invoice shows your customer's name and counts as income, not an expense. You can change it on any invoice later." : ""; };
+  sel.addEventListener("change", () => { UPLOAD_DIRECTION = sel.value; try { localStorage.setItem("rv-upload-direction", UPLOAD_DIRECTION); } catch (e) {} sync(); });
+  sync();
+  return h("label", {class: "f"}, "What are these?", sel, note);
+}
+
+function dropzone(compact) {
+  const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
+  const queue = h("div", {class: "queue"});
+  const zone = h("div", {class: "drop", tabindex: "0", role: "button", "aria-label": "Choose invoice files to upload",
+    onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
+    ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
+    ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
+    svg("upload"), h("strong", {}, "Drop as many invoices as you like, or click to choose"),
+    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
+    h("span", {class: "muted small"}, "Bigger PDFs (up to 5,000 pages or 200 MB) are read in the background: you can leave this page and come back."));
+  input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
+  return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker(), uploadDirectionPicker()), zone, input, queue);
+}
+
+async function process(files, queue) {
+  if (!files.length) return;
+  for (const file of files) {
+    const status = h("span", {class: "badge info"}, "Waiting"), sp = h("span", {class: "spin hidden"});
+    const item = h("div", {class: "qitem"}, sp, h("span", {class: "name"}, file.name),
+      UPLOAD_FOLDER ? h("span", {class: "muted small"}, "→ " + folderName(UPLOAD_FOLDER)) : null, status);
+    queue.prepend(item);
+  }
+  const items = [...queue.children].slice(0, files.length).reverse();
+  for (let i = 0; i < files.length; i++) {
+    const item = items[i], status = item.querySelector(".badge"), sp = item.querySelector(".spin");
+    status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
+    const fd = new FormData(); fd.append("file", files[i]);
+    if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
+    if (UPLOAD_CURRENCY) fd.append("currency", UPLOAD_CURRENCY);
+    if (UPLOAD_DIRECTION) fd.append("direction", UPLOAD_DIRECTION);
+    const isPdf = /\.pdf$/i.test(files[i].name);
+    if (files[i].size > BIG_FILE_MAX) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, `This file is ${size(files[i].size)}. Files can be up to 200 MB: split it and try again.`));
+      continue;
+    }
+    if (!isPdf && files[i].size > SMALL_FILE_MAX) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
+      continue;
+    }
+    try {
+      const doc = await apiUpload(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", fd,
+        pct => { status.textContent = pct < 100 ? `Uploading ${pct}%` : "Processing"; });
+      sp.classList.add("hidden");
+      if (doc.job) {
+        // Too big to read while you wait: it is read in the background (see "Large files" below).
+        // This line is not updated later, so it only says what stays true; progress is in the card.
+        status.className = "badge info"; status.textContent = `Sent to be read in the background · ${fmt(doc.job.pages_total)} pages`;
+        item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Follow its progress under \"Large files\" below. Invoices appear in your history as they are found; we'll email you when it's done."));
+        refreshJobs();
+      } else if (doc.bundle && doc.bundle.length > 1) {
+        // Several invoices in one file: one saved result per invoice.
+        status.className = "badge warn"; status.textContent = `Done · ${doc.bundle.length} invoices found in this file`;
+        doc.bundle.forEach(b => item.append(b.status === "done"
+          ? h("a", {class: "btn light small", href: "#invoice/" + b.id}, `${pagesLabel(b)}: ${b.supplier_name || b.invoice_number || "View"}`)
+          : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
+      } else {
+        status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
+        item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
+      }
+    } catch (err) {
+      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
+      if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); break; }
+    }
+  }
+  await loadMe();
+}
+
+const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;
+const JOB_WORDS = {queued: "Waiting its turn", running: "Reading", done: "Finished", cancelled: "Cancelled", failed: "Stopped"};
+let JOBS_BOX = null, JOBS_TIMER = null, JOBS_ACTIVE = new Set();
+function showJobInvoices(job) { FILTERS = {...NO_FILTERS(), job: job.id, job_name: job.filename}; location.hash = "#invoices"; route(); }
+function jobRow(j) {
+  const active = j.status === "queued" || j.status === "running";
+  const pct = j.pages_total ? Math.round(100 * j.pages_read / j.pages_total) : 0;
+  const mins = Math.max(1, Math.round((j.estimated_seconds_left || 0) / 60));
+  const line = active ? `${fmt(j.pages_read)} of ${fmt(j.pages_total)} pages read · ${fmt(j.invoices_found)} invoices found so far · about ${mins} min left`
+    : `${fmt(j.pages_total)} pages · ${fmt(j.invoices_found)} invoices found` + (j.unreadable ? ` · ${fmt(j.unreadable)} not readable (not charged)` : "") + ` · ${fmt(j.pages_charged)} pages charged`;
+  const cancel = h("button", {class: "btn light small", onclick: async () => {
+    if (!confirmBox(`Stop reading "${j.filename}"? Invoices already found are kept; pages not read yet are not charged.`)) return;
+    try { await api(`/web/api/jobs/${j.id}/cancel`, {method: "POST"}); toast("Stopped."); refreshJobs(); } catch (e) { toast(e.message); } }}, "Stop");
+  return h("div", {class: "qitem", style: "flex-wrap:wrap"},
+    h("span", {class: "name"}, j.filename),
+    h("span", {class: "badge " + (j.status === "done" ? "ok" : active ? "info" : "warn")}, JOB_WORDS[j.status] || j.status),
+    active ? h("div", {class: "meter", style: "flex-basis:100%"}, h("span", {style: `width:${pct}%`})) : null,   // only while reading
+    h("span", {class: "muted small", style: "flex-basis:100%"}, line),
+    j.error ? h("span", {class: "muted small", style: "flex-basis:100%"}, j.error) : null,
+    h("div", {class: "row"}, j.invoices_found || j.unreadable ? h("button", {class: "btn light small", onclick: () => showJobInvoices(j)}, "Show these invoices") : null,
+      active ? cancel : null));
+}
+async function refreshJobs() {
+  if (!JOBS_BOX || !document.body.contains(JOBS_BOX)) { clearTimeout(JOBS_TIMER); return; }
+  let data;
+  try { data = await api("/web/api/jobs"); } catch (e) { return; }
+  const recent = data.items.slice(0, 8);
+  JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
+  JOBS_BOX.replaceChildren(...recent.map(jobRow));
+  // A file that just finished or was stopped gives back pages it did not use: refresh "pages left".
+  const active = new Set(data.items.filter(j => j.status === "queued" || j.status === "running").map(j => j.id));
+  const ended = [...JOBS_ACTIVE].some(id => !active.has(id));
+  JOBS_ACTIVE = active;
+  if (ended) loadMe().catch(() => {});
+  clearTimeout(JOBS_TIMER);
+  if (recent.some(j => j.status === "queued" || j.status === "running")) JOBS_TIMER = setTimeout(refreshJobs, 5000);
+}
+function jobsCard() {
+  JOBS_BOX = h("div", {class: "queue"});
+  setTimeout(refreshJobs, 0);
+  return h("div", {class: "card hidden"}, h("h2", {}, "Large files"),
+    h("p", {class: "muted"}, "Big PDFs are read a few pages at a time in the background. Each invoice appears in your history as soon as it is found. You can close this page; we'll email you when a file is finished."),
+    JOBS_BOX);
+}
+
+VIEWS.upload = async () => (await loadFolders(), [
+  holdBanner(), limitBanner(),
+  h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted. A PDF with several invoices is split into one result per invoice."), dropzone(false)),
+  jobsCard(),
+  h("div", {class: "grid g3"},
+    h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
+    h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "Your invoice and its result are saved encrypted for " + ME.storage.retention_days + " days so you can look at them again, then deleted automatically. Delete them sooner at any time.")),
+    h("div", {class: "card"}, h("h2", {}, "Always review"), h("p", {class: "muted"}, "RAMVORA never invents values. Check flagged fields against the original before you rely on them."))),
+]);
+
+const NO_FILTERS = () => ({q: "", status: "", review: "", currency: "", date_from: "", date_to: "", folder: "", job: "", job_name: "", offset: 0});
+let FILTERS = NO_FILTERS();
+VIEWS.invoices = async () => {
+  await loadFolders();
+  if (FILTERS.folder && FILTERS.folder !== "unfiled" && !FOLDERS.items.some(f => f.id === FILTERS.folder && accepts(f, "invoices"))) FILTERS.folder = "";
+  const {job_name: _jobName, ...query} = FILTERS;
+  const params = new URLSearchParams({...query, limit: 25});
+  const data = await api("/web/api/invoices?" + params);
+  const sel = new Set();
+  const countLabel = h("span", {class: "muted small"}, "Select invoices to move, set a tax category, export or delete");
+  const bulkBtns = [];
+  const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to move, set a tax category, export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
+  const mk = (label, fn, cls = "light") => { const b = h("button", {class: "btn small " + cls, disabled: true, onclick: fn}, label); bulkBtns.push(b); return b; };
+  const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
+  const del = async () => { if (!confirmBox(`Delete ${sel.size} saved result(s)? This can't be undone.`)) return; try { const d = await api("/web/api/invoices/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } };
+  const moveSel = h("select", {"aria-label": "Move selected invoices to folder", disabled: true},
+    h("option", {value: "__pick"}, "Move to folder…"), ...folderOptions("__none", {unfiledLabel: "Unfiled (no folder)", create: true, what: "invoices"}));
+  bulkBtns.push(moveSel);
+  moveSel.addEventListener("change", async () => {
+    let target = moveSel.value;
+    if (target === "__pick") return;
+    if (target === "__new") { const f = await newFolder("invoices"); if (!f) { moveSel.value = "__pick"; return; } target = f.id; }
+    try { const d = await api("/web/api/invoices/move", {method: "POST", json: {ids: [...sel], folder_id: target || null}});
+      toast(`${d.moved} moved to ${target ? folderName(target) : "Unfiled"}.`); route(); }
+    catch (e) { toast(e.message); moveSel.value = "__pick"; }
+  });
+  // Set the tax category of every selected invoice (and all its lines) at once.
+  const catBulk = h("select", {"aria-label": "Set tax category for selected invoices", disabled: true, style: "max-width:210px"},
+    h("option", {value: "__pick"}, "Set tax category…"), ...catOptions("__pick"));
+  catBulk.value = "__pick";
+  bulkBtns.push(catBulk);
+  catBulk.addEventListener("change", async () => {
+    let value = catBulk.value;
+    if (value === "__pick") return;
+    if (value === ADD_OWN) { const c = await addOwnCategory(); if (!c) { catBulk.value = "__pick"; return; } value = c.id; }
+    if (!confirmBox(`Set the tax category of ${sel.size} invoice(s), and all their lines, to "${catName(value) || value}"?`)) { catBulk.value = "__pick"; return; }
+    try { const d = await api("/web/api/invoices/category", {method: "POST", json: {ids: [...sel], category: value}});
+      toast(`Tax category set on ${d.changed} invoice(s).`); route(); }
+    catch (e) { toast(e.message); catBulk.value = "__pick"; }
+  });
+  const f = (name, el) => { el.value = FILTERS[name]; el.addEventListener("change", () => { FILTERS[name] = el.value; FILTERS.offset = 0; route(); }); return el; };
+  const search = h("input", {type: "search", placeholder: "Search supplier, invoice number, file name or total", "aria-label": "Search invoices", value: FILTERS.q});
+  search.addEventListener("keydown", e => { if (e.key === "Enter") { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); } });
+  const filters = h("div", {class: "filters"},
+    h("label", {class: "f"}, "Search", search),
+    h("label", {class: "f"}, "Status", f("status", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "done"}, "Done"), h("option", {value: "failed"}, "Failed")))),
+    h("label", {class: "f"}, "Review", f("review", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "flagged"}, "Needs review"), h("option", {value: "clear"}, "Nothing flagged")))),
+    h("label", {class: "f"}, "Currency", f("currency", h("select", {}, h("option", {value: ""}, "All"), ...data.currencies.map(c => h("option", {value: c}, c))))),
+    h("label", {class: "f"}, "Invoice date from", f("date_from", h("input", {type: "date"}))),
+    h("div", {class: "row"}, h("button", {class: "btn light", onclick: () => { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); }}, "Search"),
+      h("button", {class: "btn light", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Clear")));
+  const showFolder = !FILTERS.folder && FOLDERS.items.length > 0;  // a single folder's view doesn't need the column
+  const table = data.items.length ? invoiceTable(data.items, true, sel, updateSel, showFolder) : (FILTERS.q || FILTERS.status || FILTERS.review || FILTERS.currency || FILTERS.date_from || FILTERS.folder || FILTERS.job ? h("div", {class: "empty"}, FILTERS.job ? "No invoices from this file yet. They appear here as they are found." : FILTERS.folder ? "No invoices in this folder match. Pick it under \"Save to folder\" on the Upload page to add some." : "No invoices match these filters.") : emptyState("No invoices yet", "Upload an invoice and it appears here for " + ME.storage.retention_days + " days."));
+  const pages = Math.ceil(data.total / 25), page = Math.floor(FILTERS.offset / 25) + 1;
+  return [
+    FILTERS.job ? h("div", {class: "banner info"}, h("span", {}, "Showing the invoices found in ", h("strong", {}, FILTERS.job_name || "one large file"), "."),
+      h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices")) : null,
+    foldersCard({what: "invoices", current: FILTERS.folder, pick: v => { FILTERS = {...NO_FILTERS(), folder: v}; route(); },
+                 exportControl: invoiceFolderExport(FILTERS.folder)}),
+    h("div", {class: "card grid", style: "gap:14px"}, filters),
+    h("div", {class: "card grid", style: "gap:12px"},
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, catBulk, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
+      table,
+      pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
+        h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
+  ];
+};
+
+function confirmBox(text) { return window.confirm(text); }
+
+// Folder list with counts: click to filter; rename, change what it is for, or delete (nothing in it
+// is deleted: it moves to Unfiled). Used by Invoice history ("invoices") and Bank statements ("statements").
+function foldersCard({what = "invoices", current = "", pick, exportControl = null} = {}) {
+  const items = FOLDERS.items.filter(f => accepts(f, what));
+  const n = f => what === "statements" ? (f.statements || 0) : f.count;
+  const unfiled = what === "statements" ? (FOLDERS.unfiled_statements || 0) : FOLDERS.unfiled;
+  const noun = what === "statements" ? "statement" : "invoice";
+  const chip = (label, count, value) => h("button", {class: "btn small " + (current === value ? "primary" : "light"), onclick: () => pick(value)}, `${label} (${fmt(count)})`);
+  const holds = fo => [`${fmt(fo.count)} invoice${fo.count === 1 ? "" : "s"}`, stOn() ? `${fmt(fo.statements || 0)} statement${fo.statements === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ");
+  const kindSel = fo => {
+    const sel = h("select", {"aria-label": `What "${fo.name}" is for`}, ...["both", "invoices", "statements"].map(k => h("option", {value: k, selected: (fo.kind || "both") === k ? true : null}, KIND_LABEL[k])));
+    sel.addEventListener("change", async () => {
+      try { await api(`/web/api/folders/${fo.id}/kind`, {method: "POST", json: {kind: sel.value}}); toast(`"${fo.name}" is now for ${KIND_LABEL[sel.value].toLowerCase()}.`); route(); }
+      catch (e) { toast(e.message); sel.value = fo.kind || "both"; }
+    });
+    return sel;
+  };
+  // Manage lists every folder, so one made for the other kind can still be renamed, changed or deleted here.
+  const manage = h("div", {class: "grid hidden", style: "gap:8px"}, ...FOLDERS.items.map(fo => h("div", {class: "row", style: "justify-content:space-between;gap:8px"},
+    h("span", {}, fo.name, h("span", {class: "muted small"}, " · " + holds(fo))),
+    h("div", {class: "row"},
+      stOn() ? kindSel(fo) : null,
+      h("button", {class: "btn light small", onclick: async () => { const name = window.prompt("New name for this folder:", fo.name); if (name == null || !name.trim() || name.trim() === fo.name) return;
+        try { await api(`/web/api/folders/${fo.id}/rename`, {method: "POST", json: {name}}); toast("Folder renamed."); route(); } catch (e) { toast(e.message); } }}, "Rename"),
+      h("button", {class: "btn danger small", onclick: async () => { if (!confirmBox(`Delete the folder "${fo.name}"? Nothing in it is deleted: its ${holds(fo)} move to Unfiled.`)) return;
+        try { await api(`/web/api/folders/${fo.id}/delete`, {method: "POST"}); if (current === fo.id) pick(""); toast("Folder deleted. What was in it is now in Unfiled."); route(); } catch (e) { toast(e.message); } }}, "Delete")))));
+  const toggle = h("button", {class: "btn light small", onclick: () => { manage.classList.toggle("hidden"); toggle.textContent = manage.classList.contains("hidden") ? "Manage folders" : "Done"; }}, "Manage folders");
+  const total = items.reduce((t, fo) => t + n(fo), unfiled);
+  const hint = what === "statements" ? "Keep each client's bank statements apart. Choose the folder before you upload, or select statements below and move them."
+    : "Keep each client's invoices apart. Choose the folder on the Upload page, or select invoices below and move them.";
+  return h("div", {class: "card grid", style: "gap:12px"},
+    h("div", {class: "row", style: "justify-content:space-between"}, h("div", {}, h("h2", {}, "Folders"),
+      h("p", {class: "muted small", style: "margin:0"}, hint)),
+      h("div", {class: "row"}, FOLDERS.items.length ? toggle : null, h("button", {class: "btn light small", onclick: async () => { if (await newFolder(what)) route(); }}, "+ New folder"))),
+    h("div", {class: "bulk"}, chip("All", total, ""), ...items.map(fo => chip(fo.name, n(fo), fo.id)), chip("Unfiled", unfiled, "unfiled")),
+    current && exportControl ? (() => { const k = current === "unfiled" ? unfiled : n(FOLDERS.items.find(f => f.id === current) || {count: 0, statements: 0});
+      return h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, current === "unfiled" ? "Unfiled" : folderName(current)), ` · everything in this folder (${fmt(k)} ${noun}${k === 1 ? "" : "s"}):`), exportControl); })() : null,
+    manage);
+}
+// "Export this folder" on Invoice history: every invoice in the folder, in one file.
+function invoiceFolderExport(folder) {
+  const sel = h("select", {"aria-label": "Export everything in this folder"}, h("option", {value: ""}, "Export this folder…"),
+    h("option", {value: "csv"}, "Spreadsheet (CSV)"), h("option", {value: "items_csv"}, "Line items (CSV)"), h("option", {value: "json"}, "JSON"));
+  sel.addEventListener("change", async () => {
+    if (!sel.value) return;
+    try { await download("/web/api/invoices/export-folder", {method: "POST", json: {folder, format: sel.value}}); toast("Folder exported."); }
+    catch (e) { toast(e.message); } finally { sel.value = ""; }
+  });
+  return sel;
+}
+
+function pagesLabel(d) { return d.page_start === d.page_end ? `Page ${d.page_start}` : `Pages ${d.page_start}-${d.page_end}`; }
+function bundleNote(d) { return d.bundle_count > 1 ? `Invoice ${d.bundle_index} of ${d.bundle_count} in this file · ${pagesLabel(d).toLowerCase()}` : ""; }
+
+function statusBadge(d) {
+  if (d.status === "failed") return h("span", {class: "badge bad"}, "Failed");
+  if (d.status === "processing") return h("span", {class: "badge info"}, "Processing");
+  return d.review_count ? h("span", {class: "badge warn"}, d.review_count + " to check") : h("span", {class: "badge ok"}, "Looks complete");
+}
+
+function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
+  const all = selectable ? h("input", {type: "checkbox", "aria-label": "Select all"}) : null;
+  const boxes = [];
+  if (all) all.addEventListener("change", () => { boxes.forEach(([b, id]) => { b.checked = all.checked; all.checked ? sel.add(id) : sel.delete(id); }); onSel(); });
+  const rows = items.map(d => {
+    let box = null;
+    if (selectable && d.status === "done") { box = h("input", {type: "checkbox", "aria-label": "Select " + (d.supplier_name || d.filename)}); box.addEventListener("change", () => { box.checked ? sel.add(d.id) : sel.delete(d.id); onSel(); }); boxes.push([box, d.id]); }
+    const title = d.supplier_name || d.filename || "Invoice";
+    return h("tr", {},
+      selectable ? h("td", {}, box) : null,
+      h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || ""),
+        d.direction === "sent" ? h("div", {class: "small"}, h("span", {class: "badge info"}, "Sent"), " ", d.customer_name ? "To " + d.customer_name : h("span", {class: "muted"}, "Customer not found")) : null,
+        d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
+        d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null),
+      showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
+      h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
+      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d)),
+      h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days") : null);
+  });
+  return h("div", {class: "table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Tax category"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
+    h("tbody", {}, rows)));
+}
+
+// Suggested US tax categories (IRS Schedule C lines). Suggestions only, never tax advice.
+const CAT_STATUS = {not_applicable: "Not a purchase", suggested: "Suggested", check: "Check", uncategorised: "Uncategorised", remembered: "Your earlier choice", customer_set: "Set by you", from_invoice: "Same as invoice"};
+function catName(id) { if (id === "sales_income") return "Sales income"; const c = ((ME.tax_categories || {}).items || []).find(x => x.id === id) || ownCat(id); return c ? c.name : ""; }
+// Categories the customer adds themselves ("Your categories"). Saved ones are offered in every menu;
+// an unsaved one only shows on the rows that already use it.
+const ADD_OWN = "__add_own__";
+const SCH_C_LINES = {"8": "Advertising", "9": "Car and truck expenses", "10": "Commissions and fees", "11": "Contract labor", "13": "Depreciation",
+  "15": "Insurance", "16b": "Interest (other)", "17": "Legal and professional services", "18": "Office expense", "20a": "Rent: vehicles and equipment",
+  "20b": "Rent: other business property", "21": "Repairs and maintenance", "22": "Supplies", "23": "Taxes and licenses", "24a": "Travel",
+  "24b": "Business meals", "25": "Utilities", "26": "Wages", "27a": "Other expenses", "27b": "Energy-efficient buildings deduction"};
+function lineLabel(l) { return l === "-" ? "Not an expense (not on Schedule C)" : String(l).startsWith("Part III") ? "Cost of goods sold (Part III, line 36)" : `Schedule C line ${l}: ${SCH_C_LINES[l] || ""}`; }
+function ownCats() { return (ME.tax_categories || {}).custom || []; }
+function ownCat(id) { return ownCats().find(c => c.id === id) || null; }
+function ownCatsFor(current) { return ownCats().filter(c => c.saved || c.id === current); }
+function addOwnCategory() {
+  return new Promise(resolve => {
+    const name = h("input", {type: "text", maxlength: "60", placeholder: "For example: Software subscriptions", "aria-label": "Category name"});
+    const lines = ((ME.tax_categories || {}).custom_lines || ["27a", "-"]);
+    const line = h("select", {"aria-label": "Counts as"}, ...lines.map(l => h("option", {value: l, selected: l === "27a" ? true : null}, lineLabel(l))));
+    const keep = h("input", {type: "checkbox", checked: true, "aria-label": "Save it for future use"});
+    const err = h("p", {class: "small", style: "color:var(--bad);margin:0"});
+    const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Add your own category"});
+    const done = c => { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(c); };
+    const onKey = e => { if (e.key === "Escape") done(null); };
+    const add = h("button", {class: "btn primary"}, "Add category");
+    const submit = async () => {
+      if (name.value.trim().length < 2) { err.textContent = "Give the category a name (at least 2 characters)."; name.focus(); return; }
+      add.disabled = true;
+      try {
+        const out = await api("/web/api/categories", {method: "POST", json: {name: name.value, schedule_c_line: line.value, saved: keep.checked}});
+        ME.tax_categories.custom = out.custom || ownCats();
+        toast(keep.checked ? `"${out.category.name}" saved. It is now in your category menus.` : `"${out.category.name}" added.`);
+        done(out.category);
+      } catch (e) { err.textContent = e.message; add.disabled = false; }
+    };
+    add.addEventListener("click", submit);
+    name.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+    overlay.append(h("div", {class: "qb-box", style: "max-width:480px"}, h("h2", {}, "Add your own category"),
+      h("label", {class: "f"}, "Category name", name),
+      h("label", {class: "f"}, "Counts as (for taxes)", line),
+      h("p", {class: "muted small", style: "margin:0"}, "Not sure? \"Other expenses\" (line 27a) is the usual choice for a business expense. Pick \"Not an expense\" for money that isn't a business cost, like a personal loan."),
+      h("label", {class: "small row", style: "gap:8px"}, keep, "Save it for future use (show it in my category menus)"), err,
+      h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: () => done(null)}, "Cancel"), add)));
+    overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
+    document.addEventListener("keydown", onKey);
+    document.body.append(overlay); name.focus();
+  });
+}
+
+// ---- QuickBooks download (new; separate from the CSV/JSON exports) --------------------------
+const QB_KEY = "ramvora.qb";
+function qbSaved() { try { return JSON.parse(localStorage.getItem(QB_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function qbSave(v) { try { localStorage.setItem(QB_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+// AppFolio bill upload file (best-guess layout: AppFolio does not publish its template).
+const AF_KEY = "rv-appfolio";
+function afSaved() { try { return JSON.parse(localStorage.getItem(AF_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function afSave(v) { try { localStorage.setItem(AF_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+async function appfolioDialog(ids) {
+  let info;
+  try { info = await api("/web/api/invoices/appfolio/check", {method: "POST", json: {ids}}); } catch (e) { toast(e.message); return; }
+  const saved = afSaved(), accSaved = saved.accounts || {};
+  const prop = h("input", {type: "text", maxlength: "100", "aria-label": "Property in AppFolio", value: saved.property_name || "", placeholder: "e.g. 123 Main Street"});
+  const propBox = h("fieldset", {}, h("legend", {}, "1. Property"), prop,
+    h("p", {class: "muted small"}, "Used for every bill in this file. Type it exactly as it is named in AppFolio. Leave it empty to fill in the Property column yourself."));
+  const due = h("input", {type: "number", min: "0", max: "365", step: "1", "aria-label": "Days until due", value: saved.due_days ?? 0, style: "width:90px"});
+  const dueBox = h("fieldset", {}, h("legend", {}, "2. Due date"), h("label", {class: "row small", style: "gap:8px"}, due, "days after the bill date (0 = due on the bill date)"));
+  const accInputs = {};
+  const accBox = h("fieldset", {}, h("legend", {}, "3. GL accounts"),
+    h("p", {class: "muted small"}, "Each bill goes to the GL account for its tax category. Change a name to match your AppFolio chart of accounts exactly."),
+    h("div", {class: "qb-acc"}, ...info.categories.flatMap(c => {
+      const input = h("input", {type: "text", maxlength: "100", "aria-label": "AppFolio GL account for " + catName(c.category), value: accSaved[c.category] || c.default_account});
+      accInputs[c.category] = input;
+      return [h("span", {class: "small"}, `${catName(c.category) || c.category} · ${c.count}`), input];
+    })));
+  const dayFirstHere = (() => { try { const parts = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type);
+    return parts.indexOf("day") < parts.indexOf("month"); } catch (e) { return false; } })();
+  const dateFmt = h("select", {"aria-label": "Dates in the file"},
+    h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026"));
+  dateFmt.value = saved.date_format || (dayFirstHere ? "dmy" : "mdy");
+  const skipped = info.skipped.length ? h("details", {}, h("summary", {class: "small"}, `${info.skipped.length} left out (cannot be imported yet)`),
+    h("ul", {class: "small"}, ...info.skipped.map(x => h("li", {}, `${x.label}: ${x.reason}`)))) : null;
+  const notes = [
+    info.flagged ? `${info.flagged} have values marked to check. The Description column says which ones.` : null,
+    info.payee_missing ? `${info.payee_missing} have no supplier name; they use "Supplier to check".` : null].filter(Boolean);
+  const go = h("button", {class: "btn primary", disabled: !info.included}, info.included ? `Download ${info.included} for AppFolio` : "Nothing to download");
+  const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Download for AppFolio"});
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  go.addEventListener("click", async () => {
+    const accounts = {}; Object.entries(accInputs).forEach(([k, el]) => { accounts[k] = el.value.trim(); });
+    const days = Math.max(0, Math.min(365, parseInt(due.value, 10) || 0));
+    const choice = {property_name: prop.value.trim(), due_days: days, date_format: dateFmt.value};
+    afSave({...choice, accounts: {...accSaved, ...accounts}});
+    go.disabled = true;
+    try { await download("/web/api/invoices/appfolio", {method: "POST", json: {ids, ...choice, accounts}}); toast("AppFolio file downloaded."); close(); }
+    catch (e) { toast(e.message); go.disabled = false; }
+  });
+  overlay.append(h("div", {class: "qb-box"},
+    h("h2", {}, "Download for AppFolio"),
+    h("p", {}, `${fmt(info.included)} bill${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`),
+    h("div", {class: "banner warn small"}, "AppFolio does not publish its bill upload layout, so check this file's columns against the template in your AppFolio account before your first import: " + info.columns.join(", ") + "."),
+    ...notes.map(n => h("div", {class: "banner warn small"}, n)), skipped,
+    propBox, dueBox, info.categories.length ? accBox : null,
+    h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt),
+    h("p", {class: "muted small"}, "A .CSV file with one bill per row. Only bills you received go in: invoices you sent are left out."),
+    h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay);
+}
+
+async function quickbooksDialog(ids) {
+  let info;
+  try { info = await api("/web/api/invoices/quickbooks/check", {method: "POST", json: {ids}}); } catch (e) { toast(e.message); return; }
+  const saved = qbSaved(), accSaved = saved.accounts || {};
+  const radio = (name, value, label, hint, checked) => h("label", {class: "opt"},
+    h("input", {type: "radio", name, value, checked: !!checked}), h("span", {}, h("strong", {}, label), hint ? h("span", {class: "muted small", style: "display:block"}, hint) : null));
+  const target = h("fieldset", {}, h("legend", {}, "1. Which QuickBooks?"),
+    radio("qb-target", "desktop", "QuickBooks Desktop", "Downloads an .IIF file", (saved.target || "desktop") === "desktop"),
+    radio("qb-target", "online", "QuickBooks Online", "Downloads a .CSV file", saved.target === "online"));
+  const mode = h("fieldset", {}, h("legend", {}, "2. What are these?"),
+    radio("qb-mode", "bills", "Bills (not paid yet)", "Go into Accounts Payable, to be paid later", (saved.mode || "bills") === "bills"),
+    radio("qb-mode", "paid", "Paid receipts (already paid)", "Recorded as money already spent from a bank or card account", saved.mode === "paid"),
+    radio("qb-mode", "sales", "Invoices I sent (sales)", "Go into Accounts Receivable, as money your customers owe you", saved.mode === "sales"));
+  // Open on the kind that the selected invoices actually are.
+  if (info.sales && info.sales.included && !info.included) mode.querySelector('input[value="sales"]').checked = true;
+  if (info.sales && !info.sales.included && info.included && saved.mode === "sales") mode.querySelector('input[value="bills"]').checked = true;
+  const payType = h("select", {"aria-label": "Paid from"}, h("option", {value: "bank"}, "Bank account (checking)"), h("option", {value: "credit_card"}, "Credit card"));
+  payType.value = saved.payment_type || "bank";
+  const payName = h("input", {type: "text", maxlength: "100", "aria-label": "Account name in QuickBooks", value: saved.payment_account || ""});
+  const setPayPlaceholder = () => { payName.placeholder = info.default_payment_account[payType.value]; };
+  payType.addEventListener("change", setPayPlaceholder); setPayPlaceholder();
+  const paidBox = h("fieldset", {}, h("legend", {}, "Paid from"), h("div", {class: "qb-acc"}, payType, payName),
+    h("p", {class: "muted small"}, "Use the account's exact name in QuickBooks. If these receipts are also on a bank or card statement you import, import them only once."));
+  // QuickBooks reads dates the way the computer is set up; guess from this browser, the customer can change it.
+  const dayFirstHere = (() => { try { const parts = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type);
+    return parts.indexOf("day") < parts.indexOf("month"); } catch (e) { return false; } })();
+  const dateFmt = h("select", {"aria-label": "Dates in the file"},
+    h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"),
+    h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
+  dateFmt.value = saved.date_format || (dayFirstHere ? "dmy" : "mdy");
+  const dateBox = h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt,
+    h("p", {class: "muted small"}, "Match the computer where QuickBooks runs: look at the date in the corner of its screen. If today shows as day/month, choose Day first."));
+  const accInputs = {};
+  const accBox = h("fieldset", {}, h("legend", {}, "3. Expense accounts"),
+    h("p", {class: "muted small"}, "Each invoice goes to the account for its suggested tax category. Change a name to match your QuickBooks exactly."),
+    h("div", {class: "qb-acc"}, ...info.categories.flatMap(c => {
+      const input = h("input", {type: "text", maxlength: "100", "aria-label": "QuickBooks account for " + catName(c.category), value: accSaved[c.category] || c.default_account});
+      accInputs[c.category] = input;
+      return [h("span", {class: "small"}, `${catName(c.category) || c.category} · ${c.count}`), input];
+    })));
+  const howTo = h("p", {class: "muted small"});
+  const sync = () => {
+    const t = target.querySelector("input:checked").value, m = mode.querySelector("input:checked").value;
+    paidBox.classList.toggle("hidden", m !== "paid");
+    accBox.classList.toggle("hidden", m === "sales" || !info.categories.length);
+    salesBox.classList.toggle("hidden", m !== "sales");
+    paintSkipped(m === "sales" ? (info.sales || {}).skipped || [] : info.skipped);
+    const n = m === "sales" ? (info.sales || {}).included || 0 : info.included;
+    go.disabled = !n; go.textContent = n ? `Download ${n} for QuickBooks` : "Nothing to download";
+    countLine.textContent = m === "sales" ? `${fmt(n)} invoice${n === 1 ? "" : "s"} you sent · total ${money((info.sales || {}).total || 0, "USD")}`
+                                          : `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`;
+    howTo.textContent = t === "desktop"
+      ? "In QuickBooks Desktop: back up your company file first, then File > Utilities > Import > IIF Files. Try it on a sample company the first time."
+      : m === "sales" ? "In QuickBooks Online: Settings > Import data > Invoices. Customers and the products or services must match QuickBooks; check each invoice before saving."
+      : (m === "bills" ? "In QuickBooks Online: Settings > Import data > Bills (in some regions it must first be turned on under QuickBooks Labs). The expense accounts above must already exist in QuickBooks with exactly these names. Tick \"Add new suppliers that don't already exist\", then check the columns."
+                       : "In QuickBooks Online: Transactions > Bank transactions > Upload from file, pick the account they were paid from (choose the one-column amount option), then review each line under For review.");
+  };
+  [target, mode].forEach(x => x.addEventListener("change", sync));
+  const skipped = h("div", {});
+  const paintSkipped = list => skipped.replaceChildren(...(list.length ? [h("details", {}, h("summary", {class: "small"}, `${list.length} left out (cannot be imported yet)`),
+    h("ul", {class: "small"}, ...list.map(x => h("li", {}, `${x.label}: ${x.reason}`))))] : []));
+  const notes = [
+    info.flagged ? `${info.flagged} have values marked to check. The file notes which ones in the memo.` : null,
+    info.supplier_missing ? `${info.supplier_missing} have no supplier name; they use "Supplier to check".` : null].filter(Boolean);
+  const go = h("button", {class: "btn primary", disabled: !info.included}, info.included ? `Download ${info.included} for QuickBooks` : "Nothing to download");
+  const countLine = h("p", {}, `${fmt(info.included)} invoice${info.included === 1 ? "" : "s"} · total ${money(info.total, "USD")}`);
+  const salesInput = h("input", {type: "text", maxlength: "100", "aria-label": "QuickBooks income account for sales", value: accSaved.sales_income || ((info.sales || {}).default_account || "Sales")});
+  accInputs.sales_income = salesInput;
+  const salesBox = h("fieldset", {class: "hidden"}, h("legend", {}, "3. Income account"),
+    h("div", {class: "qb-acc"}, h("span", {class: "small"}, "Sales income"), salesInput),
+    (info.sales || {}).customer_missing ? h("p", {class: "small"}, `${info.sales.customer_missing} have no customer name; they use "Customer to check".`) : null,
+    h("p", {class: "muted small"}, "Each invoice goes to Accounts Receivable for its customer. Change the account name to match your QuickBooks exactly."));
+  const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Download for QuickBooks"});
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  go.addEventListener("click", async () => {
+    const accounts = {}; Object.entries(accInputs).forEach(([k, el]) => { accounts[k] = el.value.trim(); });
+    const choice = {target: target.querySelector("input:checked").value, mode: mode.querySelector("input:checked").value,
+                    payment_type: payType.value, payment_account: payName.value.trim(), date_format: dateFmt.value};
+    qbSave({...choice, accounts: {...accSaved, ...accounts}});
+    go.disabled = true;
+    try { await download("/web/api/invoices/quickbooks", {method: "POST", json: {ids, ...choice, accounts}}); toast("QuickBooks file downloaded."); close(); }
+    catch (e) { toast(e.message); go.disabled = false; }
+  });
+  overlay.append(h("div", {class: "qb-box"},
+    h("h2", {}, "Download for QuickBooks"),
+    countLine,
+    ...notes.map(n => h("div", {class: "banner warn small"}, n)), skipped,
+    target, mode, paidBox, accBox, salesBox, dateBox, howTo,
+    h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay); sync();
+}
+function catLabel(id, status) {
+  if (!id) return h("span", {class: "muted"}, "—");
+  return h("span", {}, catName(id), status === "check" || status === "uncategorised" ? h("span", {class: "badge warn", style: "margin-left:6px"}, "Check") : null);
+}
+function catOptions(current) {
+  const opt = c => h("option", {value: c.id, selected: c.id === current ? true : null}, c.schedule_c_line === "-" ? c.name : `${c.name} (Sch. C ${c.schedule_c_line})`);
+  const own = ownCatsFor(current);
+  return [...((ME.tax_categories || {}).items || []).map(opt), own.length ? h("optgroup", {label: "Your categories"}, ...own.map(opt)) : null,
+    h("option", {value: ADD_OWN}, "+ Add your own category…")].filter(Boolean);
+}
+function catSelect(current, onchange, label) {
+  const sel = h("select", {"aria-label": label}, ...catOptions(current));
+  let prev = current;
+  sel.addEventListener("change", async () => {
+    if (sel.value === ADD_OWN) {
+      const c = await addOwnCategory();
+      if (!c) { sel.value = prev; return; }
+      sel.replaceChildren(...catOptions(c.id)); sel.value = c.id;
+    }
+    prev = sel.value; onchange(sel.value, sel);
+  });
+  return sel;
+}
+function lineItemsCard(d, items, itemTable, footer) {
+  const box = h("div", {class: "card grid", style: "gap:12px"});
+  const view = () => box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Line items"),
+    items.length ? h("button", {class: "btn light small", onclick: edit}, "Edit lines") : null), ...[itemTable, footer].filter(Boolean));
+  const edit = () => {
+    const rows = items.map(it => ({it, el: Object.fromEntries(["description", "quantity", "unit_price", "line_total"].map(k =>
+      [k, h("input", {value: it[k] ?? "", "aria-label": `${k.replace("_", " ")} for line ${it.line_no}`, maxlength: k === "description" ? "300" : "30"})]))}));
+    const save = async () => {
+      const changes = rows.map(({it, el}) => { const c = {line_no: it.line_no};
+        Object.entries(el).forEach(([k, input]) => { if ((input.value.trim() || null) !== (it[k] == null ? null : String(it[k]))) c[k] = input.value.trim(); });
+        return c; }).filter(c => Object.keys(c).length > 1);
+      if (!changes.length) return view();
+      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast("Line items saved."); refreshHere(); }
+      catch (e) { toast(e.message); }
+    };
+    box.replaceChildren(h("h2", {}, "Edit line items"),
+      h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {}, "Qty"), h("th", {}, "Unit price"), h("th", {}, "Line total"))),
+        h("tbody", {}, rows.map(({it, el}) => h("tr", {}, h("td", {}, it.line_no), h("td", {}, el.description), h("td", {}, el.quantity), h("td", {}, el.unit_price), h("td", {}, el.line_total)))))),
+      h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
+  };
+  view();
+  return box;
+}
+
+function taxCategoryCard(d, r) {
+  const tc = r.tax_category;
+  if (!tc) return null;
+  const remember = h("input", {type: "checkbox", checked: true});
+  const save = async (value, allLines) => {
+    try {
+      const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked, all_lines: !!allLines}});
+      toast(out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.");
+      refreshHere();
+    } catch (e) { toast(e.message); }
+  };
+  // "Check" on a suggested category: click it to confirm the suggestion is right (same as choosing it).
+  const status = tc.status === "check"
+    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: () => save(tc.category, false),
+        title: "Click to confirm this category is right", "aria-label": "Confirm this tax category"}, "Check")
+    : h("span", {class: "badge " + (tc.status === "uncategorised" ? "warn" : tc.status === "not_applicable" || tc.status === "customer_set" ? "ok" : "info")}, CAT_STATUS[tc.status] || tc.status);
+  return h("div", {class: "card grid", style: "gap:10px"},
+    h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Tax category (suggested)"), status),
+    h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, value => save(value), "Tax category for this invoice"),
+      (r.line_items || []).length > 1 ? h("button", {class: "btn light small", onclick: () => save(tc.category, true),
+        title: "Give every line on this invoice the category above"}, "Apply to all lines") : null,
+      d.supplier_name ? h("label", {class: "small row", style: "gap:6px"}, remember, `Use for future invoices from ${d.supplier_name}`) : null),
+    h("p", {class: "muted small"}, tc.reason || ""),
+    tc.note ? h("p", {class: "small"}, tc.note) : null,
+    h("p", {class: "muted small"}, (ME.tax_categories || {}).disclaimer || tc.disclaimer));
+}
+
+const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["total", "Total"]];
+function folderLine(d) {
+  const sel = h("select", {"aria-label": "Folder for this invoice"}, ...folderOptions(d.folder_id || "", {create: true, what: "invoices"}).filter(Boolean));
+  sel.addEventListener("change", async () => {
+    let target = sel.value;
+    if (target === "__new") { const f = await newFolder("invoices"); if (!f) { sel.value = d.folder_id || ""; return; } target = f.id; }
+    try { const r = await api("/web/api/invoices/move", {method: "POST", json: {ids: [d.id], folder_id: target || null}});
+      toast(r.moved > 1 ? `Moved, with the ${r.moved - 1} other invoice(s) from the same file.` : `Moved to ${target ? folderName(target) : "Unfiled"}.`); route(); }
+    catch (e) { toast(e.message); sel.value = d.folder_id || ""; }
+  });
+  return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "Folder:"), sel);
+}
+
+// "Check" on a line: click once you have looked at it and it turns green; click "Checked" to undo.
+function lineCheck(d, it) {
+  const flagged = (it.fields_needing_review || []).length;
+  if (!flagged && !it.checked) return h("span", {class: "badge ok"}, "Adds up");
+  const mark = async () => {
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: [{line_no: it.line_no, checked: !!flagged}]}});
+      toast(flagged ? `Line ${it.line_no} marked as checked.` : `Line ${it.line_no} needs checking again.`); refreshHere(); }
+    catch (e) { toast(e.message); }
+  };
+  return flagged
+    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: mark,
+        title: "Click when you have checked this line against the invoice", "aria-label": `Mark line ${it.line_no} as checked`}, "Check")
+    : h("button", {type: "button", class: "badge ok", style: "cursor:pointer;border:0", onclick: mark,
+        title: "You checked this line. Click to undo.", "aria-label": `Undo: line ${it.line_no} needs checking again`}, "✓ Checked");
+}
+
+function directionLine(d, sent) {
+  const sel = h("select", {"aria-label": "Is this a bill you received or an invoice you sent?"},
+    h("option", {value: "received"}, "A bill I received (expense)"), h("option", {value: "sent"}, "An invoice I sent (sale)"));
+  sel.value = sent ? "sent" : "received";
+  sel.addEventListener("change", async () => {
+    try { await api(`/web/api/invoices/${d.id}/direction`, {method: "POST", json: {direction: sel.value}});
+      toast(sel.value === "sent" ? "Marked as an invoice you sent." : "Marked as a bill you received."); refreshHere(); }
+    catch (e) { toast(e.message); sel.value = sent ? "sent" : "received"; }
+  });
+  return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "This is:"), sel);
+}
+
+VIEWS.invoice = async id => {
+  const [d] = await Promise.all([api("/web/api/invoices/" + encodeURIComponent(id)), loadFolders()]);
+  const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
+  const money2 = ["subtotal", "tax", "discount", "shipping", "total"];
+  const edits = r.edits || {};
+  const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
+  const sent = r.direction === "sent";
+  const LABELS = sent ? [["supplier_name", "From (your business)"], ["customer_name", "Customer"], ...FIELD_LABELS.slice(1)] : FIELD_LABELS;
+  const checkedMarks = r.checked_fields || {};
+  // A flagged value the customer has looked at: click to mark it as checked (green); click again to undo.
+  const markField = (k, on) => async () => {
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: on ? {checked: [k]} : {unchecked: [k]}});
+      toast(on ? "Marked as checked." : "Marked to check again."); refreshHere(); }
+    catch (e) { toast(e.message); }
+  };
+  const fields = LABELS.map(([k, label]) => {
+    const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
+    const isChecked = !flagged.has(k) && !!checkedMarks[k];
+    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
+      edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null,
+      flagged.has(k) ? h("button", {type: "button", class: "badge warn mark", onclick: markField(k, true),
+        title: "Click when you have checked this value against the invoice", "aria-label": `Mark ${label} as checked`}, "Mark as checked") : null,
+      isChecked ? h("button", {type: "button", class: "badge ok mark", onclick: markField(k, false),
+        title: "You checked this value. Click to undo.", "aria-label": `Undo: ${label} needs checking again`}, "✓ Checked") : null);
+  });
+  // Correct the extracted values (the first reading of each value is kept and shown).
+  const detailsCard = () => {
+    const box = h("div", {class: "card grid", style: "gap:14px"});
+    const view = () => { box.replaceChildren(h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Invoice details"),
+      h("button", {class: "btn light small", onclick: edit}, "Edit")), h("div", {class: "fields"}, fields)); };
+    const edit = () => {
+      const inputs = LABELS.map(([k, label]) => [k, h("input", {value: f[k] ?? "", "aria-label": label,
+        placeholder: k === "invoice_date" ? "YYYY-MM-DD" : k === "currency" ? "e.g. USD" : money2.includes(k) ? "0.00" : "",
+        // A plain text box: the browser's date picker silently turns an invalid date into "" (blank),
+        // which would erase the date (recheck 14). The server checks the date and explains any problem.
+        type: "text", inputmode: k === "invoice_date" ? "numeric" : null, maxlength: k === "currency" ? "3" : k === "invoice_date" ? "10" : "300"})]);
+      const save = async () => {
+        const changed = {};
+        inputs.forEach(([k, el]) => { if ((el.value.trim() || null) !== (f[k] ?? null)) changed[k] = el.value.trim(); });
+        if (!Object.keys(changed).length) return view();
+        try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {fields: changed}}); toast("Saved. Exports now use your corrections."); refreshHere(); }
+        catch (e) { toast(e.message); }
+      };
+      box.replaceChildren(h("h2", {}, "Edit invoice details"),
+        h("div", {class: "grid g2"}, ...inputs.map(([k, el]) => h("label", {class: "f"}, LABELS.find(x => x[0] === k)[1], el))),
+        h("p", {class: "muted small"}, "Leave a box empty if the value is not on the invoice. RAMVORA keeps its first reading so you can always see what changed."),
+        h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
+    };
+    view();
+    return box;
+  };
+  const items = r.line_items || [];
+  const itemTable = items.length ? h("div", {class: "table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, "Tax category"), h("th", {}, ""))),
+    h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—", editedBadge(it.edits && Object.keys(it.edits).length ? {original: Object.entries(it.edits).map(([k, e]) => k + " " + (e.original ?? "nothing")).join(", ")} : null)), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
+      h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
+      h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
+        try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
+        catch (e) { toast(e.message); } }, "Tax category for line " + it.line_no) : "—"),
+      h("td", {}, lineCheck(d, it))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
+  const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
+  const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
+  $("title").textContent = f.supplier_name || d.filename || "Invoice";
+  return [
+    h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoice history"),
+      h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
+        items.length ? h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
+        h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
+        h("button", {class: "btn danger small", onclick: del}, "Delete"))),
+    folderLine(d),
+    directionLine(d, sent),
+    d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
+      `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
+    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
+    originalCard(d),
+    detailsCard(),
+    taxCategoryCard(d, r),
+    warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
+    lineItemsCard(d, items, itemTable, r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
+    h("div", {class: "card"}, h("h2", {}, "About this result"), h("dl", {class: "kv"},
+      h("dt", {}, "File"), h("dd", {}, d.filename || "—"), h("dt", {}, "Pages"), h("dd", {}, d.bundle_count > 1 ? `${pagesLabel(d)} of ${d.file_pages}` : d.pages),
+      h("dt", {}, "Read with"), h("dd", {}, (r.source && r.source.ocr_used) ? "Image reading (OCR)" : "Text in the PDF"),
+      h("dt", {}, "Processed"), h("dd", {}, day(d.completed_at || d.created_at)),
+      h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
+      h("dt", {}, "Original file"), h("dd", {}, d.original ? "Kept, encrypted (" + size(d.original.bytes) + "). Deleted together with this result." : "Not kept"))),
+  ];
+};
+
+function size(n) { n = Number(n || 0); return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+
+// The uploaded invoice, shown next to its result so fields can be checked against it.
+function originalCard(d) {
+  if (!d.original) return h("div", {class: "card"}, h("h2", {}, "Original invoice"),
+    h("p", {class: "muted"}, "The original file was not kept for this result (it was processed before originals were saved, or storage was full)."));
+  const isPdf = d.original.type === "application/pdf";
+  // An invoice from a large file keeps only its own pages; otherwise the original is the whole file.
+  const own = Boolean(d.original_first);
+  const pages = isPdf ? Math.max(1, own ? Number(d.pages) || 1 : Number(d.file_pages || d.pages) || 1) : 1;
+  // For one invoice out of a multi-invoice file, open the preview on its own first page.
+  let page = own ? 1 : Math.min(pages, Math.max(1, Number(d.page_start) || 1));
+  // Arrived here by paging the original from another invoice of the same file: stay on that page.
+  if (ORIGINAL_PAGE && ORIGINAL_PAGE.id === d.id) page = Math.min(pages, Math.max(1, ORIGINAL_PAGE.page));
+  ORIGINAL_PAGE = null;
+  // Where each invoice of this file sits, so the results below always match the page shown.
+  const spots = own ? [] : (d.file_invoices || []);
+  const spotFor = p => spots.find(s => p >= s.page_start && p <= s.page_end);
+  // A large file keeps each invoice's own pages: past its last page, Next opens the file's next invoice.
+  const ownSpots = own ? (d.file_invoices || []).filter(s => s.status === "done") : [];
+  const nextSpot = ownSpots.find(s => s.page_start > (Number(d.page_end) || 0));
+  const prevSpot = [...ownSpots].reverse().find(s => s.page_end < (Number(d.page_start) || 0));
+  const where = () => {
+    if (own) { const i = ownSpots.findIndex(s => s.id === d.id); return i >= 0 && ownSpots.length > 1 ? ` · invoice ${i + 1} of ${ownSpots.length} read` : ""; }
+    const s = spotFor(page);
+    if (!spots.length) return "";
+    if (!s) return " · not part of any invoice found";
+    if (s.status !== "done") return ` · invoice ${s.index} of ${d.bundle_count} (could not be read)`;
+    return ` · invoice ${s.index} of ${d.bundle_count}`;
+  };
+  const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
+  const img = h("img", {class: "original", src: src(), alt: `Original invoice, page ${page}`, loading: "lazy"});
+  const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
+  const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}${where()}`);
+  const go = step => {
+    if (own && step > 0 && page >= pages && nextSpot) { ORIGINAL_PAGE = {id: nextSpot.id, page: 1}; KEEP_SCROLL = true; location.hash = "#invoice/" + nextSpot.id; return; }
+    if (own && step < 0 && page <= 1 && prevSpot) { ORIGINAL_PAGE = {id: prevSpot.id, page: 999}; KEEP_SCROLL = true; location.hash = "#invoice/" + prevSpot.id; return; }
+    page = Math.min(pages, Math.max(1, page + step));
+    const s = spotFor(page);
+    if (s && s.id !== d.id && s.status === "done") {   // another invoice's page: show its results
+      ORIGINAL_PAGE = {id: s.id, page}; KEEP_SCROLL = true; location.hash = "#invoice/" + s.id; return;
+    }
+    img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}${where()}`;
+  };
+  return h("div", {class: "card grid", style: "gap:12px"},
+    h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Original invoice"),
+      h("div", {class: "row"}, open,
+        h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/original`).catch(e => toast(e.message))}, "Download original"))),
+    h("div", {class: "original-wrap"}, img),
+    pages > 1 || nextSpot || prevSpot ? h("div", {class: "row", style: "justify-content:center"},
+      h("button", {class: "btn light small", onclick: () => go(-1)}, "← Previous"), label,
+      h("button", {class: "btn light small", onclick: () => go(1)}, "Next →")) : null,
+    h("p", {class: "muted small"}, "Only you can see this file. It is stored encrypted and deleted with this result on " + day(d.expires_at) + "."));
+}
+
+// ---- Bank statements (switched off unless BANK_STATEMENTS=on). What is read is saved (encrypted, never the
+// PDF) in the customer's folders, like invoices, so it can be opened, corrected and exported later.
+let STATEMENT = null, ST_FOLDER = "";
+const ST_KEY = "ramvora.stmt";
+function stSaved() { try { return JSON.parse(localStorage.getItem(ST_KEY) || "{}") || {}; } catch (e) { return {}; } }
+function stSave(v) { try { localStorage.setItem(ST_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
+function dayFirstBrowser() { try { const p = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type); return p.indexOf("day") < p.indexOf("month"); } catch (e) { return false; } }
+function stCheckBadge(d) {
+  if (d.balance_matches === true) return h("span", {class: "badge ok"}, "Totals add up");
+  if (d.balance_matches === false) return h("span", {class: "badge warn"}, "Totals off");
+  return h("span", {class: "badge info"}, "Not checked");
+}
+// Long statements read in the background: one line each with a progress bar, refreshed while any is running.
+let ST_WATCH = null, ST_JOBS_TIMER = null;
+const ST_JOBS_BOX = h("div", {class: "grid", style: "gap:8px"});
+function stJobRow(j) {
+  const pct = j.pages_total ? Math.round(100 * j.pages_done / j.pages_total) : 0;
+  const what = j.status === "queued" ? "Waiting its turn…" : j.status === "reading" ? `Reading page ${fmt(j.pages_done)} of ${fmt(j.pages_total)} (${pct}%)`
+    : j.status === "done" ? "Done" : j.status === "cancelled" ? "Stopped. No pages were charged." : (j.error || "Could not be read.");
+  return h("div", {class: "st-job", style: "border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px"},
+    h("div", {class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:wrap"},
+      h("strong", {style: "overflow-wrap:anywhere"}, j.filename || "Statement"),
+      j.status === "done" && j.statement_id ? h("a", {class: "btn light small", href: "#statements/" + j.statement_id}, "Open")
+        : (j.status === "queued" || j.status === "reading") ? h("button", {class: "btn light small", onclick: async () => {
+            try { await api(`/web/api/statements/jobs/${j.id}/cancel`, {method: "POST"}); refreshStJobs(); } catch (e) { toast(e.message); } }}, "Stop") : null),
+    (j.status === "queued" || j.status === "reading") ? h("div", {class: "meter"}, h("span", {style: `width:${pct}%`})) : null,
+    h("span", {class: "small " + (j.status === "failed" ? "" : "muted"), style: j.status === "failed" ? "color:var(--bad)" : ""}, what));
+}
+async function refreshStJobs() {
+  clearTimeout(ST_JOBS_TIMER);
+  let data; try { data = await api("/web/api/statements/jobs"); } catch (e) { return; }
+  const items = data.items || [];
+  ST_JOBS_BOX.replaceChildren(...(items.length ? [h("h3", {style: "margin:6px 0 0"}, "Long statements"), ...items.slice(0, 5).map(stJobRow)] : []));
+  const watched = ST_WATCH && items.find(j => j.id === ST_WATCH);
+  if (watched && watched.status === "done") {
+    ST_WATCH = null; await loadMe(); toast(`${watched.filename} is ready.`);
+    if ((location.hash.slice(1) || "") === "statements" && watched.statement_id) { location.hash = "#statements/" + watched.statement_id; return; }
+  }
+  if (items.some(j => j.status === "queued" || j.status === "reading")) ST_JOBS_TIMER = setTimeout(refreshStJobs, 1500);
+}
+VIEWS.statements = async (arg) => {
+  if (!stOn()) return h("div", {class: "card"}, h("h2", {}, "Bank statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
+  await loadFolders();
+  if (arg) return savedStatementView(arg);
+  if (ST_FOLDER && ST_FOLDER !== "unfiled" && !FOLDERS.items.some(f => f.id === ST_FOLDER && accepts(f, "statements"))) ST_FOLDER = "";
+  const input = h("input", {type: "file", accept: ".pdf,application/pdf", id: "statement-file"});
+  const status = h("p", {class: "muted small"});
+  const bar = h("div", {class: "meter hidden", style: "max-width:420px"}, h("span", {style: "width:0%"}));
+  const setBar = pct => { bar.classList.remove("hidden"); bar.firstChild.style.width = pct + "%"; };
+  input.addEventListener("change", async () => {
+    const f = input.files[0]; if (!f) return;
+    input.disabled = true; status.textContent = `Uploading ${f.name}… 0%`; setBar(0);
+    const fd = new FormData(); fd.append("file", f); if (STATEMENT_FOLDER) fd.append("folder_id", STATEMENT_FOLDER);
+    try {
+      const st = await apiUpload("/web/api/statements/read", fd, pct => {
+        setBar(pct); status.textContent = pct < 100 ? `Uploading ${f.name}… ${pct}%` : `Reading ${f.name}…`; });
+      bar.classList.add("hidden");
+      if (st.job) {
+        // A long statement: read in the background. Progress is in "Long statements" below; you can keep working.
+        status.textContent = `${f.name} (${fmt(st.job.pages_total)} pages) is being read in the background. You can keep working; it opens here when it's done.`;
+        ST_WATCH = st.job.id; refreshStJobs(); return;
+      }
+      status.textContent = ""; await loadMe();
+      if (st.saved && st.id) { location.hash = "#statements/" + st.id; return; }
+      STATEMENT = st; STATEMENT.rows = st.transactions.map(t => ({...t})); route();
+    }
+    catch (e) { bar.classList.add("hidden"); status.textContent = e.message; }
+    finally { input.disabled = false; input.value = ""; }
+  });
+  const upload = h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Read a bank statement"),
+    h("p", {class: "muted"}, "Upload a statement PDF (the one your bank emails or lets you download works best; scanned statements are read too, less reliably). RAMVORA lists every transaction, checks the totals against the opening and closing balance, and makes files for Excel and QuickBooks."),
+    h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")),
+    h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), bar, status,
+    ST_JOBS_BOX,
+    h("p", {class: "muted small"}, `Each page is counted against your monthly pages (a 3-page statement uses 3 pages). What is read is saved in your account, encrypted, for ${ME.storage.retention_days} days (the PDF itself is not kept). You can delete it at any time.`));
+  refreshStJobs();
+  // Saved statements in the chosen folder.
+  const data = await api("/web/api/statements?" + new URLSearchParams({folder: ST_FOLDER, limit: 200}));
+  const sel = new Set(), bulk = [];
+  const label = h("span", {class: "muted small"}, "Select statements to move or delete");
+  const upd = () => { label.textContent = sel.size ? `${sel.size} selected` : "Select statements to move or delete"; bulk.forEach(b => b.disabled = !sel.size); };
+  const moveSel = h("select", {"aria-label": "Move selected statements to folder", disabled: true}, h("option", {value: "__pick"}, "Move to folder…"),
+    ...folderOptions("__none", {create: true, what: "statements"}));
+  bulk.push(moveSel);
+  moveSel.addEventListener("change", async () => {
+    let target = moveSel.value; if (target === "__pick") return;
+    if (target === "__new") { const f = await newFolder("statements"); if (!f) { moveSel.value = "__pick"; return; } target = f.id; }
+    try { const d = await api("/web/api/statements/move", {method: "POST", json: {ids: [...sel], folder_id: target || null}}); toast(`${d.moved} moved to ${target ? folderName(target) : "Unfiled"}.`); route(); }
+    catch (e) { toast(e.message); moveSel.value = "__pick"; }
+  });
+  const del = h("button", {class: "btn danger small", disabled: true, onclick: async () => {
+    if (!confirmBox(`Delete ${sel.size} saved statement(s)? This can't be undone.`)) return;
+    try { const d = await api("/web/api/statements/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } }}, "Delete");
+  bulk.push(del);
+  const showFolder = !ST_FOLDER && FOLDERS.items.length > 0;
+  const all = h("input", {type: "checkbox", "aria-label": "Select all statements"}); const boxes = [];
+  all.addEventListener("change", () => { boxes.forEach(([b, id]) => { b.checked = all.checked; all.checked ? sel.add(id) : sel.delete(id); }); upd(); });
+  const rows = data.items.map(d => {
+    const b = h("input", {type: "checkbox", "aria-label": "Select " + (d.filename || "statement")}); b.addEventListener("change", () => { b.checked ? sel.add(d.id) : sel.delete(d.id); upd(); }); boxes.push([b, d.id]);
+    return h("tr", {}, h("td", {}, b),
+      h("td", {}, h("a", {class: "rowlink", href: "#statements/" + d.id}, d.filename || "Statement"), h("div", {class: "muted small"}, d.document_type === "credit_card_statement" ? "Credit card" : "Bank account")),
+      showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
+      h("td", {class: "small"}, d.period_start ? `${day(d.period_start)} – ${day(d.period_end)}` : "—"),
+      h("td", {class: "num"}, fmt(d.transaction_count)), h("td", {}, stCheckBadge(d)),
+      h("td", {class: "muted small"}, day(d.created_at)), h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days"));
+  });
+  const table = data.items.length ? h("div", {class: "table-wrap"}, h("table", {},
+    h("thead", {}, h("tr", {}, h("th", {}, all), h("th", {}, "Statement"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Period"), h("th", {class: "num"}, "Transactions"), h("th", {}, "Check"), h("th", {}, "Saved"), h("th", {}, "Deleted"))),
+    h("tbody", {}, rows)))
+    : h("div", {class: "empty"}, ST_FOLDER ? "No saved statements in this folder yet. Choose it under \"Save to folder\" above, then upload." : "No saved statements yet. Upload one above.");
+  const list = h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Saved statements"),
+    h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, label), h("div", {class: "bulk"}, moveSel, del)),
+    table, h("span", {class: "muted small"}, `${fmt(data.total)} statement${data.total === 1 ? "" : "s"} · deleted automatically ${ME.storage.retention_days} days after reading`));
+  const box = h("div", {class: "grid", style: "gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)"},
+    upload, ...(STATEMENT ? statementResult() : []),
+    foldersCard({what: "statements", current: ST_FOLDER, pick: v => { ST_FOLDER = v; route(); },
+                 exportControl: h("button", {class: "btn light small", onclick: () => statementFolderDialog(ST_FOLDER, data.total)}, "Export this folder…")}),
+    list);
+  return box;
+};
+async function savedStatementView(id) {
+  const d = await api("/web/api/statements/" + encodeURIComponent(id));
+  STATEMENT = {...d.statement, id: d.id, folder_id: d.folder_id, expires_at: d.expires_at};
+  STATEMENT.rows = (STATEMENT.transactions || []).map(t => ({...t}));
+  const fsel = h("select", {"aria-label": "Folder for this statement"}, ...folderOptions(d.folder_id || "", {create: true, what: "statements"}).filter(Boolean));
+  fsel.addEventListener("change", async () => {
+    let target = fsel.value;
+    if (target === "__new") { const f = await newFolder("statements"); if (!f) { fsel.value = d.folder_id || ""; return; } target = f.id; }
+    try { await api("/web/api/statements/move", {method: "POST", json: {ids: [d.id], folder_id: target || null}}); toast(`Moved to ${target ? folderName(target) : "Unfiled"}.`); route(); }
+    catch (e) { toast(e.message); fsel.value = d.folder_id || ""; }
+  });
+  const bar = h("div", {class: "card row", style: "justify-content:space-between;gap:10px;flex-wrap:wrap"},
+    h("a", {class: "btn light small", href: "#statements"}, "← All statements"),
+    h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "Folder:"), fsel),
+    h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "Deleted automatically on " + day(d.expires_at)),
+      h("button", {class: "btn danger small", onclick: async () => { if (!confirmBox("Delete this saved statement? This can't be undone.")) return;
+        try { await api("/web/api/statements/delete", {method: "POST", json: {ids: [d.id]}}); STATEMENT = null; toast("Statement deleted."); location.hash = "#statements"; } catch (e) { toast(e.message); } }}, "Delete")));
+  const view = h("div", {class: "grid", style: "gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)"}, bar, ...statementResult());
+  STATEMENT = null;   // the list page does not show it again; it is saved
+  return view;
+}
+// "Export this folder": every saved statement in it as one ZIP, a file per statement.
+function statementFolderDialog(folder, count) {
+  const saved = stSaved();
+  const radio = (value, label, hint) => h("label", {class: "opt"}, h("input", {type: "radio", name: "stf-target", value, checked: (saved.target || "excel") === value}),
+    h("span", {}, h("strong", {}, label), h("span", {class: "muted small", style: "display:block"}, hint)));
+  const targets = h("fieldset", {}, h("legend", {}, "Download for"),
+    radio("excel", "Excel / spreadsheet", "A .CSV per statement, plus one spreadsheet with every statement"),
+    radio("online", "QuickBooks Online", "A .CSV per statement: upload each into its own account"),
+    radio("desktop", "QuickBooks Desktop", "An .IIF per statement: bank statements to the bank account, card statements to the card account"));
+  const dateFmt = h("select", {"aria-label": "Dates in the files"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
+  dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
+  const inp = (ph, label, v) => h("input", {type: "text", maxlength: "100", placeholder: ph, value: v || "", "aria-label": label});
+  const bank = inp("Checking", "Bank account name in QuickBooks", saved.bank_account), card = inp("Credit Card", "Credit card account name in QuickBooks", saved.card_account);
+  const outA = inp("Uncategorized Expense", "Account for money out", saved.out_account), inA = inp("Uncategorized Income", "Account for money in", saved.in_account);
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
+  const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
+    h("span", {class: "small"}, "Bank account name"), bank, h("span", {class: "small"}, "Credit card account name"), card,
+    h("span", {class: "small"}, "Money out goes to"), outA, h("span", {class: "small"}, "Money in goes to"), inA),
+    h("label", {class: "opt"}, useCats, h("span", {}, h("strong", {}, "Book each transaction to its category"),
+      h("span", {class: "muted small", style: "display:block"}, "Transfers, loans, refunds and uncategorised rows use the two accounts above."))));
+  const sync = () => desk.classList.toggle("hidden", targets.querySelector("input:checked").value !== "desktop");
+  targets.addEventListener("change", sync);
+  const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "Export this folder"});
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  const go = h("button", {class: "btn primary", disabled: !count}, count ? `Download ${count} statement${count === 1 ? "" : "s"} (ZIP)` : "Nothing to download");
+  go.addEventListener("click", async () => {
+    const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, bank_account: bank.value.trim(),
+                    card_account: card.value.trim(), out_account: outA.value.trim(), in_account: inA.value.trim(), use_categories: useCats.checked};
+    stSave({...saved, ...choice}); go.disabled = true;
+    try { await download("/web/api/statements/export-folder", {method: "POST", json: {folder, ...choice}}); toast("Folder downloaded."); close(); }
+    catch (e) { toast(e.message); go.disabled = false; }
+  });
+  overlay.append(h("div", {class: "qb-box"}, h("h2", {}, `Export "${folder === "unfiled" ? "Unfiled" : folderName(folder)}"`),
+    h("p", {class: "muted small", style: "margin:0"}, "Every saved statement in this folder, with your corrections, in one ZIP file."),
+    targets, h("fieldset", {}, h("legend", {}, "Dates in the files"), dateFmt), desk,
+    h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: close}, "Cancel"), go)));
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay); sync();
+}
+// Suggested category per transaction (same idea as invoices): expenses first, then money that is not an expense.
+function stCatOptions(current) {
+  const items = (ME.tax_categories || {}).transactions || [];
+  const opt = c => h("option", {value: c.id, selected: c.id === current ? true : null}, c.name);
+  const own = ownCatsFor(current);
+  return [h("optgroup", {label: "Business expenses"}, ...items.filter(c => c.group === "expense").map(opt)),
+    h("optgroup", {label: "Not an expense"}, ...items.filter(c => c.group !== "expense").map(opt)),
+    own.length ? h("optgroup", {label: "Your categories"}, ...own.map(opt)) : null,
+    h("option", {value: ADD_OWN}, "+ Add your own category…")].filter(Boolean);
+}
+function stCatSelect(r, label) {
+  return h("select", {"aria-label": label, class: "st-cat", title: r.category_reason || null}, ...stCatOptions(r.category));
+}
+function stCatInfo(id) { return (((ME.tax_categories || {}).transactions) || []).find(x => x.id === id) || ownCat(id) || null; }
+function stCatName(id) { const c = stCatInfo(id); return c ? c.name : "Uncategorised"; }
+const ST_CAT_FIELDS = r => ({category: r.category || null, category_status: r.category_status || null, category_reason: r.category_reason || null});
+function stTotals(rows) {
+  let tin = 0, tout = 0; rows.forEach(r => { tin += Number(r.money_in || 0); tout += Number(r.money_out || 0); });
+  return {tin: Math.round(tin * 100) / 100, tout: Math.round(tout * 100) / 100};
+}
+function statementResult() {
+  const s = STATEMENT, cur = s.currency || "";
+  const summary = h("div", {class: "card"});
+  const paintSummary = () => {
+    const t = stTotals(s.rows);
+    const open = s.opening_balance != null ? Number(s.opening_balance) : null, close = s.closing_balance != null ? Number(s.closing_balance) : null;
+    const card = s.document_type === "credit_card_statement";   // the balance is money owed
+    let diff = open != null && close != null ? Math.round(((card ? open + t.tout - t.tin : open + t.tin - t.tout) - close) * 100) / 100 : null;
+    // No balances, but the statement prints its own money out / money in totals: check against those.
+    const pt = diff === null ? s.printed_totals : null;
+    if (pt) diff = Math.round((Math.abs(t.tout - Number(pt.money_out)) + Math.abs(t.tin - Number(pt.money_in))) * 100) / 100;
+    const flagged = s.rows.filter(r => r.needs_review).length;
+    summary.replaceChildren(h("h2", {}, s.filename || "Statement"),
+      h("dl", {class: "kv"},
+        h("dt", {}, "Period"), h("dd", {}, s.period_start ? `${day(s.period_start)} – ${day(s.period_end)}` : "—"),
+        h("dt", {}, "Opening balance"), h("dd", {}, money(s.opening_balance, cur)),
+        h("dt", {}, "Money in"), h("dd", {}, money(t.tin, cur)),
+        h("dt", {}, "Money out"), h("dd", {}, money(t.tout, cur)),
+        h("dt", {}, "Closing balance"), h("dd", {}, money(s.closing_balance, cur), s.closing_balance_source === "last row" ? h("span", {class: "muted small"}, " (from the last row)") : null),
+        h("dt", {}, "Transactions"), h("dd", {}, `${s.rows.length}` + (flagged ? ` · ${flagged} to check` : ""))),
+      diff === null ? h("div", {class: "banner warn"}, "The opening or closing balance was not found, so the totals could not be checked. Compare them with the statement.")
+        : pt ? (diff === 0 ? h("div", {class: "banner ok"}, `The totals add up: money out ${money(pt.money_out, cur)} and money in ${money(pt.money_in, cur)} match the totals printed on the statement. (It shows no opening or closing balance.)`)
+              : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(diff, cur)}. `), `The statement's printed totals are money out ${money(pt.money_out, cur)} and money in ${money(pt.money_in, cur)}. Check the highlighted rows against the statement and correct them below.`)))
+        : diff === 0 ? h("div", {class: "banner ok"}, card ? "The totals add up: previous balance + money out (purchases) − money in (payments) = new balance."
+                                                          : "The totals add up: opening balance + money in − money out = closing balance.")
+        : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
+      ...(s.warnings || []).filter(w => !/off by|not found, so/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
+  };
+  // On a saved statement every correction is kept (saved a moment after the last change).
+  const saveState = h("span", {class: "muted small"}, s.id ? "Corrections are saved automatically." : "");
+  let saveTimer = null;
+  const persist = () => { if (!s.id) return; clearTimeout(saveTimer); saveState.textContent = "Saving…";
+    saveTimer = setTimeout(async () => {
+      try { await api(`/web/api/statements/${s.id}/rows`, {method: "POST", json: {rows: s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, needs_review: !!r.needs_review, ...ST_CAT_FIELDS(r)}))}});
+        saveState.textContent = "All corrections saved."; }
+      catch (e) { saveState.textContent = "Not saved: " + e.message; }
+    }, 600); };
+  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; r.needs_review = false; i.closest("tr").classList.remove("flag"); paintSummary(); paintCats(); persist(); }); return i; };
+  // Category per row. A choice is kept, rows with the same payee follow, and it is remembered for next time.
+  const catSels = [], catNotes = [];
+  // "Check" (please confirm) shows as an amber outline with the reason written underneath, not only on hover.
+  const markCat = (sel, r, i) => { const unsure = r.category_status === "check" || r.category_status === "uncategorised";
+    sel.style.borderColor = unsure ? "#D99A1E" : ""; sel.style.background = unsure ? "#FFF8EA" : "";
+    sel.title = (unsure ? "Please check: " : "") + (r.category_reason || "");
+    const note = catNotes[i]; if (!note) return;
+    const info = stCatInfo(r.category || "uncategorised"), line = info && info.schedule_c_line !== "-" ? `Schedule C line ${info.schedule_c_line}` : "";
+    note.replaceChildren(...[line ? h("span", {}, line) : null,
+      unsure ? h("span", {class: "st-check"}, (line ? " · " : "") + "Please check: " + (r.category_reason || "choose a category.")) : null].filter(Boolean)); };
+  const repaintCats = () => s.rows.forEach((r, i) => { const sel = catSels[i]; if (!sel) return; const v = r.category || "uncategorised";
+    if (![...sel.options].some(o => o.value === v) || (ownCats().length && !sel.querySelector('optgroup[label="Your categories"]'))) sel.replaceChildren(...stCatOptions(v));
+    sel.value = v; markCat(sel, r, i); });
+  const catCell = (r, i) => {
+    const sel = stCatSelect(r, "Category, row " + (i + 1)); catSels[i] = sel;
+    catNotes[i] = h("div", {class: "st-catnote small muted"}); markCat(sel, r, i);
+    sel.addEventListener("change", async () => {
+      if (sel.value === ADD_OWN) {
+        const c = await addOwnCategory();
+        if (!c) { sel.value = r.category || "uncategorised"; return; }
+        sel.replaceChildren(...stCatOptions(c.id)); sel.value = c.id;
+      }
+      r.category = sel.value; r.category_status = "customer_set"; r.category_reason = "You chose this category.";
+      if (!s.id) { repaintCats(); paintCats(); return; }
+      try {
+        const d = await api(`/web/api/statements/${s.id}/category`, {method: "POST", json: {row: i, category: sel.value}});
+        (d.statement.transactions || []).forEach((t, j) => { if (s.rows[j]) Object.assign(s.rows[j], ST_CAT_FIELDS(t)); });
+        toast(d.also_changed ? `Saved. ${d.also_changed} other row${d.also_changed === 1 ? "" : "s"} with the same payee changed too.` : (d.remembered ? "Saved. RAMVORA will remember this payee." : "Saved."));
+      } catch (e) { toast(e.message); }
+      repaintCats(); paintCats();
+    });
+    return h("div", {}, sel, catNotes[i]);
+  };
+  const table = h("div", {class: "card st-tbl-card", style: "overflow:auto"}, h("h2", {}, "Transactions"),
+    h("p", {class: "muted small"}, "Highlighted rows need a look. Fix any value here before downloading; the files use what you see. ", saveState),
+    h("p", {class: "muted small"}, "Each transaction has a suggested category; an amber one means please confirm it. Change one and RAMVORA remembers it for that payee. ",
+      h("br"), "Not an expense: ", h("strong", {}, "Transfer"), " = money moved between your own accounts (including paying your credit card); ",
+      h("strong", {}, "Owner draw"), " = money you took for yourself; ", h("strong", {}, "Owner money in"),
+      " = your own money put into the business (for example a paycheck from a job). None of these go on Schedule C. ", (ME.tax_categories || {}).disclaimer || ""),
+    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["Date", "Description", "Money out", "Money in", "Balance", "Category", ""].map(x => h("th", {}, x)))),
+      h("tbody", {}, ...s.rows.map((r, i) => h("tr", {class: r.needs_review ? "flag" : null, title: (r.notes || []).join("; ") || null},
+        h("td", {}, cell(r, "date", {type: "date", "aria-label": "Date, row " + (i + 1), style: "width:136px"})),
+        h("td", {}, cell(r, "description", {"aria-label": "Description, row " + (i + 1), style: "min-width:160px"})),
+        h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:86px"})),
+        h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:86px"})),
+        h("td", {class: "num small"}, r.balance != null ? money(r.balance) : "—"),
+        h("td", {}, catCell(r, i)),
+        h("td", {}, r.needs_review ? h("span", {class: "badge warn", title: (r.notes || []).join("; ")}, "Check") : null))))));
+  // Totals by category
+  const cats = h("div", {class: "card", style: "overflow:auto"});
+  const paintCats = () => {
+    const by = {};
+    s.rows.forEach(r => { const k = r.category || "uncategorised"; const t = by[k] || (by[k] = {out: 0, in: 0, n: 0}); t.out += Number(r.money_out || 0); t.in += Number(r.money_in || 0); t.n++; });
+    const keys = Object.keys(by).sort((a, b) => (by[b].out + by[b].in) - (by[a].out + by[a].in));
+    cats.replaceChildren(h("h2", {}, "By category"),
+      h("table", {class: "tbl"}, h("thead", {}, h("tr", {}, ...["Category", "Transactions", "Money out", "Money in"].map(x => h("th", {}, x)))),
+        h("tbody", {}, ...keys.map(k => h("tr", {}, h("td", {}, stCatName(k)), h("td", {class: "num"}, String(by[k].n)),
+          h("td", {class: "num"}, by[k].out ? money(Math.round(by[k].out * 100) / 100, cur) : "—"),
+          h("td", {class: "num"}, by[k].in ? money(Math.round(by[k].in * 100) / 100, cur) : "—"))))));
+  };
+  // Downloads
+  const saved = stSaved();
+  const radio = (value, label, hint) => h("label", {class: "opt"}, h("input", {type: "radio", name: "st-target", value, checked: (saved.target || "excel") === value}),
+    h("span", {}, h("strong", {}, label), h("span", {class: "muted small", style: "display:block"}, hint)));
+  const targets = h("fieldset", {}, h("legend", {}, "Download for"),
+    radio("excel", "Excel / spreadsheet", "A .CSV file: date, description, money out, money in, balance, category"),
+    radio("online", "QuickBooks Online", "Transactions > Bank transactions > Upload from file"),
+    radio("desktop", "QuickBooks Desktop", "An .IIF file: File > Utilities > Import > IIF Files"));
+  const dateFmt = h("select", {"aria-label": "Dates in the file"}, h("option", {value: "mdy"}, "Month first: 11/18/2026 (USA)"), h("option", {value: "dmy"}, "Day first: 18/11/2026 (UK, Canada, Europe and most other countries)"));
+  dateFmt.value = saved.date_format || (dayFirstBrowser() ? "dmy" : "mdy");
+  const acctType = h("select", {"aria-label": "Account type"}, h("option", {value: "bank"}, "Bank account"), h("option", {value: "credit_card"}, "Credit card"));
+  acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank";   // follows the statement read
+  const acctHint = () => { acct.placeholder = acctType.value === "credit_card" ? "Credit Card" : "Checking"; };
+
+  const acct = h("input", {type: "text", maxlength: "100", placeholder: "Checking", value: saved.account || "", "aria-label": "Account name in QuickBooks"});
+  acctType.addEventListener("change", acctHint); acctHint();   // the example name follows the account type
+  const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
+  const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
+  const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
+    h("span", {class: "small"}, "Statement is for"), acctType, h("span", {class: "small"}, "Its name in QuickBooks"), acct,
+    h("span", {class: "small"}, "Money out goes to"), outAcct, h("span", {class: "small"}, "Money in goes to"), inAcct),
+    h("label", {class: "opt"}, useCats, h("span", {}, h("strong", {}, "Book each transaction to its category"),
+      h("span", {class: "muted small", style: "display:block"}, "For example Utilities or Meals. QuickBooks adds any of these accounts it doesn't have yet. Transfers, loans, refunds and uncategorised rows use the two accounts above."))),
+    h("p", {class: "muted small"}, "Use exact QuickBooks names. Back up your company file first, or try a sample company."));
+  const sync = () => desk.classList.toggle("hidden", targets.querySelector("input:checked").value !== "desktop");
+  targets.addEventListener("change", sync);
+  const go = h("button", {class: "btn primary"}, "Download");
+  go.addEventListener("click", async () => {
+    const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, account_type: acctType.value,
+                    account: acct.value.trim(), out_account: outAcct.value.trim(), in_account: inAcct.value.trim(), use_categories: useCats.checked};
+    stSave(choice); go.disabled = true;
+    const rows = s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, ...ST_CAT_FIELDS(r)}));
+    try { await download("/web/api/statements/export", {method: "POST", json: {rows, filename: s.filename || "statement", ...choice}}); toast("File downloaded."); }
+    catch (e) { toast(e.message); } finally { go.disabled = false; }
+  });
+  const dl = h("div", {class: "card grid st-dl", style: "gap:12px"}, h("h2", {}, "Download"), targets,
+    h("fieldset", {}, h("legend", {}, "Dates in the file"), dateFmt, h("p", {class: "muted small"}, "Match the computer where the file will be opened: look at the date in the corner of its screen.")),
+    desk, h("div", {class: "row", style: "justify-content:flex-end"}, go));
+  paintSummary(); paintCats(); sync();
+  return [summary, table, cats, dl];
+}
+
+// The customer's own categories: add one, or remove a saved one from the menus (rows that use it keep it).
+function ownCategoriesCard() {
+  const box = h("div", {class: "card grid", style: "gap:10px"});
+  const paint = () => {
+    const saved = ownCats().filter(c => c.saved);
+    box.replaceChildren(h("h2", {}, "Your categories"),
+      h("p", {class: "muted small"}, "Categories you added yourself. Saved ones appear in the category menus for invoices and bank statements. Removing one only takes it out of the menus; invoices and transactions that already use it keep it."),
+      saved.length ? h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Counts as"), h("th", {}, ""))),
+        h("tbody", {}, ...saved.map(c => h("tr", {}, h("td", {}, c.name), h("td", {class: "small"}, lineLabel(c.schedule_c_line)),
+          h("td", {}, h("button", {class: "btn light small", "aria-label": "Remove " + c.name, onclick: async () => {
+            try { const out = await api(`/web/api/categories/${c.id}/saved`, {method: "POST", json: {saved: false}}); ME.tax_categories.custom = out.custom; toast(`"${c.name}" removed from your menus.`); paint(); }
+            catch (e) { toast(e.message); } }}, "Remove"))))))) : h("p", {class: "muted"}, "You haven't saved any categories yet."),
+      h("div", {}, h("button", {class: "btn light small", onclick: async () => { if (await addOwnCategory()) paint(); }}, "+ Add your own category")));
+  };
+  paint();
+  return box;
+}
+VIEWS.account = async () => {
+  const name = h("input", {value: ME.user.name || "", maxlength: "100", autocomplete: "name"});
+  const cur = h("input", {type: "password", autocomplete: "current-password"}), nw = h("input", {type: "password", autocomplete: "new-password", minlength: "10"});
+  const pw = h("input", {type: "password", autocomplete: "current-password"}), conf = h("input", {placeholder: "Type DELETE"});
+  return [
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Profile"),
+        h("dl", {class: "kv"}, h("dt", {}, "Email"), h("dd", {}, ME.user.email, " ", h("span", {class: "badge ok"}, "Verified")), h("dt", {}, "Member since"), h("dd", {}, day(ME.user.created_at))),
+        h("label", {class: "f"}, "Name", name),
+        h("div", {}, h("button", {class: "btn", onclick: async () => { await api("/web/api/profile", {method: "POST", json: {name: name.value}}); await loadMe(); toast("Saved."); }}, "Save"))),
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Change password"),
+        h("label", {class: "f"}, "Current password", cur), h("label", {class: "f"}, "New password (at least 10 characters)", nw),
+        h("div", {}, h("button", {class: "btn", onclick: async () => { try { const d = await api("/web/api/password/change", {method: "POST", json: {current_password: cur.value, new_password: nw.value}}); CSRF = d.csrf; cur.value = nw.value = ""; toast("Password changed. Other devices were signed out."); } catch (e) { toast(e.message); } }}, "Change password")))),
+    ownCategoriesCard(),
+    h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your data"),
+      h("p", {class: "muted"}, "Your invoices and their extracted results are saved encrypted so you can look at them again. Only your account can see them. Every invoice and result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
+      h("div", {}, h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Delete ALL saved invoice results now? This can't be undone.")) return; const d = await api("/web/api/invoices/delete", {method: "POST", json: {all: true}}); toast(d.deleted + " results deleted."); }}, "Delete all saved results"))),
+    h("div", {class: "card grid", style: "gap:12px;border-color:#F3C4BE"}, h("h2", {}, "Delete account"),
+      h("p", {class: "muted"}, "Cancels any subscription and permanently deletes your account, API key, usage and saved results. Stripe keeps payment records as the law requires."),
+      h("div", {class: "grid g2"}, h("label", {class: "f"}, "Your password", pw), h("label", {class: "f"}, "Type DELETE to confirm", conf)),
+      h("div", {}, h("button", {class: "btn danger", onclick: async () => { try { await api("/web/api/account/delete", {method: "POST", json: {password: pw.value, confirm: conf.value.trim()}}); location.href = "/?deleted=1"; } catch (e) { toast(e.message); } }}, "Delete my account"))),
+  ];
+};
+
+async function openPortal() { try { location.href = (await api("/web/api/billing/portal", {method: "POST"})).portal_url; } catch (e) { toast(e.message); } }
+let PLAN_CHANGE_BUSY = false;
+async function changePlan(planId) {
+  // One request at a time: a double-click must never send two plan changes.
+  if (PLAN_CHANGE_BUSY) return;
+  PLAN_CHANGE_BUSY = true;
+  document.querySelectorAll(".plans button").forEach(b => { b.disabled = true; });
+  setTimeout(() => { PLAN_CHANGE_BUSY = false; document.querySelectorAll(".plans button").forEach(b => { b.disabled = false; }); }, 6000);
+  try {
+    const d = ME.account.has_subscription ? await api("/web/api/billing/change-plan", {method: "POST", json: {plan: planId}}) : await api("/web/api/billing/checkout", {method: "POST", json: {plan: planId}});
+    try { localStorage.removeItem("rv-plan"); } catch (_) {}
+    if (d.checkout_url) { location.href = d.checkout_url; return; }
+    if (d.action === "portal") { toast(d.message); return openPortal(); }
+    toast(d.message || "Plan updated."); setTimeout(async () => { await loadMe(); route(); }, d.action === "scheduled" ? 1500 : 4000);
+  } catch (e) { toast(e.message); }
+}
+
+async function keepPlan() {
+  try { const d = await api("/web/api/billing/keep-plan", {method: "POST"}); toast(d.message); setTimeout(route, 1200); }
+  catch (e) { toast(e.message); }
+}
+
+VIEWS.billing = async () => {
+  const hist = await api("/web/api/billing/history");
+  const plans = ME.plans.map(p => {
+    const current = p.id === ME.account.plan.id;
+    let action;
+    if (current) action = hist.scheduled_change
+      ? h("button", {class: "btn light small", onclick: () => keepPlan()}, "Keep this plan")
+      : h("span", {class: "badge info"}, "Current plan");
+    else if (hist.scheduled_change && hist.scheduled_change.plan === p.id) action = h("span", {class: "badge warn"}, "Starts " + day(hist.scheduled_change.effective_at));
+    else if (p.free) action = ME.account.has_subscription ? h("button", {class: "btn light small", onclick: openPortal}, "Cancel to Free") : null;
+    else if (!p.available) action = h("span", {class: "muted small"}, "Coming soon");
+    else action = h("button", {class: "btn primary small", onclick: () => changePlan(p.id)}, (ME.account.plan.monthly_quota || 0) < p.monthly_quota ? "Upgrade" : "Switch");
+    return h("div", {class: "plan" + (current ? " cur" : "")}, h("strong", {}, p.name),
+      h("div", {class: "p"}, p.free ? "Free" : "$" + p.price_usd_month, p.free ? null : h("small", {}, "/month")),
+      h("span", {class: "muted small"}, fmt(p.monthly_quota) + " pages a month"), h("div", {style: "margin-top:6px"}, action));
+  });
+  return [
+    holdBanner(),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your plan"),
+        h("dl", {class: "kv"}, h("dt", {}, "Plan"), h("dd", {}, ME.account.plan.name), h("dt", {}, "Status"), h("dd", {}, ME.account.has_subscription ? (ME.account.subscription_status || "active").replace("_", " ") : "Free plan"),
+          h("dt", {}, "Allowance"), h("dd", {}, fmt(ME.usage.monthly_limit) + " pages, website and API combined"), h("dt", {}, "Resets"), h("dd", {}, resetDay(ME.usage.resets_at))),
+        hist.scheduled_change ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, "Plan change scheduled: "),
+          `${hist.scheduled_change.plan_name} from ${day(hist.scheduled_change.effective_at)}. You keep ${ME.account.plan.name} and its allowance until then. To stay on ${ME.account.plan.name}, click "Keep this plan" below.`)) : null,
+        h("div", {class: "row"}, ME.account.has_subscription ? h("button", {class: "btn", onclick: openPortal}, "Manage billing") : null)),
+      h("div", {class: "card"}, h("h2", {}, "Usage"), usageBlock(ME.usage))),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Plans"), h("p", {class: "muted"}, "One subscription covers the RAMVORA website and API. Upgrades take effect straight away (Stripe charges the difference for the rest of the month). Downgrades start at the end of the month you've already paid for; you keep your current allowance until then. No overage charges, ever."), h("div", {class: "plans"}, plans)),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Billing history"),
+      hist.invoices.length ? h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Invoice"), h("th", {}, "Date"), h("th", {class: "num"}, "Amount"), h("th", {}, "Status"), h("th", {}, ""))),
+        h("tbody", {}, hist.invoices.map(i => h("tr", {}, h("td", {}, i.number || "—"), h("td", {}, i.created ? day(new Date(i.created * 1000).toISOString()) : "—"), h("td", {class: "num"}, money((i.amount_paid || i.amount_due || 0) / 100, i.currency)),
+          h("td", {}, h("span", {class: "badge " + (i.status === "paid" ? "ok" : "grey")}, i.status || "—")), h("td", {}, i.hosted_invoice_url ? h("a", {href: i.hosted_invoice_url, target: "_blank", rel: "noopener"}, "View") : null))))))
+        : h("p", {class: "muted"}, hist.unavailable ? "Billing history is temporarily unavailable." : "No payments yet.")),
+  ];
+};
+
+VIEWS.developer = async () => {
+  const dev = await api("/web/api/developer");
+  const out = h("div", {class: "hidden"});
+  const create = async () => {
+    if (dev.has_key && !confirmBox("Create a new key? Your current key stops working immediately.")) return;
+    try { const d = await api("/web/api/developer/key", {method: "POST"}); out.className = "grid"; out.style.gap = "8px";
+      const copy = h("button", {class: "btn light small", onclick: async () => { try { await navigator.clipboard.writeText(d.api_key); toast("Copied."); } catch (_) { toast("Select the key and copy it."); } }}, "Copy");
+      out.replaceChildren(h("div", {class: "banner warn"}, d.warning), h("div", {class: "keybox"}, d.api_key), h("div", {}, copy)); dev.has_key = true; keyStatus.replaceChildren(h("span", {class: "badge ok"}, "Active")); }
+    catch (e) { toast(e.message); }
+  };
+  const keyStatus = h("span", {}, dev.has_key ? h("span", {class: "badge ok"}, "Active") : h("span", {class: "badge grey"}, "No key yet"));
+  const sample = `curl -X POST ${dev.base_url}/v1/invoices/extract-file \\\n  -H "Authorization: Bearer $RAMVORA_KEY" \\\n  -F "file=@invoice.pdf"`;
+  return [
+    h("div", {class: "grid g2"},
+      h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "API key"),
+        h("p", {class: "muted"}, "Connect your own software to RAMVORA. The API uses the same plan and the same monthly pages as the website."),
+        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—"),
+          h("dt", {}, "API calls (last hour)"), h("dd", {}, fmt(Object.values(dev.requests_last_hour || {}).reduce((a, b) => a + b, 0)))),
+        h("div", {class: "row"}, h("button", {class: "btn primary", onclick: create}, dev.has_key ? "Create new key" : "Create API key"),
+          dev.has_key ? h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Disable your API key? Software using it will stop working.")) return; await api("/web/api/developer/key/disable", {method: "POST"}); toast("Key disabled."); route(); }}, "Disable key") : null),
+        out, h("p", {class: "muted small"}, "We only store a scrambled copy of your key, so we can't show it again. Keep it secret: anyone with it can use your pages.")),
+      h("div", {class: "card"}, h("h2", {}, "Shared usage"), h("p", {class: "muted"}, "Website and API pages count together."), usageBlock(dev.usage))),
+    h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Quick start"), h("pre", {class: "code"}, sample),
+      h("p", {class: "muted"}, "Full reference: ", h("a", {href: dev.docs_url}, "API documentation"), " · ", h("a", {href: "/docs"}, "keys, errors and limits"), " · ", h("a", {href: "/docs/reference"}, "interactive reference"), ".")),
+  ];
+};
+
+// ----------------------------------------------------------------- router
+const TITLES = {statements: "Bank statements", overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+// The app is one page: moving between sections never reloads it, so a tab left open across
+// an update would keep showing the old version. Check the running build (at most once a
+// minute) and reload when it has changed.
+let BUILD = null, BUILD_CHECKED = 0;
+async function reloadIfUpdated() {
+  if (Date.now() - BUILD_CHECKED < 60000) return false;
+  BUILD_CHECKED = Date.now();
+  try {
+    const r = await fetch("/health", {cache: "no-store"}); const b = (await r.json()).commit || null;
+    if (BUILD === null) { BUILD = b; return false; }
+    if (b && b !== BUILD) { location.reload(); return true; }
+  } catch (_) {}
+  return false;
+}
+let ORIGINAL_PAGE = null, KEEP_SCROLL = false;  // paging the original across invoices of one file
+// Re-draw the current page after a small change (Check, Mark as checked, tax category) without jumping to the top.
+async function refreshHere() { const y = window.scrollY; KEEP_SCROLL = true; await route(); window.scrollTo(0, y); }
+async function route() {
+  if (await reloadIfUpdated()) return;
+  const [name, arg] = (location.hash.slice(1) || "overview").split("/");
+  const view = VIEWS[name] ? name : "overview";
+  $("title").textContent = TITLES[view] || "RAMVORA";
+  document.title = (TITLES[view] || "Invoice") + " · RAMVORA";
+  $("side").classList.remove("open");
+  if (ME) paintChrome();
+  try {
+    const nodes = await VIEWS[view](arg);
+    $("view").replaceChildren(...[nodes].flat().filter(Boolean));
+  } catch (e) {
+    $("view").replaceChildren(h("div", {class: "card"}, h("h2", {}, "Something went wrong"), h("p", {class: "muted"}, e.message), h("a", {class: "btn light small", href: "#overview"}, "Back to overview")));
+  }
+  if (!KEEP_SCROLL) window.scrollTo(0, 0);
+  KEEP_SCROLL = false;
+}
+window.addEventListener("hashchange", route);
+// The browser's Back button can restore an old snapshot of this page (back/forward cache), e.g. after
+// returning from the Stripe billing portal. Plan and billing details must never come from a snapshot.
+window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reloadIfUpdated(); });
+$("menu").addEventListener("click", () => $("side").classList.toggle("open"));
+$("signout").addEventListener("click", async () => { try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });
+(async () => { try { await loadMe(); } catch (e) { return; } route(); })();
+</script>
+</body></html>

@@ -1,0 +1,514 @@
+"""RAMVORA website: every page is generated from the product registry.
+
+No product name is written in this file. Home grid, Products menu, product pages,
+pricing, docs navigation and the dashboard all read app/products/products.yaml.
+Pages are server-rendered HTML (no build step); user text is always escaped.
+"""
+from __future__ import annotations
+
+import html
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+
+from app.markdown_lite import render as render_markdown
+from app.products import Product, all_products, get_product, visible_products
+
+router = APIRouter(include_in_schema=False)
+_CONTENT = Path(__file__).parent / "content" / "docs"
+_STATIC = Path(__file__).parent / "static"
+SUPPORT_EMAIL = "support@ramvora.io"
+
+WORDMARK = """<svg class="wordmark" viewBox="-4 -5 321 50" role="img" aria-label="RAMVORA"><title>RAMVORA</title><defs><clipPath id="rv-cap-dash"><rect x="-10" y="0" width="333" height="40"/></clipPath></defs><g fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="miter" stroke-miterlimit="10"><path clip-path="url(#rv-cap-dash)" d="M2.5,45V2.5H17A9.5,9.5 0 0 1 17,21.5H2.5M14,21.5L34.32432432432432,45 M43.5625,45L61.0,-1.2L78.4375,45 M90.5,45V-2L108.0,25L125.5,-2V45 M138.5625,-5L156.0,41.2L173.4375,-5 M237.5,45V2.5H252A9.5,9.5 0 0 1 252,21.5H237.5M249,21.5L269.3243243243243,45 M278.5625,45L296.0,-1.2L313.4375,45"/><path d="M204.0,1.9A18.5,18.1 0 1 0 204.01,1.9Z"/></g></svg>"""
+FAVICON = "data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%20role%3D%22img%22%20aria-label%3D%22RAMVORA%22%3E%3Ctitle%3ERAMVORA%3C/title%3E%3Cdefs%3E%3CclipPath%20id%3D%22rv-mark%22%3E%3Crect%20x%3D%220%22%20y%3D%2215.5%22%20width%3D%2264%22%20height%3D%2230.5%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%230B1220%22/%3E%3Cpath%20clip-path%3D%22url%28%23rv-mark%29%22%20d%3D%22M21%2C50V18H34A7%2C7%200%200%201%2034%2C32H21M30%2C32L44.6%2C50%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%225%22%20stroke-linejoin%3D%22miter%22/%3E%3Crect%20x%3D%2244%22%20y%3D%2214%22%20width%3D%226%22%20height%3D%226%22%20fill%3D%22%232F5BFF%22/%3E%3C/svg%3E"
+
+# Icon names a registry entry may use (design assets, not product names).
+ICONS = {
+    "receipt": '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
+    "trending-up": '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+    "folder": '<path d="M3 6h6l2 2h10v11H3z"/>',
+    "book": '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
+    "box": '<path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/>',
+}
+STATUS_LABEL = {"beta": "Beta", "coming_soon": "Coming soon", "live": ""}
+
+CSS = """
+:root{--ink:#0B1220;--slate:#1B2533;--steel:#5E6B7D;--mist:#F4F6F9;--line:#E3E7EE;--white:#fff;
+--accent:#2F5BFF;--accent-ink:#1E40D8;--gold:#C8A55A;--ok:#137A4B;--warn:#9A5B00;
+--sans:Inter,"SF Pro Display","Segoe UI Variable","Segoe UI",-apple-system,system-ui,Roboto,Arial,sans-serif;
+--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;font-family:var(--sans);color:var(--slate);background:var(--mist);-webkit-font-smoothing:antialiased;line-height:1.55}
+a{color:var(--accent-ink)}img,svg{max-width:100%}
+.inner{max-width:1080px;margin:0 auto;padding:0 20px}
+.topbar{background:var(--ink);color:#fff;position:relative;z-index:5}
+.topbar .inner{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:64px}
+.brand{display:flex;align-items:center}.wordmark{height:20px;width:auto;display:block}
+.nav{display:flex;align-items:center;gap:4px;flex-wrap:nowrap}
+.nav a,.nav summary{color:#C9D2DE;text-decoration:none;font-size:14px;font-weight:550;padding:8px 10px;border-radius:8px;cursor:pointer;list-style:none}
+.nav a:hover,.nav summary:hover,.nav a[aria-current=page]{color:#fff;background:#ffffff14}
+.nav summary::-webkit-details-marker{display:none}
+.nav details{position:relative}
+.menu{position:absolute;right:0;top:44px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 40px #0b122026;padding:8px;min-width:280px}
+.menu a{display:flex;gap:12px;align-items:flex-start;color:var(--slate);padding:10px;border-radius:8px}
+.menu a:hover{background:var(--mist);color:var(--ink)}
+.menu small{display:block;color:var(--steel);font-size:12.5px;font-weight:400}
+.nav .cta{background:var(--accent);color:#fff}.nav .cta:hover{background:var(--accent-ink)}
+.hero{background:var(--ink);color:#fff;padding:56px 0 64px}
+.eyebrow{font-size:12px;font-weight:650;letter-spacing:.2em;text-transform:uppercase;color:var(--gold);margin:0 0 12px}
+.hero h1{font-size:44px;line-height:1.08;letter-spacing:-.025em;margin:0 0 14px;max-width:760px}
+.hero p.lead{color:#C3CBD7;font-size:18px;max-width:640px;margin:0}
+.hero .actions{margin-top:26px;display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-block;font:inherit;font-size:15px;font-weight:600;border-radius:10px;padding:11px 18px;border:1px solid transparent;cursor:pointer;text-decoration:none;background:var(--ink);color:#fff}
+.btn.primary{background:var(--accent)}.btn.primary:hover{background:var(--accent-ink)}
+.btn.ghost{background:transparent;color:#fff;border-color:#ffffff40}.btn.ghost:hover{background:#ffffff14}
+.btn.light{background:#fff;color:var(--ink);border-color:var(--line)}.btn.light:hover{background:var(--mist)}
+.btn:disabled{opacity:.55;cursor:default}
+main{padding:40px 0 56px}
+.section-title{font-size:13px;font-weight:650;letter-spacing:.14em;text-transform:uppercase;color:var(--steel);margin:0 0 14px}
+h2{font-size:26px;letter-spacing:-.015em;color:var(--ink);margin:0 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:24px;box-shadow:0 1px 2px #0b12200a}
+.product-card{display:flex;flex-direction:column;gap:10px;text-decoration:none;color:inherit;transition:border-color .15s,box-shadow .15s}
+a.product-card:hover{border-color:#B9C6FF;box-shadow:0 10px 30px #2f5bff14}
+.product-card h3{font-size:19px;margin:0;color:var(--ink);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.product-card p{margin:0;color:var(--steel)}
+.product-card .more{margin-top:auto;font-weight:600;color:var(--accent-ink);font-size:14px}
+.icon{width:40px;height:40px;border-radius:10px;background:#EEF2FF;display:grid;place-items:center;flex:none}
+.icon svg{width:22px;height:22px;stroke:var(--accent);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.badge{font-size:11.5px;font-weight:650;letter-spacing:.04em;padding:3px 8px;border-radius:999px;background:#FFF4DE;color:var(--warn);white-space:nowrap}
+.badge.beta{background:#EAF0FF;color:var(--accent-ink)}
+.muted{color:var(--steel)}
+.split{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;align-items:start}.split>*,.docs>*{min-width:0}.stack{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+ul.ticks{list-style:none;padding:0;margin:12px 0 0}ul.ticks li{padding-left:26px;position:relative;margin:8px 0}
+ul.ticks li:before{content:"";position:absolute;left:4px;top:7px;width:10px;height:6px;border-left:2px solid var(--ok);border-bottom:2px solid var(--ok);transform:rotate(-45deg)}
+pre{background:var(--ink);color:#DCE3EE;font-family:var(--mono);font-size:13px;padding:16px;border-radius:10px;overflow:auto;margin:10px 0;white-space:pre}
+code{font-family:var(--mono);font-size:.92em;background:#EEF1F6;padding:1px 5px;border-radius:5px}pre code{background:none;padding:0}
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:14px}
+.plan{border:1px solid var(--line);border-radius:12px;padding:18px;background:var(--mist)}
+.plan .price{font-size:28px;font-weight:700;color:var(--ink);letter-spacing:-.02em}.plan .price small{font-size:14px;color:var(--steel);font-weight:500}
+.plan .btn{width:100%;margin-top:12px}
+form.inline{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+input,select,textarea{font:inherit;font-size:15px;border-radius:10px;padding:11px 13px;border:1px solid #CDD4DE;background:#fff;color:var(--slate);min-width:0}
+form.inline input{flex:1 1 220px}
+.status{margin-top:10px;font-size:14px;color:var(--steel);min-height:1.2em}
+.docs{display:grid;grid-template-columns:230px minmax(0,1fr);gap:28px;align-items:start}
+.docs nav{position:sticky;top:16px;font-size:14px}
+.docs nav a{display:block;padding:6px 10px;border-radius:8px;text-decoration:none;color:var(--slate)}
+.docs nav a:hover,.docs nav a[aria-current=page]{background:#fff;color:var(--ink)}
+.docs nav .group{font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--steel);margin:16px 10px 6px}
+.prose h2{font-size:24px;margin:28px 0 8px}.prose h2:first-child{margin-top:0}.prose h3{font-size:18px;margin:22px 0 6px;color:var(--ink)}
+.prose p,.prose li{max-width:72ch}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin:10px 0;background:#fff}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}th{background:var(--mist)}
+.note{border-left:3px solid var(--gold);background:#FFFBF1;padding:10px 14px;border-radius:0 8px 8px 0;margin:12px 0}
+.endpoint{display:flex;gap:10px;align-items:baseline;border-bottom:1px solid var(--line);padding:9px 0;flex-wrap:wrap}
+.method{font-family:var(--mono);font-size:12px;font-weight:700;padding:2px 7px;border-radius:6px;background:#EAF0FF;color:var(--accent-ink)}
+.method.get{background:#E6F6EE;color:var(--ok)}
+footer{border-top:1px solid var(--line);background:#fff}
+footer .inner{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:26px 20px;font-size:14px;color:var(--steel)}
+footer a{color:var(--steel);margin-right:14px}
+@media (max-width:820px){.split,.docs{grid-template-columns:1fr}.docs nav{position:static}.hero h1{font-size:32px}.hero{padding:40px 0 44px}}
+@media (max-width:560px){.nav a.hide-sm{display:none}.nav a,.nav summary{padding:7px 7px;font-size:13.5px}.wordmark{height:16px}.menu{position:fixed;left:16px;right:16px;top:60px;min-width:0}}
+"""
+
+
+def esc(value: Any) -> str:
+    return html.escape("" if value is None else str(value))
+
+
+def icon(name: str) -> str:
+    return f'<span class="icon"><svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.get(name, ICONS["box"])}</svg></span>'
+
+
+def badge(product: Product) -> str:
+    label = STATUS_LABEL.get(product.status, "")
+    return f'<span class="badge {esc(product.status)}">{esc(label)}</span>' if label else ""
+
+
+def page(title: str, body: str, *, active: str = "", description: str = "", script: str = "") -> HTMLResponse:
+    menu = "".join(
+        f'<a href="/products/{esc(p.id)}">{icon(p.icon)}<span><strong>{esc(p.name)}</strong> {badge(p)}'
+        f'<small>{esc(p.tagline)}</small></span></a>' for p in visible_products())
+    def nav(href: str, label: str, key: str, extra: str = "", ident: str = "") -> str:
+        current = ' aria-current="page"' if active == key else ""
+        attr = f' id="{ident}"' if ident else ""
+        return f'<a href="{href}"{current} class="{extra}"{attr}>{label}</a>'
+    doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(title)}</title><meta name="description" content="{esc(description or title)}">
+<link rel="icon" href="{FAVICON}"><style>{CSS}</style></head><body>
+<header class="topbar"><div class="inner">
+<a class="brand" href="/" aria-label="RAMVORA home">{WORDMARK}</a>
+<nav class="nav" aria-label="Main">
+<details><summary>Products &#9662;</summary><div class="menu">{menu}</div></details>
+{nav("/pricing", "Pricing", "pricing", "hide-sm")}{nav("/docs", "Docs", "docs")}
+{nav("/login", "Sign in", "login", "hide-sm", "nav-signin")}{nav("/signup", "Start free", "signup", "cta", "nav-start")}
+</nav></div></header>
+{body}
+<footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
+<span><a href="/dashboard">API key dashboard</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
+</div></footer>
+<script>{FORMS_JS}{script}</script></body></html>"""
+    return HTMLResponse(doc)
+
+
+# Shared form behaviour: checkout ("Get API key") and waitlist forms.
+FORMS_JS = r"""
+fetch("/web/api/me",{credentials:"same-origin"}).then(r=>{if(!r.ok)return;const a=document.getElementById("nav-signin"),b=document.getElementById("nav-start");if(a)a.remove();if(b){b.href="/app";b.textContent="Open my dashboard"}}).catch(()=>{});
+async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.error&&d.error.message)||"Something went wrong. Please try again.");return d}
+document.querySelectorAll("form[data-checkout]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status"),email=f.email.value.trim(),plan=(e.submitter&&e.submitter.value)||f.dataset.plan;if(!email){s.textContent="Enter your email address first.";return}s.textContent="Opening secure Stripe Checkout…";try{const d=await post("/v1/billing/checkout",{plan,email,product:f.dataset.checkout});location.href=d.checkout_url}catch(err){s.textContent=err.message}}));
+document.querySelectorAll("form[data-waitlist]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status");try{const d=await post("/v1/waitlist",{product:f.dataset.waitlist,email:f.email.value.trim()});s.textContent=d.message;f.reset()}catch(err){s.textContent=err.message}}));
+"""
+
+
+def product_card(product: Product) -> str:
+    action = "Join the waitlist" if product.status == "coming_soon" else "Learn more"
+    return (f'<a class="card product-card" href="/products/{esc(product.id)}">{icon(product.icon)}'
+            f'<h3>{esc(product.name)} {badge(product)}</h3><p>{esc(product.tagline)}</p>'
+            f'<span class="more">{action} &rarr;</span></a>')
+
+
+def plans_html(product: Product, *, with_form: bool = True) -> str:
+    """Plan cards. Every plan starts with a RAMVORA account (one account covers the web app and the API)."""
+    if not product.purchasable:
+        return ""
+    cards = []
+    for p in product.plans:
+        price = "Free" if p.is_free else f"${p.price_usd_month:g}"
+        per = "" if p.is_free else "<small>/month</small>"
+        href = "/signup" if p.is_free else f"/signup?plan={esc(p.id)}"
+        label = "Start free" if p.is_free else f"Choose {esc(p.name)}"
+        cards.append(f'<div class="plan"><strong>{esc(p.name)}</strong><div class="price">{price}{per}</div>'
+                     f'<div class="muted">{p.quota:,} {esc(product.usage_unit)} per month</div>'
+                     + (f'<a class="btn primary" href="{href}" style="display:block;text-align:center;margin-top:12px">{label}</a>' if with_form else "")
+                     + "</div>")
+    note = ('<p class="muted" style="margin:12px 0 0;font-size:14px">One subscription covers the RAMVORA web app '
+            'and the API, with one shared monthly allowance. No overage charges.</p>') if with_form else ""
+    return f'<div class="plans">{"".join(cards)}</div>{note}'
+
+
+def waitlist_form(product: Product) -> str:
+    return (f'<form class="inline" data-waitlist="{esc(product.id)}"><input name="email" type="email" required '
+            f'autocomplete="email" placeholder="you@company.com" aria-label="Email address">'
+            f'<button class="btn primary">Join the waitlist</button><div class="status" role="status" '
+            f'style="flex-basis:100%"></div></form>')
+
+
+# --------------------------------------------------------------------------- pages
+
+def _wants_html(request: Request) -> bool:
+    return "text/html" in request.headers.get("accept", "")
+
+
+@router.get("/")
+def home(request: Request):
+    if not _wants_html(request):
+        # Unchanged JSON for scripts and monitors that call the root URL.
+        from app.main import APP_NAME, APP_TAGLINE, APP_VERSION
+        return JSONResponse({"name": APP_NAME, "version": APP_VERSION, "tagline": APP_TAGLINE,
+                             "dashboard": "/dashboard", "docs": "/docs", "health": "/health",
+                             "products": [p.id for p in visible_products()]})
+    products = visible_products()
+    available = [p for p in products if p.status != "coming_soon"]
+    upcoming = [p for p in products if p.status == "coming_soon"]
+    body = f"""<section class="hero"><div class="inner">
+<p class="eyebrow">RAMVORA platform</p>
+<h1>APIs that read business documents for you.</h1>
+<p class="lead">Upload an invoice in your browser, or send it from your own software. Get clean data back,
+with anything uncertain flagged for a person to check. Free to start: 20 pages a month, no card needed.</p>
+<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
+</div></section>
+<main><div class="inner">
+<p class="section-title">Products</p>
+<div class="grid">{"".join(product_card(p) for p in available)}</div>
+{f'<p class="section-title" style="margin-top:34px">Coming next</p><div class="grid">{"".join(product_card(p) for p in upcoming)}</div>' if upcoming else ""}
+<div class="grid" style="margin-top:34px">
+<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">One key for everything</h3><p class="muted" style="margin:0">Your API key works across every product on your account. Add a product and the same key can use it.</p></div>
+<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Nothing invented</h3><p class="muted" style="margin:0">Every value comes from the document. Anything guessed, missing or inconsistent is flagged for review.</p></div>
+<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Invoices you upload in the app are saved encrypted for 90 days so you can look at them again, then deleted. API files are never stored. Never used for training, never sold.</p></div>
+</div></div></main>"""
+    return page("RAMVORA: APIs that read business documents", body, active="home",
+                description="RAMVORA APIs turn invoices and other business documents into clean, structured data.")
+
+
+@router.get("/products/{product_id}")
+def product_page(product_id: str):
+    product = get_product(product_id)
+    if product is None or not product.visible:
+        return not_found()
+    if product.status == "coming_soon":
+        action = (f'<div class="card"><h2>Be first to know</h2><p class="muted">{esc(product.name)} is not '
+                  f'available yet. Leave your email and we&rsquo;ll tell you when it opens. No account needed.</p>'
+                  f'{waitlist_form(product)}</div>')
+    else:
+        action = (f'<div class="card" id="get-key"><h2>Start using {esc(product.name)}</h2><p class="muted">Create a free '
+                  f'account and upload invoices in your browser, or connect your software with an API key. Upgrade any time; '
+                  f'payments are handled by Stripe.</p>{plans_html(product)}</div>')
+    example = ""
+    if product.example_request:
+        example = (f'<div class="card"><h2>Example</h2><p class="muted">Request</p><pre>{esc(product.example_request.strip())}</pre>'
+                   + (f'<p class="muted">Response (shortened)</p><pre>{esc(product.example_response.strip())}</pre>'
+                      if product.example_response else "") + "</div>")
+    features = "".join(f"<li>{esc(f)}</li>" for f in product.features)
+    body = f"""<section class="hero"><div class="inner">
+<p class="eyebrow">{esc(product.name)} {badge(product)}</p>
+<h1>{esc(product.tagline)}</h1><p class="lead">{esc(product.summary)}</p>
+<div class="actions">{'<a class="btn primary" href="/signup">Start free</a>' if product.purchasable else ''}
+<a class="btn ghost" href="/docs/{esc(product.docs_slug)}">Documentation</a></div>
+</div></section>
+<main><div class="inner split">
+<div class="stack"><div class="card"><h2>What it does</h2><ul class="ticks">{features}</ul></div>{example}</div>
+<div class="stack">{action}
+<div class="card"><h2>Part of RAMVORA</h2><p class="muted" style="margin:0">Same account, same API key and one bill as every
+other RAMVORA product. <a href="/docs">How keys and billing work</a>.</p></div></div>
+</div></main>"""
+    return page(f"{product.name}: {product.tagline}", body, description=product.summary)
+
+
+@router.get("/pricing")
+def pricing():
+    purchasable = [p for p in visible_products() if p.purchasable]
+    upcoming = [p for p in visible_products() if p.status == "coming_soon"]
+    blocks = "".join(
+        f'<div class="card" style="margin-bottom:16px"><div style="display:flex;gap:12px;align-items:center">{icon(p.icon)}'
+        f'<div><h2 style="margin:0">{esc(p.name)} {badge(p)}</h2><p class="muted" style="margin:0">{esc(p.tagline)}</p></div></div>'
+        f'{plans_html(p)}</div>' for p in purchasable)
+    soon = ""
+    if upcoming:
+        soon = ('<p class="section-title" style="margin-top:30px">Coming soon (not yet available to buy)</p><div class="grid">'
+                + "".join(product_card(p) for p in upcoming) + "</div>")
+    body = f"""<section class="hero"><div class="inner"><p class="eyebrow">Pricing</p>
+<h1>One account. One bill. Pay only for the products you use.</h1>
+<p class="lead">Each product has its own monthly plan. Add products to the same account at any time: they appear as
+separate lines on one Stripe subscription, prorated from the day you add them.</p></div></section>
+<main><div class="inner">{blocks}
+<div class="card"><h2>How billing works</h2><ul class="ticks">
+<li>Monthly plans, billed by Stripe. Cancel any time from the billing portal.</li>
+<li>Each product has its own allowance. Unused units don&rsquo;t roll over.</li>
+<li>No surprise overage charges: over the allowance, requests are paused until the next period or an upgrade.</li>
+<li>If a payment fails, access continues for 72 hours while it is retried.</li>
+<li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>{soon}
+</div></main>"""
+    return page("RAMVORA pricing", body, active="pricing", description="Plans and pricing for RAMVORA APIs.")
+
+
+# --------------------------------------------------------------------------- docs
+
+@lru_cache(maxsize=32)
+def _doc(name: str) -> tuple[str, list[tuple[int, str, str]]] | None:
+    path = _CONTENT / f"{name}.md"
+    if not path.is_file() or path.parent != _CONTENT:
+        return None
+    return render_markdown(path.read_text(encoding="utf-8"))
+
+
+def _endpoints_for(product: Product) -> str:
+    """Endpoint list generated from the OpenAPI schema (the product's tag), so docs build themselves."""
+    from app.main import app
+    rows = []
+    for path, methods in app.openapi().get("paths", {}).items():
+        for method, op in methods.items():
+            if any(t.startswith(product.name) for t in op.get("tags", [])) and not op.get("deprecated"):
+                rows.append(f'<div class="endpoint"><span class="method {method}">{method.upper()}</span>'
+                            f'<code>{esc(path)}</code><span class="muted">{esc(op.get("summary", ""))}</span></div>')
+    return "".join(rows)
+
+
+def _docs_nav(current: str) -> str:
+    def link(href: str, label: str, key: str, extra: str = "") -> str:
+        cur = ' aria-current="page"' if key == current else ""
+        return f'<a href="{href}"{cur}>{label}{extra}</a>'
+    platform = _doc("platform")
+    out = ['<div class="group">Platform</div>']
+    for level, text, anchor in (platform[1] if platform else []):
+        if level == 1:
+            out.append(link(f"/docs#{anchor}", esc(text), "_"))
+    out.append('<div class="group">Products</div>')
+    for p in visible_products():
+        out.append(link(f"/docs/{esc(p.docs_slug)}", esc(p.name), p.docs_slug, " " + badge(p)))
+    out.append('<div class="group">Reference</div>')
+    out.append(link("/docs/reference", "Interactive API reference", "reference"))
+    return "".join(out)
+
+
+@router.get("/docs")
+def docs_home():
+    doc = _doc("platform")
+    body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("platform")}</nav>
+<article class="card prose">{doc[0] if doc else ""}</article></div></main>"""
+    return page("RAMVORA docs: getting started", body, active="docs")
+
+
+@router.get("/docs/{slug}")
+def docs_product(slug: str):
+    product = next((p for p in visible_products() if p.docs_slug == slug), None)
+    doc = _doc(slug) if product else None
+    if product is None:
+        return not_found()
+    generated = _endpoints_for(product)
+    endpoints = (f'<h2 id="all-endpoints">All endpoints (generated)</h2>{generated}' if generated else "")
+    content = doc[0] if doc else f"<h2>{esc(product.name)}</h2><p>{esc(product.summary)}</p>"
+    body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav(slug)}</nav>
+<article class="card prose">{content}{endpoints}</article></div></main>"""
+    return page(f"{product.name} docs", body, active="docs")
+
+
+# --------------------------------------------------------------------------- dashboard and legal
+
+@router.get("/dashboard")
+def dashboard():
+    return FileResponse(_STATIC / "dashboard.html")
+
+
+@router.get("/legal/{name}")
+def legal(name: str):
+    titles = {"terms": "Terms of Service", "privacy": "Privacy Policy"}
+    if name not in titles:
+        return not_found()
+    body = f"""<main><div class="inner" style="max-width:760px"><div class="card prose">
+<h2>{titles[name]}</h2><p>Our {titles[name].lower()} is being finalised with our lawyers and will be published here
+before RAMVORA opens to paying customers. Questions in the meantime: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
+<p class="muted">RAMVORA is operated by Divine Group Holdings LLC, a Wyoming limited liability company.</p>
+</div></div></main>"""
+    return page(f"RAMVORA {titles[name]}", body)
+
+
+def not_found() -> HTMLResponse:
+    response = page("Not found · RAMVORA", '<main><div class="inner"><div class="card"><h2>Page not found</h2>'
+                    '<p class="muted">That page does not exist. <a href="/">Go to the home page</a>.</p></div></div></main>')
+    response.status_code = 404
+    return response
+
+
+# --------------------------------------------------------------------------- sign-in pages (standalone web app)
+
+AUTH_CSS = """
+.auth{min-height:calc(100vh - 160px);display:grid;place-items:center;padding:40px 0}
+.auth .card{width:min(440px,100%);padding:30px}
+.auth h1{font-size:26px;letter-spacing:-.02em;color:var(--ink);margin:0 0 6px}
+.auth form{display:grid;gap:12px;margin-top:18px}
+.auth label{display:grid;gap:6px;font-size:14px;font-weight:600;color:var(--ink)}
+.auth input{width:100%}
+.auth .btn{width:100%;text-align:center}
+.auth .alt{font-size:14px;color:var(--steel);margin-top:14px;text-align:center}
+.auth .msg{border-radius:10px;padding:10px 12px;font-size:14px;display:none}
+.auth .msg.show{display:block}.auth .msg.ok{background:#E6F6EE;color:#137A4B}.auth .msg.err{background:#FDECEA;color:#B42318}
+.auth .hint{font-size:12.5px;color:var(--steel);font-weight:400}
+"""
+
+AUTH_JS = r"""
+const q=new URLSearchParams(location.search);
+async function api(path,body){const r=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok){const e=new Error((d.error&&d.error.message)||"Something went wrong. Please try again.");e.code=d.error&&d.error.code;throw e}return d}
+function show(el,text,ok){el.textContent=text;el.className="msg show "+(ok?"ok":"err")}
+function busy(btn,on,label){btn.disabled=on;if(label)btn.textContent=label}
+function remember(){try{const p=q.get("plan");if(p)localStorage.setItem("rv-plan",p)}catch(e){}}
+"""
+
+
+def _auth_page(title: str, body: str, script: str) -> HTMLResponse:
+    html_body = f'<main><div class="inner auth"><div class="card">{body}</div></div></main>'
+    response = page(f"{title} · RAMVORA", f"<style>{AUTH_CSS}</style>" + html_body, script=AUTH_JS + script)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("/signup")
+def signup_page():
+    body = """<h1>Create your RAMVORA account</h1>
+<p class="muted">Free to start: 20 invoice pages a month. No card needed.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate>
+<label>Work email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<label>Name <span class="hint">(optional)</span><input id="name" name="name" autocomplete="name" maxlength="100"></label>
+<label>Password <span class="hint">At least 10 characters</span><input id="password" name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+<button class="btn primary" id="go">Create account</button>
+</form>
+<div id="sent" hidden><p>We sent a confirmation link to <strong id="sent-to"></strong>. Open it to finish creating your account. The link works for 24 hours.</p>
+<button class="btn light" id="resend" type="button">Send the link again</button></div>
+<p class="alt">Already have an account? <a href="/login">Sign in</a></p>
+<p class="alt" style="font-size:12.5px">By creating an account you agree to the <a href="/legal/terms">Terms</a> and <a href="/legal/privacy">Privacy Policy</a>.</p>"""
+    script = r"""remember();
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+f.addEventListener("submit",async e=>{e.preventDefault();const email=f.email.value.trim();
+ if(!email||!f.password.value){show(msg,"Enter your email and a password.",false);return}
+ busy(go,true,"Creating account…");
+ try{await api("/web/api/signup",{email,password:f.password.value,name:f.name.value.trim()||null});
+  f.hidden=true;document.getElementById("sent-to").textContent=email;document.getElementById("sent").hidden=false;show(msg,"Check your inbox.",true)}
+ catch(err){show(msg,err.message,false)}finally{busy(go,false,"Create account")}});
+document.getElementById("resend").addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:document.getElementById("sent-to").textContent});show(msg,"Sent again. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
+    return _auth_page("Create account", body, script)
+
+
+@router.get("/login")
+def login_page():
+    body = """<h1>Sign in</h1><p class="muted">Welcome back to RAMVORA.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate>
+<label>Email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+<button class="btn primary" id="go">Sign in</button>
+</form>
+<button class="btn light" id="resend" type="button" hidden style="margin-top:10px">Send the confirmation link again</button>
+<p class="alt"><a href="/forgot-password">Forgot your password?</a></p>
+<p class="alt">New to RAMVORA? <a href="/signup">Create a free account</a></p>"""
+    script = r"""remember();
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go"),rs=document.getElementById("resend");
+if(q.get("reset")==="1")show(msg,"Password changed. Sign in with your new password.",true);
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Signing in…");rs.hidden=true;
+ try{await api("/web/api/login",{email:f.email.value.trim(),password:f.password.value});location.href="/app"}
+ catch(err){show(msg,err.message,false);if(err.code==="email_unverified")rs.hidden=false}finally{busy(go,false,"Sign in")}});
+rs.addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:f.email.value.trim()});show(msg,"Sent. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
+    return _auth_page("Sign in", body, script)
+
+
+@router.get("/verify")
+def verify_page():
+    body = """<h1>Confirming your email…</h1><div class="msg" id="msg" role="status"></div>
+<p class="alt" id="next" hidden><a class="btn primary" href="/login">Go to sign in</a></p>"""
+    script = r"""const token=q.get("token");history.replaceState(null,"","/verify");
+const msg=document.getElementById("msg");
+(async()=>{if(!token){show(msg,"This link is incomplete. Open the link from your email again.",false);document.getElementById("next").hidden=false;return}
+ try{await api("/web/api/verify",{token});document.querySelector("h1").textContent="Email confirmed";show(msg,"Your account is ready. Opening your dashboard…",true);
+  setTimeout(()=>location.href="/app",900)}
+ catch(err){document.querySelector("h1").textContent="This link didn't work";show(msg,err.message,false);document.getElementById("next").hidden=false}})();"""
+    return _auth_page("Confirm email", body, script)
+
+
+@router.get("/forgot-password")
+def forgot_page():
+    body = """<h1>Reset your password</h1><p class="muted">Enter your email and we'll send a reset link. It works for 30 minutes.</p>
+<div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate><label>Email<input id="email" name="email" type="email" autocomplete="email" required></label>
+<button class="btn primary" id="go">Send reset link</button></form>
+<p class="alt"><a href="/login">Back to sign in</a></p>"""
+    script = r"""const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Sending…");
+ try{const d=await api("/web/api/password/forgot",{email:f.email.value.trim()});show(msg,d.message,true)}catch(err){show(msg,err.message,false)}finally{busy(go,false,"Send reset link")}});"""
+    return _auth_page("Reset password", body, script)
+
+
+@router.get("/reset-password")
+def reset_page():
+    body = """<h1>Choose a new password</h1><div class="msg" id="msg" role="status"></div>
+<form id="f" novalidate><label>New password <span class="hint">At least 10 characters</span><input id="password" name="password" type="password" autocomplete="new-password" required minlength="10"></label>
+<button class="btn primary" id="go">Save new password</button></form>
+<p class="alt"><a href="/forgot-password">Need a new link?</a></p>"""
+    script = r"""const token=q.get("token");history.replaceState(null,"","/reset-password");
+const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
+if(!token){show(msg,"This link is incomplete. Ask for a new reset link.",false);f.hidden=true}
+f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Saving…");
+ try{await api("/web/api/password/reset",{token,password:f.password.value});location.href="/login?reset=1"}catch(err){show(msg,err.message,false)}finally{busy(go,false,"Save new password")}});"""
+    return _auth_page("New password", body, script)
+
+
+@router.get("/app")
+def customer_app():
+    response = FileResponse(_STATIC / "app.html")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
