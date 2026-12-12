@@ -634,7 +634,8 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
     return get_document(account_id, doc_id)
 
 
-def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None) -> dict[str, Any] | None:
+def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: int | None = None,
+                     all_lines: bool = False) -> dict[str, Any] | None:
     """The customer sets the category of an invoice (or of one line). Returns the updated document."""
     from app import custom_categories as cc
     from app.categories import BY_ID, DISCLAIMER, custom_block
@@ -659,8 +660,8 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
         else:
             block = custom_block(own, "customer_set", "You set this category.")
         result["tax_category"] = block
-        for item in lines:   # lines that followed the invoice keep following it
-            if (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
+        for item in lines:   # lines that followed the invoice keep following it (all of them with all_lines)
+            if all_lines or (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
                 item["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "from_invoice",
                                         **({"name": cname} if own else {})}
         summary["tax_category"], summary["tax_category_status"] = cid, "customer_set"

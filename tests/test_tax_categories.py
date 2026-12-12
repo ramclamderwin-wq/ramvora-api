@@ -194,3 +194,51 @@ def test_a_statement_gets_no_expense_category():
 
 def test_software_says_it_belongs_under_other_expenses():
     assert "Other expenses (line 27b)" in suggest(res("Adobe Inc", ("Creative Cloud subscription", "659.88")))["note"]
+
+
+# ----------------------------------------------------------------- all at once (owner request 2026-12-12:
+# "there needs to be an option where i can change all tax categories at once")
+
+def _two_line_invoice(c, name="a.pdf"):
+    from tests.test_web_app import upload
+    d = upload(c, name=name).json()
+    assert len(d["result"]["line_items"]) >= 2
+    return d
+
+
+def test_many_invoices_and_all_their_lines_at_once(env):
+    c = register(env)
+    a, b = _two_line_invoice(c), _two_line_invoice(c, "b.pdf")
+    # One line was set by hand before: "all at once" changes it too.
+    c.post(f"/web/api/invoices/{a['id']}/category", json={"category": "advertising", "line_no": 1})
+    r = c.post("/web/api/invoices/category", json={"ids": [a["id"], b["id"]], "category": "repairs_maintenance"})
+    assert r.status_code == 200, r.text and r.json() == {"changed": 2, "skipped": 0}
+    for d in (a, b):
+        res = c.get(f"/web/api/invoices/{d['id']}").json()["result"]
+        assert res["tax_category"]["category"] == "repairs_maintenance" and res["tax_category"]["status"] == "customer_set"
+        assert {i["tax_category"]["category"] for i in res["line_items"]} == {"repairs_maintenance"}
+    rows = c.get("/web/api/invoices").json()["items"]
+    assert {r["tax_category"] for r in rows} == {"repairs_maintenance"}
+    # Unknown categories and other accounts' invoices are refused.
+    assert c.post("/web/api/invoices/category", json={"ids": [a["id"]], "category": "nope"}).status_code == 422
+    other = register(env, "other@corp.test")
+    assert other.post("/web/api/invoices/category", json={"ids": [a["id"]], "category": "advertising"}).status_code == 404
+    assert c.get(f"/web/api/invoices/{a['id']}").json()["result"]["tax_category"]["category"] == "repairs_maintenance"
+
+
+def test_apply_to_all_lines_on_one_invoice(env):
+    c = register(env)
+    d = _two_line_invoice(c)
+    c.post(f"/web/api/invoices/{d['id']}/category", json={"category": "advertising", "line_no": 1})
+    # Without all_lines the hand-set line keeps its own category (as before) ...
+    res = c.post(f"/web/api/invoices/{d['id']}/category", json={"category": "supplies"}).json()["result"]
+    assert res["line_items"][0]["tax_category"]["category"] == "advertising"
+    # ... with it, every line takes the invoice's category.
+    res = c.post(f"/web/api/invoices/{d['id']}/category", json={"category": "supplies", "all_lines": True}).json()["result"]
+    assert {i["tax_category"]["category"] for i in res["line_items"]} == {"supplies"}
+
+
+def test_the_pages_offer_it():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert '"Set tax category…"' in html and '"/web/api/invoices/category"' in html and '"Apply to all lines")' in html

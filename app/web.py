@@ -636,6 +636,7 @@ class CategoryBody(BaseModel):
     category: str = Field(min_length=1, max_length=40)
     line_no: int | None = Field(default=None, ge=1, le=10000)
     remember: bool = True
+    all_lines: bool = False      # also set every line to this category (owner request 2026-12-12)
 
 
 @router.post("/invoices/{doc_id}/category")
@@ -645,7 +646,8 @@ def set_invoice_category(doc_id: str, body: CategoryBody, me: WebSession = Depen
     from app import categories
     account_id = int(me.account["id"])
     try:
-        doc = invoice_store.set_tax_category(account_id, doc_id, body.category, body.line_no)
+        doc = invoice_store.set_tax_category(account_id, doc_id, body.category, body.line_no,
+                                             all_lines=body.all_lines and body.line_no is None)
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not doc:
@@ -656,6 +658,32 @@ def set_invoice_category(doc_id: str, body: CategoryBody, me: WebSession = Depen
                                                   doc.get("folder_id"))
     doc["remembered_for_supplier"] = remembered
     return doc
+
+
+class BulkCategoryBody(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+    category: str = Field(min_length=1, max_length=40)
+
+
+@router.post("/invoices/category")
+def set_categories_at_once(body: BulkCategoryBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Set the tax category of many invoices at once, and of all their lines (owner request
+    2026-12-12: "an option where i can change all tax categories at once"). Supplier memory is
+    not changed: that stays a choice made on one invoice."""
+    account_id = int(me.account["id"])
+    changed, missing = 0, 0
+    for doc_id in dict.fromkeys(body.ids):
+        try:
+            doc = invoice_store.set_tax_category(account_id, doc_id, body.category, None, all_lines=True)
+        except ValueError as exc:
+            raise ApiError(422, "invalid_request", str(exc)) from exc
+        if doc:
+            changed += 1
+        else:
+            missing += 1
+    if not changed:
+        raise ApiError(404, "not_found", "None of the selected invoices are available.")
+    return {"changed": changed, "skipped": missing}
 
 
 class DirectionBody(BaseModel):

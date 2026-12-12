@@ -589,5 +589,5 @@ def test_the_invoice_page_offers_mark_as_checked():
 def test_the_tax_category_check_confirms_the_suggestion():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
-    assert 'onclick: () => save(tc.category)' in html and '"Confirm this tax category"' in html
+    assert 'onclick: () => save(tc.category, false)' in html and '"Confirm this tax category"' in html
     assert 'tc.status === "customer_set" ? "ok"' in html

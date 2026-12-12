@@ -504,9 +504,9 @@ VIEWS.invoices = async () => {
   const params = new URLSearchParams({...query, limit: 25});
   const data = await api("/web/api/invoices?" + params);
   const sel = new Set();
-  const countLabel = h("span", {class: "muted small"}, "Select invoices to move, export or delete");
+  const countLabel = h("span", {class: "muted small"}, "Select invoices to move, set a tax category, export or delete");
   const bulkBtns = [];
-  const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to move, export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
+  const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to move, set a tax category, export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
   const mk = (label, fn, cls = "light") => { const b = h("button", {class: "btn small " + cls, disabled: true, onclick: fn}, label); bulkBtns.push(b); return b; };
   const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
   const del = async () => { if (!confirmBox(`Delete ${sel.size} saved result(s)? This can't be undone.`)) return; try { const d = await api("/web/api/invoices/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } };
@@ -520,6 +520,20 @@ VIEWS.invoices = async () => {
     try { const d = await api("/web/api/invoices/move", {method: "POST", json: {ids: [...sel], folder_id: target || null}});
       toast(`${d.moved} moved to ${target ? folderName(target) : "Unfiled"}.`); route(); }
     catch (e) { toast(e.message); moveSel.value = "__pick"; }
+  });
+  // Set the tax category of every selected invoice (and all its lines) at once.
+  const catBulk = h("select", {"aria-label": "Set tax category for selected invoices", disabled: true, style: "max-width:210px"},
+    h("option", {value: "__pick"}, "Set tax category…"), ...catOptions("__pick"));
+  catBulk.value = "__pick";
+  bulkBtns.push(catBulk);
+  catBulk.addEventListener("change", async () => {
+    let value = catBulk.value;
+    if (value === "__pick") return;
+    if (value === ADD_OWN) { const c = await addOwnCategory(); if (!c) { catBulk.value = "__pick"; return; } value = c.id; }
+    if (!confirmBox(`Set the tax category of ${sel.size} invoice(s), and all their lines, to "${catName(value) || value}"?`)) { catBulk.value = "__pick"; return; }
+    try { const d = await api("/web/api/invoices/category", {method: "POST", json: {ids: [...sel], category: value}});
+      toast(`Tax category set on ${d.changed} invoice(s).`); route(); }
+    catch (e) { toast(e.message); catBulk.value = "__pick"; }
   });
   const f = (name, el) => { el.value = FILTERS[name]; el.addEventListener("change", () => { FILTERS[name] = el.value; FILTERS.offset = 0; route(); }); return el; };
   const search = h("input", {type: "search", placeholder: "Search supplier, invoice number, file name or total", "aria-label": "Search invoices", value: FILTERS.q});
@@ -542,7 +556,7 @@ VIEWS.invoices = async () => {
                  exportControl: invoiceFolderExport(FILTERS.folder)}),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
-      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, catBulk, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
       table,
       pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
         h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
@@ -891,21 +905,23 @@ function taxCategoryCard(d, r) {
   const tc = r.tax_category;
   if (!tc) return null;
   const remember = h("input", {type: "checkbox", checked: true});
-  const save = async value => {
+  const save = async (value, allLines) => {
     try {
-      const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked}});
+      const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked, all_lines: !!allLines}});
       toast(out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.");
       route();
     } catch (e) { toast(e.message); }
   };
   // "Check" on a suggested category: click it to confirm the suggestion is right (same as choosing it).
   const status = tc.status === "check"
-    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: () => save(tc.category),
+    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: () => save(tc.category, false),
         title: "Click to confirm this category is right", "aria-label": "Confirm this tax category"}, "Check")
     : h("span", {class: "badge " + (tc.status === "uncategorised" ? "warn" : tc.status === "not_applicable" || tc.status === "customer_set" ? "ok" : "info")}, CAT_STATUS[tc.status] || tc.status);
   return h("div", {class: "card grid", style: "gap:10px"},
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Tax category (suggested)"), status),
-    h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, save, "Tax category for this invoice"),
+    h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, value => save(value), "Tax category for this invoice"),
+      (r.line_items || []).length > 1 ? h("button", {class: "btn light small", onclick: () => save(tc.category, true),
+        title: "Give every line on this invoice the category above"}, "Apply to all lines") : null,
       d.supplier_name ? h("label", {class: "small row", style: "gap:6px"}, remember, `Use for future invoices from ${d.supplier_name}`) : null),
     h("p", {class: "muted small"}, tc.reason || ""),
     tc.note ? h("p", {class: "small"}, tc.note) : null,
