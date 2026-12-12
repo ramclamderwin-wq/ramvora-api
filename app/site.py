@@ -134,9 +134,10 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
     menu = "".join(
         f'<a href="/products/{esc(p.id)}">{icon(p.icon)}<span><strong>{esc(p.name)}</strong> {badge(p)}'
         f'<small>{esc(p.tagline)}</small></span></a>' for p in visible_products())
-    def nav(href: str, label: str, key: str, extra: str = "") -> str:
+    def nav(href: str, label: str, key: str, extra: str = "", ident: str = "") -> str:
         current = ' aria-current="page"' if active == key else ""
-        return f'<a href="{href}"{current} class="{extra}">{label}</a>'
+        attr = f' id="{ident}"' if ident else ""
+        return f'<a href="{href}"{current} class="{extra}"{attr}>{label}</a>'
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description or title)}">
@@ -146,7 +147,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 <nav class="nav" aria-label="Main">
 <details><summary>Products &#9662;</summary><div class="menu">{menu}</div></details>
 {nav("/pricing", "Pricing", "pricing", "hide-sm")}{nav("/docs", "Docs", "docs")}
-{nav("/login", "Sign in", "login", "hide-sm")}{nav("/signup", "Start free", "signup", "cta")}
+{nav("/login", "Sign in", "login", "hide-sm", "nav-signin")}{nav("/signup", "Start free", "signup", "cta", "nav-start")}
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
@@ -158,6 +159,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 
 # Shared form behaviour: checkout ("Get API key") and waitlist forms.
 FORMS_JS = r"""
+fetch("/web/api/me",{credentials:"same-origin"}).then(r=>{if(!r.ok)return;const a=document.getElementById("nav-signin"),b=document.getElementById("nav-start");if(a)a.remove();if(b){b.href="/app";b.textContent="Open my dashboard"}}).catch(()=>{});
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.error&&d.error.message)||"Something went wrong. Please try again.");return d}
 document.querySelectorAll("form[data-checkout]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status"),email=f.email.value.trim(),plan=(e.submitter&&e.submitter.value)||f.dataset.plan;if(!email){s.textContent="Enter your email address first.";return}s.textContent="Opening secure Stripe Checkout…";try{const d=await post("/v1/billing/checkout",{plan,email,product:f.dataset.checkout});location.href=d.checkout_url}catch(err){s.textContent=err.message}}));
 document.querySelectorAll("form[data-waitlist]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status");try{const d=await post("/v1/waitlist",{product:f.dataset.waitlist,email:f.email.value.trim()});s.textContent=d.message;f.reset()}catch(err){s.textContent=err.message}}));

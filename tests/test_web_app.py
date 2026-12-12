@@ -542,3 +542,15 @@ def test_the_check_badge_is_a_button_on_the_invoice_page():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
     assert "function lineCheck(d, it)" in html and '"✓ Checked"' in html and "checked: !!flagged" in html
+
+
+def test_the_logo_keeps_a_signed_in_person_in_the_dashboard(env):
+    # Owner report 2026-12-12: "When i click on the ramvora logo on the site it signs me out". The
+    # logo led to the public homepage, which only offered "Sign in". The session was never ended.
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert '<a class="brand" href="#overview"' in html
+    c = register(env)
+    home = c.get("/", headers={"accept": "text/html"}).text
+    assert 'id="nav-signin"' in home and 'fetch("/web/api/me"' in home and "Open my dashboard" in home
+    assert c.get("/web/api/me").status_code == 200        # visiting the homepage does not sign anyone out
