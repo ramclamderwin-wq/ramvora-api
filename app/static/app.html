@@ -889,7 +889,7 @@ function lineItemsCard(d, items, itemTable, footer) {
         Object.entries(el).forEach(([k, input]) => { if ((input.value.trim() || null) !== (it[k] == null ? null : String(it[k]))) c[k] = input.value.trim(); });
         return c; }).filter(c => Object.keys(c).length > 1);
       if (!changes.length) return view();
-      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast("Line items saved."); route(); }
+      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast("Line items saved."); refreshHere(); }
       catch (e) { toast(e.message); }
     };
     box.replaceChildren(h("h2", {}, "Edit line items"),
@@ -909,7 +909,7 @@ function taxCategoryCard(d, r) {
     try {
       const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked, all_lines: !!allLines}});
       toast(out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.");
-      route();
+      refreshHere();
     } catch (e) { toast(e.message); }
   };
   // "Check" on a suggested category: click it to confirm the suggestion is right (same as choosing it).
@@ -947,7 +947,7 @@ function lineCheck(d, it) {
   if (!flagged && !it.checked) return h("span", {class: "badge ok"}, "Adds up");
   const mark = async () => {
     try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: [{line_no: it.line_no, checked: !!flagged}]}});
-      toast(flagged ? `Line ${it.line_no} marked as checked.` : `Line ${it.line_no} needs checking again.`); route(); }
+      toast(flagged ? `Line ${it.line_no} marked as checked.` : `Line ${it.line_no} needs checking again.`); refreshHere(); }
     catch (e) { toast(e.message); }
   };
   return flagged
@@ -963,7 +963,7 @@ function directionLine(d, sent) {
   sel.value = sent ? "sent" : "received";
   sel.addEventListener("change", async () => {
     try { await api(`/web/api/invoices/${d.id}/direction`, {method: "POST", json: {direction: sel.value}});
-      toast(sel.value === "sent" ? "Marked as an invoice you sent." : "Marked as a bill you received."); route(); }
+      toast(sel.value === "sent" ? "Marked as an invoice you sent." : "Marked as a bill you received."); refreshHere(); }
     catch (e) { toast(e.message); sel.value = sent ? "sent" : "received"; }
   });
   return h("div", {class: "row", style: "gap:8px"}, h("span", {class: "muted small"}, "This is:"), sel);
@@ -981,7 +981,7 @@ VIEWS.invoice = async id => {
   // A flagged value the customer has looked at: click to mark it as checked (green); click again to undo.
   const markField = (k, on) => async () => {
     try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: on ? {checked: [k]} : {unchecked: [k]}});
-      toast(on ? "Marked as checked." : "Marked to check again."); route(); }
+      toast(on ? "Marked as checked." : "Marked to check again."); refreshHere(); }
     catch (e) { toast(e.message); }
   };
   const fields = LABELS.map(([k, label]) => {
@@ -1009,7 +1009,7 @@ VIEWS.invoice = async id => {
         const changed = {};
         inputs.forEach(([k, el]) => { if ((el.value.trim() || null) !== (f[k] ?? null)) changed[k] = el.value.trim(); });
         if (!Object.keys(changed).length) return view();
-        try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {fields: changed}}); toast("Saved. Exports now use your corrections."); route(); }
+        try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {fields: changed}}); toast("Saved. Exports now use your corrections."); refreshHere(); }
         catch (e) { toast(e.message); }
       };
       box.replaceChildren(h("h2", {}, "Edit invoice details"),
@@ -1597,6 +1597,8 @@ async function reloadIfUpdated() {
   return false;
 }
 let ORIGINAL_PAGE = null, KEEP_SCROLL = false;  // paging the original across invoices of one file
+// Re-draw the current page after a small change (Check, Mark as checked, tax category) without jumping to the top.
+async function refreshHere() { const y = window.scrollY; KEEP_SCROLL = true; await route(); window.scrollTo(0, y); }
 async function route() {
   if (await reloadIfUpdated()) return;
   const [name, arg] = (location.hash.slice(1) || "overview").split("/");

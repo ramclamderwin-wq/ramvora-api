@@ -544,6 +544,22 @@ def test_the_check_badge_is_a_button_on_the_invoice_page():
     assert "function lineCheck(d, it)" in html and '"✓ Checked"' in html and "checked: !!flagged" in html
 
 
+def test_checking_things_on_an_invoice_does_not_jump_to_the_top():
+    # Owner report 2026-12-12: "after clicking check on items that needs to be check it scrolls to the
+    # top of the page and i have to scroll down". The Check buttons re-drew the page with route(), which
+    # always scrolled to the top. They now use refreshHere(), which keeps the current scroll position.
+    import re
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert "async function refreshHere() { const y = window.scrollY; KEEP_SCROLL = true; await route(); window.scrollTo(0, y); }" in html
+    for name in ("function lineCheck(d, it)", "const markField = (k, on)", "const save = async (value, allLines)"):
+        start = html.index(name)
+        body = html[start:start + 1500]
+        call = re.search(r"\b(refreshHere|route)\(\)", body)
+        assert call and call.group(1) == "refreshHere", name
+    # Moving to another page still starts at the top.
+    assert "if (!KEEP_SCROLL) window.scrollTo(0, 0);" in html
+
 def test_the_logo_keeps_a_signed_in_person_in_the_dashboard(env):
     # Owner report 2026-12-12: "When i click on the ramvora logo on the site it signs me out". The
     # logo led to the public homepage, which only offered "Sign in". The session was never ended.
