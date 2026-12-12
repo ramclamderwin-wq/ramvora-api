@@ -614,6 +614,8 @@ class LineEdit(BaseModel):
 class EditBody(BaseModel):
     fields: dict[str, str | None] = Field(default_factory=dict)
     line_items: list[LineEdit] = Field(default_factory=list, max_length=500)
+    checked: list[str] = Field(default_factory=list, max_length=40)     # flagged values the customer checked
+    unchecked: list[str] = Field(default_factory=list, max_length=40)   # ... and takes back
 
 
 @router.post("/invoices/{doc_id}/edit")
@@ -621,7 +623,8 @@ def edit_invoice(doc_id: str, body: EditBody, me: WebSession = Depends(current))
     """The customer corrects extracted values (header fields and line items)."""
     try:
         doc = invoice_store.edit_document(int(me.account["id"]), doc_id, body.fields,
-                                          [l.model_dump(exclude_unset=True) for l in body.line_items])
+                                          [l.model_dump(exclude_unset=True) for l in body.line_items],
+                                          checked=body.checked, unchecked=body.unchecked)
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not doc:

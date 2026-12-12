@@ -554,3 +554,40 @@ def test_the_logo_keeps_a_signed_in_person_in_the_dashboard(env):
     home = c.get("/", headers={"accept": "text/html"}).text
     assert 'id="nav-signin"' in home and 'fetch("/web/api/me"' in home and "Open my dashboard" in home
     assert c.get("/web/api/me").status_code == 200        # visiting the homepage does not sign anyone out
+
+
+def test_a_flagged_field_can_be_marked_as_checked_and_undone(env):
+    # Owner request 2026-12-12: flagged names and invoice numbers had "no way to say it was checked and
+    # it is correct for it to turn green".
+    c = register(env)
+    d = upload(c, lines=[l for l in INVOICE if not l.startswith("Invoice No")]).json()
+    flagged = d["result"]["fields_needing_review"]
+    name = next(k for k in flagged if k != "line_items")
+    r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": [name]})
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert name not in res["fields_needing_review"] and res["checked_fields"][name]["checked_at"]
+    assert res["fields"] == d["result"]["fields"]                                   # values unchanged
+    assert name not in c.get("/web/api/invoices").json()["items"][0]["needs_review"]
+    # A value that was not flagged is not marked; line items are marked line by line.
+    r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": ["total"]})
+    assert "total" not in (r.json()["result"].get("checked_fields") or {})
+    assert c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": ["line_items"]}).status_code == 422
+    # Undo: it needs checking again.
+    res = c.post(f"/web/api/invoices/{d['id']}/edit", json={"unchecked": [name]}).json()["result"]
+    assert name in res["fields_needing_review"] and "checked_fields" not in res
+    other = register(env, "other@corp.test")
+    assert other.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": [name]}).status_code == 404
+
+
+def test_the_invoice_page_offers_mark_as_checked():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert '"Mark as checked")' in html and "json: on ? {checked: [k]} : {unchecked: [k]}" in html
+
+
+def test_the_tax_category_check_confirms_the_suggestion():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
+    assert 'onclick: () => save(tc.category)' in html and '"Confirm this tax category"' in html
+    assert 'tc.status === "customer_set" ? "ok"' in html

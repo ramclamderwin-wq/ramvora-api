@@ -553,7 +553,8 @@ def _clean_value(name: str, value: Any) -> str | None:
 
 
 def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = None,
-                  line_items: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+                  line_items: list[dict[str, Any]] | None = None, checked: list[str] | None = None,
+                  unchecked: list[str] | None = None) -> dict[str, Any] | None:
     """The customer corrects extracted values. The first reading of every changed value is kept
     (result.edits) so nothing is lost; a corrected field no longer needs review; summaries and
     exports use the corrected values."""
@@ -578,6 +579,19 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         edits[name] = {"original": first, "value": new, "edited_at": when}
         current[name] = new
         review.discard(name)
+    # The customer looked at a flagged value and says it is right (it turns green), or takes that back.
+    marks = result.setdefault("checked_fields", {})
+    for name in checked or []:
+        if name == "line_items":
+            raise ValueError("Mark line items as checked one line at a time.")
+        if name in review:
+            marks[name] = {"checked_at": when}
+            review.discard(name)
+    for name in unchecked or []:
+        if marks.pop(name, None) is not None:
+            review.add(name)
+    if not marks:
+        result.pop("checked_fields", None)
     lines = result.get("line_items") or []
     for change in line_items or []:
         target = next((i for i in lines if i.get("line_no") == change.get("line_no")), None)

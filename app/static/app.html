@@ -75,6 +75,8 @@ td a.rowlink{color:var(--ink);font-weight:600;text-decoration:none}td a.rowlink:
 .field b{font-size:16px;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .field.flag{border-color:#E9B95A;background:var(--warn-bg)}.field.flag span::after{content:" · check";color:var(--warn)}
 .field.missing b{color:var(--steel-2);font-weight:500}
+.field.checked{border-color:#7CC59A;background:var(--ok-bg)}
+.field button.mark{justify-self:start;margin-top:4px;border:0;cursor:pointer}
 ul.warn{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px}
 .filters{display:grid;grid-template-columns:2fr repeat(4,minmax(0,1fr)) auto;gap:10px;align-items:end}
 .bulk{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -889,7 +891,6 @@ function taxCategoryCard(d, r) {
   const tc = r.tax_category;
   if (!tc) return null;
   const remember = h("input", {type: "checkbox", checked: true});
-  const status = h("span", {class: "badge " + (tc.status === "check" || tc.status === "uncategorised" ? "warn" : tc.status === "not_applicable" ? "ok" : "info")}, CAT_STATUS[tc.status] || tc.status);
   const save = async value => {
     try {
       const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked}});
@@ -897,6 +898,11 @@ function taxCategoryCard(d, r) {
       route();
     } catch (e) { toast(e.message); }
   };
+  // "Check" on a suggested category: click it to confirm the suggestion is right (same as choosing it).
+  const status = tc.status === "check"
+    ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0", onclick: () => save(tc.category),
+        title: "Click to confirm this category is right", "aria-label": "Confirm this tax category"}, "Check")
+    : h("span", {class: "badge " + (tc.status === "uncategorised" ? "warn" : tc.status === "not_applicable" || tc.status === "customer_set" ? "ok" : "info")}, CAT_STATUS[tc.status] || tc.status);
   return h("div", {class: "card grid", style: "gap:10px"},
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Tax category (suggested)"), status),
     h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, save, "Tax category for this invoice"),
@@ -955,10 +961,22 @@ VIEWS.invoice = async id => {
   const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
   const sent = r.direction === "sent";
   const LABELS = sent ? [["supplier_name", "From (your business)"], ["customer_name", "Customer"], ...FIELD_LABELS.slice(1)] : FIELD_LABELS;
+  const checkedMarks = r.checked_fields || {};
+  // A flagged value the customer has looked at: click to mark it as checked (green); click again to undo.
+  const markField = (k, on) => async () => {
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: on ? {checked: [k]} : {unchecked: [k]}});
+      toast(on ? "Marked as checked." : "Marked to check again."); route(); }
+    catch (e) { toast(e.message); }
+  };
   const fields = LABELS.map(([k, label]) => {
     const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
-    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
-      edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null);
+    const isChecked = !flagged.has(k) && !!checkedMarks[k];
+    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
+      edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null,
+      flagged.has(k) ? h("button", {type: "button", class: "badge warn mark", onclick: markField(k, true),
+        title: "Click when you have checked this value against the invoice", "aria-label": `Mark ${label} as checked`}, "Mark as checked") : null,
+      isChecked ? h("button", {type: "button", class: "badge ok mark", onclick: markField(k, false),
+        title: "You checked this value. Click to undo.", "aria-label": `Undo: ${label} needs checking again`}, "✓ Checked") : null);
   });
   // Correct the extracted values (the first reading of each value is kept and shown).
   const detailsCard = () => {
