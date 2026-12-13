@@ -35,7 +35,7 @@
     - Every guess flagged for human review; nothing is invented
     - API files processed in memory and never stored; app uploads kept encrypted for 90 days
   example_request: |
-    curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-text \
+    curl -X POST https://ramvora.io/v1/invoices/extract-text \
       -H "Authorization: Bearer $RAMVORA_KEY" \
       -H "Content-Type: application/json" \
       -d '{"text": "Acme Supplies LLC\nInvoice No: INV-1001\nDate: 2026-03-15\nSubtotal: $100.00\nSales Tax: $8.25\nTotal Due: USD 108.25"}'
@@ -58,14 +58,14 @@
     endpoint: /v1/invoices/extract-text
     label: Try invoice extraction
     placeholder: "Acme Supplies LLC\nInvoice No: INV-1001\nDate: 2026-11-20\nSubtotal: $100.00\nSales Tax: $8.25\nTotal Due: USD 108.25"
-  # Approved 2026-11-30: Free plan, 20 pages a month (see plans).
-  free_quota_per_month: 20
+  # Decided 2026-12-13: Free plan, 200 pages a month (see plans).
+  free_quota_per_month: 200
   plans:
     # Free plan: no Stripe price; every new web account starts here.
     - id: free
       name: Free
       price_usd_month: 0
-      monthly_quota: 20
+      monthly_quota: 200
       quota_env: PLAN_FREE_MONTHLY_LIMIT
     - id: starter
       name: Starter

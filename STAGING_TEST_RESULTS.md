@@ -125,7 +125,7 @@ End-to-end journey on staging with Resend test inboxes (`delivered+...@resend.de
 |---|---|---|
 | 54 | Sign up; confirmation email sent from no-reply@ramvora.io; sign-in refused until confirmed | PASS |
 | 55 | Confirm email (link single-use); session cookie Secure + HttpOnly + SameSite=Lax | PASS |
-| 56 | Sign out / sign in; Free plan 20 pages; reset date shown | PASS |
+| 56 | Sign out / sign in; Free plan monthly pages (20 at the time of this test; 200 from 2026-12-13); reset date shown | PASS |
 | 57 | Choose a plan: Stripe test Checkout session created for the signed-in account | PASS (session `cs_test_...`) |
 | 58 | Upload text PDF and scanned image; results with line items and review flags | PASS (DBT-2026-0412 USD 3,067.00; ECE-5531 USD 1,470.00) |
 | 59 | History, search, retention date (90 days) | PASS |

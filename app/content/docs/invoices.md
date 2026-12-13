@@ -9,7 +9,7 @@ Scopes: `invoices:write` to extract, `invoices:read` to read usage.
 # Quick start
 
 ```bash
-curl -X POST https://ramvora-api-zxug.onrender.com/v1/invoices/extract-file \
+curl -X POST https://ramvora.io/v1/invoices/extract-file \
   -H "Authorization: Bearer $RAMVORA_KEY" \
   -F "file=@invoice.pdf"
 ```

@@ -142,7 +142,7 @@ def test_new_upload_path_gets_the_upload_size_limit(client):
 
 
 def test_root_still_returns_json_for_scripts_and_html_for_browsers(client):
-    assert client.get("/").json()["health"] == "/health"
+    assert client.get("/", headers={"accept": "application/json"}).json()["health"] == "/health"
     assert client.get("/", headers=HTML).headers["content-type"].startswith("text/html")
 
 

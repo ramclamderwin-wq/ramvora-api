@@ -68,7 +68,7 @@ def test_signup_verify_and_free_plan(env):
     me = c.get("/web/api/me").json()
     assert me["user"]["email"] == "owner@acme.test" and me["user"]["email_verified"] is True
     assert me["account"]["plan"]["id"] == "free"
-    assert me["usage"]["monthly_limit"] == 20 and me["usage"]["used"] == 0 and me["usage"]["resets_at"]
+    assert me["usage"]["monthly_limit"] == 200 and me["usage"]["used"] == 0 and me["usage"]["resets_at"]
     assert [p["id"] for p in me["plans"]] == ["free", "starter", "professional", "business"]
     assert [p["price_usd_month"] for p in me["plans"]] == [0, 19, 49, 149]
 
@@ -342,7 +342,7 @@ def test_checkout_links_subscription_to_the_account_and_cancel_returns_to_free(s
     # cancellation -> back to Free (account keeps working)
     apply_stripe_subscription_event("evt_cancel", 9999999999, "customer.subscription.deleted", "sub_1", "canceled", None, "cus_1")
     acc = get_account(account_id)
-    assert (acc["plan"], acc["monthly_limit"], acc["active"]) == ("free", 20, 1)
+    assert (acc["plan"], acc["monthly_limit"], acc["active"]) == ("free", 200, 1)
     assert upload(c).status_code == 200
 
 

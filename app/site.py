@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -130,6 +131,35 @@ def badge(product: Product) -> str:
     return f'<span class="badge {esc(product.status)}">{esc(label)}</span>' if label else ""
 
 
+PREVIEW_DESCRIPTION = ("Read invoices and bank statements in seconds. Clean data back, anything uncertain "
+                       "flagged for a person to check.")
+
+
+def public_base_url() -> str:
+    """The public site address for absolute links (APP_BASE_URL, else https://ramvora.io)."""
+    value = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    return value if value.startswith(("https://", "http://")) else "https://ramvora.io"
+
+
+def _preview_tags(title: str, description: str) -> str:
+    """Open Graph and Twitter card tags, so a shared link previews cleanly (LinkedIn, Slack, X)."""
+    base = public_base_url()
+    text = description if description != title else PREVIEW_DESCRIPTION
+    return (f'<meta property="og:type" content="website"><meta property="og:site_name" content="RAMVORA">'
+            f'<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(text)}">'
+            f'<meta property="og:image" content="{base}/og-image.png"><meta property="og:image:width" content="1200">'
+            f'<meta property="og:image:height" content="630"><meta property="og:image:alt" content="RAMVORA: invoices and bank statements, read for you">'
+            f'<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{esc(title)}">'
+            f'<meta name="twitter:description" content="{esc(text)}"><meta name="twitter:image" content="{base}/og-image.png">')
+
+
+@router.get("/og-image.png", include_in_schema=False)
+def og_image():
+    response = FileResponse(Path(__file__).parent / "static" / "og-image.png", media_type="image/png")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
 def page(title: str, body: str, *, active: str = "", description: str = "", script: str = "") -> HTMLResponse:
     menu = "".join(
         f'<a href="/products/{esc(p.id)}">{icon(p.icon)}<span><strong>{esc(p.name)}</strong> {badge(p)}'
@@ -141,6 +171,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description or title)}">
+{_preview_tags(title, description or title)}
 <link rel="icon" href="{FAVICON}"><style>{CSS}</style></head><body>
 <header class="topbar"><div class="inner">
 <a class="brand" href="/" aria-label="RAMVORA home">{WORDMARK}</a>
@@ -201,14 +232,28 @@ def waitlist_form(product: Product) -> str:
 
 # --------------------------------------------------------------------------- pages
 
+def free_pages() -> int:
+    """The Free plan's monthly pages, as the plan really allows (PLAN_FREE_MONTHLY_LIMIT on Render,
+    else products.yaml), so the website never promises a different number."""
+    product = get_product("invoices")
+    plan = product.free_plan if product else None
+    return plan.quota if plan else 0
+
+
 def _wants_html(request: Request) -> bool:
-    return "text/html" in request.headers.get("accept", "")
+    """HTML unless JSON is clearly asked for (Accept: application/json without text/html, or
+    ?format=json). Browsers, link previews (LinkedIn, Slack) and plain curl get the web page;
+    uptime checks use /health."""
+    if request.query_params.get("format") == "json":
+        return False
+    accept = request.headers.get("accept", "").lower()
+    return "text/html" in accept or "application/json" not in accept
 
 
 @router.get("/")
 def home(request: Request):
     if not _wants_html(request):
-        # Unchanged JSON for scripts and monitors that call the root URL.
+        # The same JSON as before, for scripts that ask for it.
         from app.main import APP_NAME, APP_TAGLINE, APP_VERSION
         return JSONResponse({"name": APP_NAME, "version": APP_VERSION, "tagline": APP_TAGLINE,
                              "dashboard": "/dashboard", "docs": "/docs", "health": "/health",
@@ -220,7 +265,7 @@ def home(request: Request):
 <p class="eyebrow">RAMVORA platform</p>
 <h1>APIs that read business documents for you.</h1>
 <p class="lead">Upload an invoice in your browser, or send it from your own software. Get clean data back,
-with anything uncertain flagged for a person to check. Free to start: 20 pages a month, no card needed.</p>
+with anything uncertain flagged for a person to check. Free to start: {free_pages():,} pages a month, no card needed.</p>
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
 </div></section>
 <main><div class="inner">
@@ -419,8 +464,8 @@ def _auth_page(title: str, body: str, script: str) -> HTMLResponse:
 
 @router.get("/signup")
 def signup_page():
-    body = """<h1>Create your RAMVORA account</h1>
-<p class="muted">Free to start: 20 invoice pages a month. No card needed.</p>
+    body = f"""<h1>Create your RAMVORA account</h1>
+<p class="muted">Free to start: {free_pages():,} invoice pages a month. No card needed.</p>
 <div class="msg" id="msg" role="status"></div>
 <form id="f" novalidate>
 <label>Work email<input id="email" name="email" type="email" autocomplete="email" required></label>

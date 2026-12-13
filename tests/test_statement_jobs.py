@@ -85,8 +85,9 @@ def test_short_statements_are_still_read_while_you_wait(roomy):
     assert "job" not in st and len(st["transactions"]) == rows
 
 
-def test_not_enough_pages_left_is_refused_up_front_and_nothing_is_charged(on):
-    c = register(on)                                               # free plan: 20 pages in tests
+def test_not_enough_pages_left_is_refused_up_front_and_nothing_is_charged(on, monkeypatch):
+    monkeypatch.setenv("PLAN_FREE_MONTHLY_LIMIT", "20")            # fewer pages left than the file has
+    c = register(on)
     r = send(c, long_statement(core.MAX_PDF_PAGES + 1)[0])
     assert r.status_code == 429 and r.json()["error"]["code"] == "quota_exceeded"
     assert "No pages were charged" in r.json()["error"]["message"] and used(c) == 0

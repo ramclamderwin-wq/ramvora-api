@@ -15,7 +15,7 @@ from app.security import create_api_key, init_db
 def test_public_branding(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "b.db"))
     with TestClient(app) as client:
-        root = client.get("/").json()  # scripts (no text/html Accept) still get JSON
+        root = client.get("/", headers={"accept": "application/json"}).json()  # scripts that ask for JSON still get it
         assert root["name"] == "RAMVORA API"  # platform name since 0.6.0
         assert root["tagline"] == "Built for what's next."
         body = client.get("/health").json()

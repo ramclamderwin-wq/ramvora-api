@@ -4,14 +4,14 @@ RAMVORA is a set of APIs that read business documents. **One account, one API ke
 and one bill** work across every product. This page applies to all products; each product
 has its own page for its endpoints.
 
-Base URL (staging): `https://ramvora-api-zxug.onrender.com`
+Base URL: `https://ramvora.io`
 
 # Authentication
 
 Send your API key in the `Authorization` header on every request:
 
 ```bash
-curl https://ramvora-api-zxug.onrender.com/v1/account \
+curl https://ramvora.io/v1/account \
   -H "Authorization: Bearer $RAMVORA_KEY"
 ```
 
