@@ -76,3 +76,26 @@ def test_the_preview_image_is_a_1200_by_630_png(client):
     r = client.get("/og-image.png")
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     assert Image.open(io.BytesIO(r.content)).size == (1200, 630)
+
+
+# Nice to have from the same note.
+
+def test_a_sample_invoice_can_be_tried_from_the_upload_page(client):
+    r = client.get("/sample-invoice.pdf")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
+    assert r.content == (ROOT / "demo/invoices/demo-001-en-standard.pdf").read_bytes()   # the made-up demo invoice
+    html = (ROOT / "app/static/app.html").read_text()
+    assert '"Try a sample invoice"' in html and 'fetch("/sample-invoice.pdf"' in html
+
+
+def test_the_app_header_has_a_send_feedback_link():
+    html = (ROOT / "app/static/app.html").read_text()
+    assert 'id="feedback" href="mailto:support@ramvora.io?subject=RAMVORA%20feedback">Send feedback</a>' in html
+
+
+def test_the_home_page_names_quickbooks_only_when_that_export_is_on(client, monkeypatch):
+    monkeypatch.delenv("QUICKBOOKS_EXPORT", raising=False)
+    monkeypatch.delenv("APPFOLIO_EXPORT", raising=False)
+    assert "QuickBooks" not in client.get("/").text
+    monkeypatch.setenv("QUICKBOOKS_EXPORT", "on")
+    assert "Export to QuickBooks and AppFolio or CSV." in client.get("/").text

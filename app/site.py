@@ -153,6 +153,13 @@ def _preview_tags(title: str, description: str) -> str:
             f'<meta name="twitter:description" content="{esc(text)}"><meta name="twitter:image" content="{base}/og-image.png">')
 
 
+@router.get("/sample-invoice.pdf", include_in_schema=False)
+def sample_invoice():
+    """A made-up invoice (demo/invoices/demo-001) for the app's "Try a sample invoice" button."""
+    return FileResponse(Path(__file__).parent / "static" / "sample-invoice.pdf", media_type="application/pdf",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @router.get("/og-image.png", include_in_schema=False)
 def og_image():
     response = FileResponse(Path(__file__).parent / "static" / "og-image.png", media_type="image/png")
@@ -240,6 +247,13 @@ def free_pages() -> int:
     return plan.quota if plan else 0
 
 
+def _exports_line() -> str:
+    """Name the exports that are switched on, so the home page only promises what works."""
+    from app import appfolio, quickbooks
+    names = [n for n, on in (("QuickBooks", quickbooks.enabled()), ("AppFolio", appfolio.enabled())) if on]
+    return f"Export to {' and '.join(names)} or CSV. " if names else ""
+
+
 def _wants_html(request: Request) -> bool:
     """HTML unless JSON is clearly asked for (Accept: application/json without text/html, or
     ?format=json). Browsers, link previews (LinkedIn, Slack) and plain curl get the web page;
@@ -265,7 +279,7 @@ def home(request: Request):
 <p class="eyebrow">RAMVORA platform</p>
 <h1>APIs that read business documents for you.</h1>
 <p class="lead">Upload an invoice in your browser, or send it from your own software. Get clean data back,
-with anything uncertain flagged for a person to check. Free to start: {free_pages():,} pages a month, no card needed.</p>
+with anything uncertain flagged for a person to check. {_exports_line()}Free to start: {free_pages():,} pages a month, no card needed.</p>
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
 </div></section>
 <main><div class="inner">
