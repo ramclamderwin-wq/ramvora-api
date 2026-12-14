@@ -205,3 +205,37 @@ def test_duplicate_found_when_one_page_lost_the_shop_name():
     assert split.ranges == [(1, 1), (2, 2)]
     result, _ = main._bundle_result(split, pages, "\n".join(pages), extract_invoice_fields, True, main._OcrInfo())
     assert result["invoices"][1].get("possible_duplicate_of_page") == 1
+
+
+def test_tip_is_its_own_field_and_the_receipt_adds_up():
+    r = extract_invoice_fields(RESTAURANT)
+    assert r["fields"]["tip"] == "8.00"
+    assert not any("does not equal" in w for w in r["warnings"])
+    assert not any("unclear 'Total' line" in w for w in r["warnings"])
+    assert not {"subtotal", "tax", "total"} & set(r["fields_needing_review"])
+
+
+def test_results_without_a_tip_keep_their_exact_fields():
+    assert "tip" not in fields(PHARMACY)
+    assert "tip" not in fields(DINER_BILL)     # the suggested-tip table is not a tip
+
+
+def test_receipt_on_the_website_has_no_table_header_note():
+    from app.web import _web_result
+    r = _web_result(RESTAURANT)
+    assert not any("table header" in i["message"] for i in r["line_item_issues"])
+
+
+def test_tip_column_in_csv_only_when_a_receipt_has_one():
+    from app import invoice_store
+    doc = lambda f: {"filename": "r.pdf", "result": {"fields": f}}
+    with_tip = invoice_store.export_csv([doc({"total": "50.80", "tip": "8.00"})])
+    without = invoice_store.export_csv([doc({"total": "10.70"})])
+    assert with_tip.splitlines()[0].endswith(",tip") and with_tip.splitlines()[1].endswith(",8.00")
+    assert "tip" not in without.splitlines()[0]
+
+
+def test_app_shows_tip_and_counts_it_in_other_charges():
+    html = open("app/static/app.html").read()
+    assert '["tip", "Tip"]' in html
+    assert 'amt("insurance") + amt("tip")' in html

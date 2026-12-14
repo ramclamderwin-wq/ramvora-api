@@ -108,6 +108,7 @@ class ReceiptFix:
     total: str | None = None
     subtotal: str | None = None
     tax: str | None = None
+    tip: str | None = None      # a tip written on the slip: part of the total paid
     review: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)
 
@@ -277,8 +278,9 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
         return str(current), subtotal, ("The total could not be cross-checked against another line of the receipt "
                                         "(subtotal, items or payment); check it against the receipt.")
     if from_loose:
+        # A blurry "Total" label: flagged unless subtotal + tax (+ tip) confirms the amount ("" = use, no note).
         return str(current), (str(sub_value) if sub_value is not None and not subtotal else subtotal), \
-            "The total was read from an unclear 'Total' line; check it against the receipt."
+            ("" if support >= 2 else "The total was read from an unclear 'Total' line; check it against the receipt.")
     if current is None and paid:
         return str(paid[0]), subtotal, ("No 'Total' line could be read; the amount on the payment line was used. "
                                         "Check it against the receipt.")
@@ -324,10 +326,14 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
         fix.review.add("invoice_date")
         fix.notes.append(f"The date {fix.invoice_date} is more than five years old; the year may be misread. Check it.")
     new_total, new_sub, note = _total(lines, total, subtotal, tax)
-    if note:
+    if note is not None:
         fix.total, fix.subtotal = new_total, new_sub
-        fix.review.add("total")
-        fix.notes.append(note)
+        if note:
+            fix.review.add("total")
+            fix.notes.append(note)
+    tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
+    if len(tips) == 1 and tips[0] > 0 and fix.total and Decimal(fix.total) > tips[0]:
+        fix.tip = str(tips[0])
     if fix.total is None:
         short = _short_total(lines)
         if short is not None:

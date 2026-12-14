@@ -965,7 +965,7 @@ function taxCategoryCard(d, r) {
     h("p", {class: "muted small"}, (ME.tax_categories || {}).disclaimer || tc.disclaimer));
 }
 
-const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["insurance", "Insurance"], ["total", "Total"]];
+const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["insurance", "Insurance"], ["tip", "Tip"], ["total", "Total"]];
 function folderLine(d) {
   const sel = h("select", {"aria-label": "Folder for this invoice"}, ...folderOptions(d.folder_id || "", {create: true, what: "invoices"}).filter(Boolean));
   sel.addEventListener("change", async () => {
@@ -1009,7 +1009,7 @@ function directionLine(d, sent) {
 VIEWS.invoice = async id => {
   const [d] = await Promise.all([api("/web/api/invoices/" + encodeURIComponent(id)), loadFolders()]);
   const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
-  const money2 = ["subtotal", "tax", "discount", "shipping", "insurance", "total"];
+  const money2 = ["subtotal", "tax", "discount", "shipping", "insurance", "tip", "total"];
   // Charges that many invoices don't have: "None" instead of "Not found" when nothing is flagged.
   const optional = ["tax", "discount", "shipping", "insurance"];
   const edits = r.edits || {};
@@ -1023,7 +1023,7 @@ VIEWS.invoice = async id => {
       toast(on ? "Marked as checked." : "Marked to check again."); refreshHere(); }
     catch (e) { toast(e.message); }
   };
-  const fields = LABELS.filter(([k]) => k !== "insurance" || f[k] != null || edits[k]).map(([k, label]) => {
+  const fields = LABELS.filter(([k]) => (k !== "insurance" && k !== "tip") || f[k] != null || edits[k]).map(([k, label]) => {
     const v = f[k], show = v == null ? (optional.includes(k) && !flagged.has(k) ? "None on invoice" : "Not found") : money2.includes(k) ? money(v, null) : v;
     const isChecked = !flagged.has(k) && !!checkedMarks[k];
     return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
@@ -1037,7 +1037,7 @@ VIEWS.invoice = async id => {
   // show them as "Other charges" so the breakdown on screen always adds up to the total.
   const amt = k => f[k] == null || f[k] === "" || isNaN(Number(f[k])) ? 0 : Number(f[k]);
   const otherCharges = (f.subtotal == null || f.total == null) ? 0
-    : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance"))) * 100) / 100;
+    : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance") + amt("tip"))) * 100) / 100;
   if (Math.abs(otherCharges) >= 0.01) fields.push(h("div", {class: "field flag"}, h("span", {}, otherCharges > 0 ? "Other charges (not itemised)" : "Difference"),
     h("b", {}, money(otherCharges, null)), h("span", {class: "muted small"}, "Total minus the amounts above. Check it on the original.")));
   // Correct the extracted values (the first reading of each value is kept and shown).
@@ -1074,7 +1074,7 @@ VIEWS.invoice = async id => {
       h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
         try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
         catch (e) { toast(e.message); } }, "Tax category for line " + it.line_no) : "—"),
-      h("td", {}, lineCheck(d, it))))))) : h("p", {class: "muted"}, "No line-item table was found on this invoice.");
+      h("td", {}, lineCheck(d, it))))))) : h("p", {class: "muted"}, "No item lines could be read from this document.");
   const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
   const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
   $("title").textContent = f.supplier_name || d.filename || "Invoice";

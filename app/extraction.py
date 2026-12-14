@@ -1025,6 +1025,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         subtotal, total, tax = receipt.subtotal, receipt.total, receipt.tax
         if "total" in receipt.review:
             loose_fields.discard("total")
+    tip = receipt.tip if receipt else None
 
     currency = None
     currency_inferred = False
@@ -1108,6 +1109,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         "insurance": insurance,
         "total": total,
     }
+    if tip is not None:
+        fields["tip"] = tip     # only on receipts with a tip, so other results keep their exact shape
     if currency in THREE_DECIMAL_CURRENCIES:
         # In dinar currencies "12.345" is twelve dinars 345 fils, not twelve thousand.
         for name in _amount_shape_fields(text)[1]:
@@ -1181,7 +1184,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         # Discounts are subtracted whether printed as "-100.00" or "100.00".
         def parts(sub, disc, tx):
             return (Decimal(sub) - abs(Decimal(disc or "0")) + Decimal(shipping or "0")
-                    + Decimal(insurance or "0") + Decimal(tx or "0"))
+                    + Decimal(insurance or "0") + Decimal(tip or "0") + Decimal(tx or "0"))
         expected = parts(subtotal, discount, tax)
         if abs(expected - Decimal(total)) > Decimal("0.02"):
             # A misplaced or lost decimal point ("264,255.00" for 264.25, "148" for 14.80) gives a
@@ -1208,7 +1211,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                         fixed = ("total", total, str(candidate))
                         break
             elif discount is not None:
-                implied = Decimal(subtotal) + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tax or "0") - Decimal(total)
+                implied = (Decimal(subtotal) + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tip or "0")
+                           + Decimal(tax or "0") - Decimal(total))
                 if implied > 0 and same_digits(abs(Decimal(discount)), implied):
                     fixed = ("discount", discount, str(implied.quantize(Decimal("0.01"))))
             elif tax is not None:
