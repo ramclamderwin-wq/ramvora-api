@@ -288,3 +288,4 @@ def test_public_header_remembers_a_signed_in_visitor(env):
     assert 'localStorage.getItem("rv_in")==="1"' in home and "navIn(true)" in home
     assert 'localStorage.removeItem("rv_in")' in home                                  # signed out: back to "Sign in"
     assert 'localStorage.removeItem("rv_in")' in APP_HTML                              # sign-out clears it
+    assert 'CSRF = ME.csrf; try { localStorage.setItem("rv_in", "1"); }' in APP_HTML   # signing in sets it

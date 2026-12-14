@@ -212,7 +212,7 @@ async function download(path, opts) {
   const url = URL.createObjectURL(await r.blob()); const a = h("a", {href: url, download: name}); document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-async function loadMe() { ME = await api("/web/api/me"); CSRF = ME.csrf; paintChrome(); return ME; }
+async function loadMe() { ME = await api("/web/api/me"); CSRF = ME.csrf; try { localStorage.setItem("rv_in", "1"); } catch (_) {} paintChrome(); return ME; }
 
 function usageBlock(u, compact) {
   const pct = u.monthly_limit ? Math.min(100, Math.round(100 * u.used / u.monthly_limit)) : 0;
