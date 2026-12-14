@@ -1264,6 +1264,7 @@ class StatementMoveBody(BaseModel):
 
 class SavedRow(StatementRow):
     needs_review: bool = False
+    checked: bool = False          # the customer looked at a highlighted row and marked it as checked
 
 
 class StatementRowsBody(BaseModel):

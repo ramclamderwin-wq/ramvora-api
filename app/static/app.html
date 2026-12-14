@@ -1359,11 +1359,11 @@ function statementResult() {
   let saveTimer = null;
   const persist = () => { if (!s.id) return; clearTimeout(saveTimer); saveState.textContent = "Saving…";
     saveTimer = setTimeout(async () => {
-      try { await api(`/web/api/statements/${s.id}/rows`, {method: "POST", json: {rows: s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, needs_review: !!r.needs_review, ...ST_CAT_FIELDS(r)}))}});
+      try { await api(`/web/api/statements/${s.id}/rows`, {method: "POST", json: {rows: s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, needs_review: !!r.needs_review, checked: !!r.checked, ...ST_CAT_FIELDS(r)}))}});
         saveState.textContent = "All corrections saved."; }
       catch (e) { saveState.textContent = "Not saved: " + e.message; }
     }, 600); };
-  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; r.needs_review = false; i.closest("tr").classList.remove("flag"); paintSummary(); paintCats(); persist(); }); return i; };
+  const cell = (r, k, attrs) => { const i = h("input", {value: r[k] ?? "", ...attrs}); i.addEventListener("change", () => { r[k] = i.value.trim() || null; if (r.needs_review) r.checked = true; r.needs_review = false; i.closest("tr").classList.remove("flag"); (rowPaints[s.rows.indexOf(r)] || (() => {}))(); paintSummary(); paintCats(); persist(); }); return i; };
   // Category per row. A choice is kept, rows with the same payee follow, and it is remembered for next time.
   const catSels = [], catNotes = [];
   // "Check" (please confirm) shows as an amber outline with the reason written underneath, not only on hover.
@@ -1397,21 +1397,45 @@ function statementResult() {
     });
     return h("div", {}, sel, catNotes[i]);
   };
+  const rowPaints = [];
+  // "Check" on a highlighted row: click once you have looked at it and it turns green; click "Checked" to undo.
+  const rowCheck = (r, i) => {
+    const box = h("span");
+    rowPaints[i] = () => box.replaceChildren(...(r.needs_review || r.checked ? [btn] : []));
+    const btn = h("button", {type: "button", style: "cursor:pointer;border:0"});
+    const paint = () => {
+      btn.className = "badge " + (r.needs_review ? "warn" : "ok");
+      btn.textContent = r.needs_review ? "Check" : "✓ Checked";
+      btn.title = r.needs_review ? "Click when you have checked this row against the statement" + ((r.notes || []).length ? ": " + r.notes.join("; ") : "")
+                                 : "You checked this row. Click to undo.";
+      btn.setAttribute("aria-label", r.needs_review ? `Mark row ${i + 1} as checked` : `Undo: row ${i + 1} needs checking again`);
+    };
+    const repaint = rowPaints[i];
+    rowPaints[i] = () => { paint(); repaint(); };
+    btn.addEventListener("click", () => {
+      r.checked = !!r.needs_review; r.needs_review = !r.checked;
+      btn.closest("tr").classList.toggle("flag", r.needs_review);
+      paint(); paintSummary(); persist();
+      toast(r.checked ? `Row ${i + 1} marked as checked.` : `Row ${i + 1} needs checking again.`);
+    });
+    rowPaints[i]();
+    return box;
+  };
   const table = h("div", {class: "card st-tbl-card", style: "overflow:auto"}, h("h2", {}, "Transactions"),
     h("p", {class: "muted small"}, "Highlighted rows need a look. Fix any value here before downloading; the files use what you see. ", saveState),
     h("p", {class: "muted small"}, "Each transaction has a suggested category; an amber one means please confirm it. Change one and RAMVORA remembers it for that payee. ",
       h("br"), "Not an expense: ", h("strong", {}, "Transfer"), " = money moved between your own accounts (including paying your credit card); ",
       h("strong", {}, "Owner draw"), " = money you took for yourself; ", h("strong", {}, "Owner money in"),
       " = your own money put into the business (for example a paycheck from a job). None of these go on Schedule C. ", (ME.tax_categories || {}).disclaimer || ""),
-    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["Date", "Description", "Money out", "Money in", "Balance", "Category", ""].map(x => h("th", {}, x)))),
+    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["", "Date", "Description", "Money out", "Money in", "Balance", "Category"].map(x => h("th", {}, x)))),
       h("tbody", {}, ...s.rows.map((r, i) => h("tr", {class: r.needs_review ? "flag" : null, title: (r.notes || []).join("; ") || null},
+        h("td", {}, rowCheck(r, i)),
         h("td", {}, cell(r, "date", {type: "date", "aria-label": "Date, row " + (i + 1), style: "width:136px"})),
         h("td", {}, cell(r, "description", {"aria-label": "Description, row " + (i + 1), style: "min-width:160px"})),
         h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:86px"})),
         h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:86px"})),
         h("td", {class: "num small"}, r.balance != null ? money(r.balance) : "—"),
-        h("td", {}, catCell(r, i)),
-        h("td", {}, r.needs_review ? h("span", {class: "badge warn", title: (r.notes || []).join("; ")}, "Check") : null))))));
+        h("td", {}, catCell(r, i)))))));
   // Totals by category
   const cats = h("div", {class: "card", style: "overflow:auto"});
   const paintCats = () => {

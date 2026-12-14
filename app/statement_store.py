@@ -156,8 +156,10 @@ def save_rows(account_id: int, sid: str, rows: list[dict[str, Any]]) -> dict[str
             "date": r.get("date"), "description": r.get("description") or "",
             "money_out": r.get("money_out"), "money_in": r.get("money_in"), "balance": r.get("balance"),
             "page": (old[i].get("page") if i < len(old) else None),
-            "needs_review": bool(r.get("needs_review")),
-            "notes": (old[i].get("notes") if i < len(old) and r.get("needs_review") else []) or [],
+            "needs_review": bool(r.get("needs_review")) and not r.get("checked"),
+            **({"checked": True} if r.get("checked") else {}),
+            # The reason stays with a checked row so "undo" can show it again.
+            "notes": (old[i].get("notes") if i < len(old) and (r.get("needs_review") or r.get("checked")) else []) or [],
             **dict(zip(("category", "category_status", "category_reason"), tc.clean(r, own))),
         } for i, r in enumerate(rows)]
         _recheck(statement)

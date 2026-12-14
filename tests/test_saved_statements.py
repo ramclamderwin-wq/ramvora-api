@@ -70,6 +70,31 @@ def test_corrections_are_kept_and_the_totals_rechecked(on):
     assert c.get("/web/api/statements").json()["items"][0]["balance_matches"] is False
 
 
+def test_a_highlighted_row_can_be_marked_as_checked_and_undone(on):
+    """Owner request 2026-12-14: one click on "Check" marks a statement row as checked, like invoices."""
+    c = register(on)
+    st = read(c).json()
+    rows = [{k: t[k] for k in ("date", "description", "money_out", "money_in", "balance")} for t in st["transactions"]]
+    rows[2]["needs_review"] = True
+    c.post(f"/web/api/statements/{st['id']}/rows", json={"rows": rows})
+    assert c.get("/web/api/statements").json()["items"][0]["flagged_count"] == 1
+    rows[2].update(needs_review=False, checked=True)
+    saved = c.post(f"/web/api/statements/{st['id']}/rows", json={"rows": rows}).json()
+    row = saved["statement"]["transactions"][2]
+    assert row["checked"] is True and row["needs_review"] is False
+    assert "checked" not in saved["statement"]["transactions"][0]
+    assert c.get("/web/api/statements").json()["items"][0]["flagged_count"] == 0
+    assert c.get(f"/web/api/statements/{st['id']}").json()["statement"]["transactions"][2]["checked"] is True
+    rows[2].update(needs_review=True, checked=False)            # undo
+    row = c.post(f"/web/api/statements/{st['id']}/rows", json={"rows": rows}).json()["statement"]["transactions"][2]
+    assert row["needs_review"] is True and "checked" not in row
+
+
+def test_the_statement_page_offers_a_check_button_per_row(env):
+    html = env.client.get("/app").text
+    assert "Mark row ${i + 1} as checked" in html and "checked: !!r.checked" in html
+
+
 def test_card_statement_recheck_uses_the_card_formula(on):
     c = register(on)
     st = read(c, ss.card_statement).json()
