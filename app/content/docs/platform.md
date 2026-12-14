@@ -4,13 +4,16 @@ RAMVORA is a set of APIs that read business documents. **One account, one API ke
 and one bill** work across every product. This page applies to all products; each product
 has its own page for its endpoints.
 
+**What the API covers today:** invoices and receipts. Bank statements are read in the RAMVORA web app
+(see [RAMVORA Bank Statements](/docs/bank-statements)); there is no API endpoint for statements yet.
+
 Base URL: `https://ramvora.io`
 
 # Get an API key
 
 1. [Create a free account](/signup) (no card needed) and confirm your email.
 2. In your account, open **Developer API** and create a key. Copy it straight away: it is shown once.
-3. Want to see the output first? Look at the [sample invoice and its result](/sample).
+3. Want to see the output first? Look at the [sample invoice and bank statement, and their results](/sample).
 
 One account covers the website and the API, with one shared monthly allowance.
 
@@ -42,9 +45,10 @@ Each key carries **scopes** that say which products it may use, for example
 | See your products, scopes and usage | `GET /v1/account` |
 | Replace your key (old key stops working) | `POST /v1/keys/rotate` |
 | Revoke your key | `POST /v1/keys/revoke` |
-| Lost key: email a code, then confirm | `POST /v1/billing/recovery/request`, `POST /v1/billing/recovery/confirm` |
+| Lost key on an older API-only account (no website sign-in): email a code, then confirm | `POST /v1/billing/recovery/request`, `POST /v1/billing/recovery/confirm` |
 
-We store only a hash of each key, so we can never show a lost key again: use recovery.
+We store only a hash of each key, so we can never show a lost key again. Lost a key? Sign in, open
+**Developer API** and create a new one.
 
 # Errors
 

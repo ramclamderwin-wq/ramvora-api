@@ -1,14 +1,14 @@
 """Tiny, safe Markdown renderer for the docs pages (no dependency, HTML escaped).
 
 Supports: #-### headings, paragraphs, - and 1. lists, ``` code blocks, `code`,
-**bold**, [links](url), | tables |, and > notes. Raw HTML is escaped, never passed through.
+**bold**, [links](url or mailto:), | tables |, and > notes. Raw HTML is escaped, never passed through.
 """
 from __future__ import annotations
 
 import html
 import re
 
-_LINK = re.compile(r"\[([^\]]+)\]\(((?:https?://|/|#)[^)\s]*)\)")
+_LINK = re.compile(r"\[([^\]]+)\]\(((?:https?://|/|#|mailto:)[^)\s]*)\)")
 
 
 def _inline(text: str) -> str:

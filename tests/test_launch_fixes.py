@@ -145,5 +145,8 @@ def test_one_clear_sign_in_path(client):
     assert "Get an API key" in docs and "Developer API" in docs
 
 
-def test_legal_placeholder_uses_american_spelling(client):
-    assert "finalized" in client.get("/legal/terms").text
+def test_legal_pages_are_no_longer_placeholders(client):
+    # The 2026-12-14 readiness review replaced the "being finalized" stubs with real pages.
+    for name in ("terms", "privacy"):
+        text = client.get(f"/legal/{name}").text
+        assert "being finalized" not in text and "finalised" not in text
