@@ -452,3 +452,23 @@ def test_app_offers_both_folder_delete_choices():
 def test_app_says_invoices_and_receipts():
     assert '["upload", "Upload invoices & receipts"], ["invoices", "Invoices & receipts"]' in APP_HTML
     assert "Drop as many invoices and receipts as you like" in APP_HTML
+
+
+def test_bank_statements_have_their_own_upload_menu_item():
+    """Owner request 2026-12-14: same two menu items as invoices, so customers know where to upload."""
+    html = open("app/static/app.html").read()
+    assert '["statement-upload", "Upload bank statements"], ["statements", "Bank statements"]' in html
+    assert 'VIEWS["statement-upload"] = () => VIEWS.statements(undefined, "upload")' in html
+    assert '"statement-upload": "Upload bank statements"' in html
+    assert 'href: "#statement-upload"}, "Upload bank statements")' in html   # button on the saved list
+
+
+def test_statement_upload_page_matches_the_invoice_upload_page():
+    """Owner: 'we need the site to be uniformed'. Same drop box, sample button and info cards."""
+    html = open("app/static/app.html").read()
+    assert "Drop your bank and credit card statements here, or click to choose" in html
+    assert '"Try a sample statement"' in html and "/sample-bank-statement.pdf" in html
+    assert 'h("h2", {}, "Upload bank statements")' in html
+    assert html.count('h("h2", {}, "What you get")') == 2 and html.count('h("h2", {}, "Always review")') == 2
+    # The top button follows the section: statements pages upload statements.
+    assert 'id="top-upload"' in html and '"Upload bank statements" : "Upload invoices & receipts"' in html

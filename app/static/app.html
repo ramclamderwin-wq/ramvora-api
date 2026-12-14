@@ -121,7 +121,7 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
 </aside>
 <div class="main">
  <header class="top"><div class="row"><button class="menu-btn" id="menu" aria-label="Open menu">&#9776;</button><h1 id="title">RAMVORA</h1></div>
-  <div class="right"><span id="top-usage" class="muted small"></span><a class="btn light small" id="feedback" href="mailto:support@ramvora.io?subject=RAMVORA%20feedback">Send feedback</a><a class="btn primary small" href="#upload">Upload invoice</a></div></header>
+  <div class="right"><span id="top-usage" class="muted small"></span><a class="btn light small" id="feedback" href="mailto:support@ramvora.io?subject=RAMVORA%20feedback">Send feedback</a><a class="btn primary small" id="top-upload" href="#upload">Upload invoices & receipts</a></div></header>
  <main class="content" id="view"><div class="loading">Loading your account…</div></main>
 </div>
 </div>
@@ -151,6 +151,7 @@ function h(tag, attrs = {}, ...kids) {
   for (const c of kids.flat()) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
   return e;
 }
+ICON["statement-upload"] = ICON.upload;   // same upload arrow as invoices
 const svg = name => { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.innerHTML = ICON[name] || ""; return s; };
 const fmt = n => Number(n || 0).toLocaleString("en-US");
 // A bare date ("2027-01-01") is a calendar day, not a moment: show it as-is (in UTC), or viewers
@@ -236,10 +237,14 @@ function holdBanner() {
 
 function paintChrome() {
   const cur = (location.hash.slice(1).split("/")[0]) || "overview";
-  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
+  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statement-upload", "Upload bank statements"], ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
   $("nav").replaceChildren(...nav.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
   $("who").textContent = ME.user.name || ME.user.email;
   $("plan-chip").textContent = ME.account.plan.name + " plan";
+  // The top button uploads what this section is about: statements on the statement pages, invoices elsewhere.
+  const inStatements = cur === "statements" || cur === "statement-upload";
+  $("top-upload").setAttribute("href", inStatements ? "#statement-upload" : "#upload");
+  $("top-upload").textContent = inStatements ? "Upload bank statements" : "Upload invoices & receipts";
   $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
 }
 
@@ -1198,46 +1203,81 @@ async function refreshStJobs() {
   const watched = ST_WATCH && items.find(j => j.id === ST_WATCH);
   if (watched && watched.status === "done") {
     ST_WATCH = null; await loadMe(); toast(`${watched.filename} is ready.`);
-    if ((location.hash.slice(1) || "") === "statements" && watched.statement_id) { location.hash = "#statements/" + watched.statement_id; return; }
+    if (["statements", "statement-upload"].includes(location.hash.slice(1) || "") && watched.statement_id) { location.hash = "#statements/" + watched.statement_id; return; }
   }
   if (items.some(j => j.status === "queued" || j.status === "reading")) ST_JOBS_TIMER = setTimeout(refreshStJobs, 1500);
 }
-VIEWS.statements = async (arg) => {
+// Two menu items, like invoices: "Upload bank statements" (upload + the result just read) and
+// "Bank statements" (folders and saved statements, with a button to upload).
+VIEWS["statement-upload"] = () => VIEWS.statements(undefined, "upload");
+VIEWS.statements = async (arg, mode = "list") => {
   if (!stOn()) return h("div", {class: "card"}, h("h2", {}, "Bank statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
   await loadFolders();
   if (arg) return savedStatementView(arg);
   if (ST_FOLDER && ST_FOLDER !== "unfiled" && !FOLDERS.items.some(f => f.id === ST_FOLDER && accepts(f, "statements"))) ST_FOLDER = "";
-  const input = h("input", {type: "file", accept: ".pdf,application/pdf", id: "statement-file"});
-  const status = h("p", {class: "muted small"});
-  const bar = h("div", {class: "meter hidden", style: "max-width:420px"}, h("span", {style: "width:0%"}));
-  const setBar = pct => { bar.classList.remove("hidden"); bar.firstChild.style.width = pct + "%"; };
-  input.addEventListener("change", async () => {
-    const f = input.files[0]; if (!f) return;
-    input.disabled = true; status.textContent = `Uploading ${f.name}… 0%`; setBar(0);
+  // Upload page: built like "Upload invoices & receipts" (drop box, sample, queue, info cards).
+  const input = h("input", {type: "file", accept: ".pdf,application/pdf", multiple: true, class: "hidden", id: "statement-file"});
+  const queue = h("div", {class: "queue"});
+  const readOne = async (f, item, only) => {
+    const badge = item.querySelector(".badge"), sp = item.querySelector(".spin"), bar = item.querySelector(".meter");
+    const say = (text, kind) => { badge.className = "badge " + (kind || "info"); badge.textContent = text; };
+    sp.classList.remove("hidden"); bar.classList.remove("hidden"); say("Uploading 0%");
     const fd = new FormData(); fd.append("file", f); if (STATEMENT_FOLDER) fd.append("folder_id", STATEMENT_FOLDER);
     try {
       const st = await apiUpload("/web/api/statements/read", fd, pct => {
-        setBar(pct); status.textContent = pct < 100 ? `Uploading ${f.name}… ${pct}%` : `Reading ${f.name}…`; });
-      bar.classList.add("hidden");
+        bar.firstChild.style.width = pct + "%"; say(pct < 100 ? `Uploading ${pct}%` : "Reading…"); });
       if (st.job) {
         // A long statement: read in the background. Progress is in "Long statements" below; you can keep working.
-        status.textContent = `${f.name} (${fmt(st.job.pages_total)} pages) is being read in the background. You can keep working; it opens here when it's done.`;
+        say(`Reading in the background (${fmt(st.job.pages_total)} pages)`);
         ST_WATCH = st.job.id; refreshStJobs(); return;
       }
-      status.textContent = ""; await loadMe();
-      if (st.saved && st.id) { location.hash = "#statements/" + st.id; return; }
-      STATEMENT = st; STATEMENT.rows = st.transactions.map(t => ({...t})); route();
+      await loadMe();
+      if (st.saved && st.id) {
+        say("Done", "ok"); item.append(h("a", {class: "btn light small", href: "#statements/" + st.id}, "Open"));
+        if (only) location.hash = "#statements/" + st.id;
+        return;
+      }
+      say("Done", "ok");
+      if (only) { STATEMENT = st; STATEMENT.rows = st.transactions.map(t => ({...t})); route(); }
     }
-    catch (e) { bar.classList.add("hidden"); status.textContent = e.message; }
-    finally { input.disabled = false; input.value = ""; }
-  });
-  const upload = h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Read a bank statement"),
-    h("p", {class: "muted"}, "Upload a statement PDF (the one your bank emails or lets you download works best; scanned statements are read too, less reliably). RAMVORA lists every transaction, checks the totals against the opening and closing balance, and makes files for Excel and QuickBooks."),
-    h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")),
-    h("label", {class: "btn primary", style: "width:max-content"}, "Choose statement PDF", h("span", {class: "hidden"}, input)), bar, status,
-    ST_JOBS_BOX,
-    h("p", {class: "muted small"}, `Each page is counted against your monthly pages (a 3-page statement uses 3 pages). What is read is saved in your account, encrypted, for ${ME.storage.retention_days} days (the PDF itself is not kept). You can delete it at any time.`));
+    catch (e) { say("Failed", "bad"); item.append(h("span", {class: "small", style: "color:var(--bad);flex-basis:100%"}, e.message)); }
+    finally { sp.classList.add("hidden"); bar.classList.add("hidden"); }
+  };
+  const readAll = async files => {
+    files = files.filter(Boolean); if (!files.length) return;
+    const items = files.map(f => h("div", {class: "qitem"}, h("span", {class: "spin hidden"}), h("span", {class: "name"}, f.name),
+      STATEMENT_FOLDER ? h("span", {class: "muted small"}, "→ " + folderName(STATEMENT_FOLDER)) : null,
+      h("span", {class: "badge info"}, "Waiting"), h("div", {class: "meter hidden", style: "flex-basis:100%"}, h("span", {style: "width:0%"}))));
+    items.slice().reverse().forEach(it => queue.prepend(it));
+    for (let i = 0; i < files.length; i++) await readOne(files[i], items[i], files.length === 1);   // one after another
+  };
+  input.addEventListener("change", () => { const files = [...input.files]; input.value = ""; readAll(files); });
+  const zone = h("div", {class: "drop", tabindex: "0", role: "button", "aria-label": "Choose bank statement files to upload",
+    onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
+    ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
+    ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); readAll([...e.dataTransfer.files]); }},
+    svg("upload"), h("strong", {}, "Drop your bank and credit card statements here, or click to choose"),
+    h("span", {class: "muted small"}, "PDF · the statement your bank emails or lets you download works best; scanned statements are read too, less reliably · files are read one after another"),
+    h("span", {class: "muted small"}, "Long statements are read in the background: you can leave this page and come back."));
+  const sample = h("div", {class: "row"},
+    h("button", {class: "btn light small", type: "button", id: "try-sample-statement", onclick: async () => {
+      try {
+        const r = await fetch("/sample-bank-statement.pdf", {credentials: "same-origin"});
+        if (!r.ok) throw new Error("The sample statement could not be loaded. Please try again.");
+        readAll([new File([await r.blob()], "sample-bank-statement.pdf", {type: "application/pdf"})]);
+      } catch (e) { toast(e.message); }
+    }}, "Try a sample statement"),
+    h("span", {class: "muted small"}, "A made-up statement. Its pages count against your allowance."));
+  const upload = h("div", {class: "card"}, h("h2", {}, "Upload bank statements"),
+    h("p", {class: "muted"}, "Each page counts once against your monthly allowance (a 3-page statement uses 3 pages). RAMVORA lists every transaction and checks it against the opening and closing balance."),
+    h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")), zone, sample, input, queue),
+    ST_JOBS_BOX);
   refreshStJobs();
+  if (mode === "upload") return [holdBanner(), limitBanner(), upload, ...(STATEMENT ? statementResult() : []),
+    h("div", {class: "grid g3"},
+      h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Every transaction with its date, description and amount, the opening and closing balance, and files for Excel and QuickBooks.")),
+      h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "What is read is saved encrypted for " + ME.storage.retention_days + " days so you can look at it again, then deleted automatically (the PDF itself is not kept). Delete it sooner at any time.")),
+      h("div", {class: "card"}, h("h2", {}, "Always review"), h("p", {class: "muted"}, "RAMVORA never invents values. If the transactions don't add up to the closing balance, the statement is flagged so you can check it.")))];
   // Saved statements in the chosen folder.
   const data = await api("/web/api/statements?" + new URLSearchParams({folder: ST_FOLDER, limit: 200}));
   const sel = new Set(), bulk = [];
@@ -1271,12 +1311,12 @@ VIEWS.statements = async (arg) => {
   const table = data.items.length ? h("div", {class: "table-wrap"}, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, all), h("th", {}, "Statement"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Period"), h("th", {class: "num"}, "Transactions"), h("th", {}, "Check"), h("th", {}, "Saved"), h("th", {}, "Deleted"))),
     h("tbody", {}, rows)))
-    : h("div", {class: "empty"}, ST_FOLDER ? "No saved statements in this folder yet. Choose it under \"Save to folder\" above, then upload." : "No saved statements yet. Upload one above.");
+    : h("div", {class: "empty"}, ST_FOLDER ? "No saved statements in this folder yet. Choose it under \"Save to folder\" on Upload bank statements, then upload." : h("span", {}, "No saved statements yet. ", h("a", {href: "#statement-upload"}, "Upload a bank statement"), "."));
   const list = h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Saved statements"),
     h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, label), h("div", {class: "bulk"}, moveSel, del)),
     table, h("span", {class: "muted small"}, `${fmt(data.total)} statement${data.total === 1 ? "" : "s"} · deleted automatically ${ME.storage.retention_days} days after reading`));
   const box = h("div", {class: "grid", style: "gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)"},
-    upload, ...(STATEMENT ? statementResult() : []),
+    h("div", {class: "row", style: "justify-content:flex-end"}, h("a", {class: "btn primary small", href: "#statement-upload"}, "Upload bank statements")),
     foldersCard({what: "statements", current: ST_FOLDER, pick: v => { ST_FOLDER = v; route(); },
                  exportControl: h("button", {class: "btn light small", onclick: () => statementFolderDialog(ST_FOLDER, data.total)}, "Export this folder…")}),
     list);
@@ -1671,7 +1711,7 @@ VIEWS.developer = async () => {
 };
 
 // ----------------------------------------------------------------- router
-const TITLES = {statements: "Bank statements", overview: "Overview", upload: "Upload invoices & receipts", invoices: "Invoices & receipts", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+const TITLES = {statements: "Bank statements", "statement-upload": "Upload bank statements", overview: "Overview", upload: "Upload invoices & receipts", invoices: "Invoices & receipts", account: "Account", billing: "Plan & billing", developer: "Developer API"};
 // The app is one page: moving between sections never reloads it, so a tab left open across
 // an update would keep showing the old version. Check the running build (at most once a
 // minute) and reload when it has changed.
