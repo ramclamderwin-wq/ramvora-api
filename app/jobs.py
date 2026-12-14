@@ -600,6 +600,7 @@ def _save_invoice(row, start: int, end: int, pages: list, flagged: set[int]) -> 
                               + " could belong to two invoices; check that this invoice is complete.")
             if "review_required" in part:
                 part["review_required"] = True
+        _ai_second_read(row, part, start, end)
         try:
             categorise(part, int(row["account_id"]), row["folder_id"])
         except Exception:
@@ -637,12 +638,10 @@ def _save_invoice(row, start: int, end: int, pages: list, flagged: set[int]) -> 
                          "pages_charged=pages_charged+?, updated_at=? WHERE id=?", (end, n, _iso(), job_id))
 
 
-def _save_part_original(row, doc_id: str, start: int, end: int, filename: str) -> None:
-    """Each invoice keeps only its own pages as its original (small, quick to preview)."""
+def _part_pdf(row, start: int, end: int) -> bytes:
+    """Pages start..end of the job's (encrypted) file, as a small PDF."""
     import pypdfium2 as pdfium
-    from app import invoice_store, main
-    if not invoice_store.keep_originals():
-        return
+    from app import main
     reader = EncryptedReader(_job_path(row["id"]))
     try:
         with main._PDFIUM_LOCK:
@@ -657,8 +656,27 @@ def _save_part_original(row, doc_id: str, start: int, end: int, filename: str) -
                 src.close()
     finally:
         reader.close()
+    return buf.getvalue()
+
+
+def _ai_second_read(row, part: dict, start: int, end: int) -> None:
+    """Claude re-reads this invoice's pages if the free reading does not add up (off by default)."""
+    from app import ai_fallback
+    if not ai_fallback.enabled() or not ai_fallback.problems(part):
+        return
+    try:
+        ai_fallback.improve(part, _part_pdf(row, start, end), ".pdf", pages=end - start + 1)
+    except Exception:
+        logger.exception("ai_reader_failed")
+
+
+def _save_part_original(row, doc_id: str, start: int, end: int, filename: str) -> None:
+    """Each invoice keeps only its own pages as its original (small, quick to preview)."""
+    from app import invoice_store
+    if not invoice_store.keep_originals():
+        return
     stem, _ext = os.path.splitext(filename)
-    invoice_store.save_original(doc_id, buf.getvalue(), f"{stem}_p{start}-{end}.pdf")
+    invoice_store.save_original(doc_id, _part_pdf(row, start, end), f"{stem}_p{start}-{end}.pdf")
 
 
 def _finish(row, status: str, error: str | None = None) -> None:

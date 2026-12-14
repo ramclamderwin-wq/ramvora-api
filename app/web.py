@@ -397,6 +397,19 @@ async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("",
     except Exception:
         invoice_store.fail_document(doc_id, "Processing failed.")
         raise
+    from app import ai_fallback
+    if ai_fallback.enabled():
+        # Second reader (off unless the owner turned it on): Claude re-reads an invoice whose
+        # free reading does not add up. Never fails the upload.
+        from fastapi.concurrency import run_in_threadpool
+        from app.categories import categorise
+        try:
+            await file.seek(0)
+            data = await file.read()
+            await run_in_threadpool(ai_fallback.improve_upload, result, data, file.filename or "",
+                                    recategorise=lambda r: categorise(r, int(me.account["id"]), folder_id))
+        except Exception:
+            logger.exception("ai_reader_failed")
     if chosen:
         from app import currency_choice
         currency_choice.apply(result, chosen)

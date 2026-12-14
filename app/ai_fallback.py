@@ -1,0 +1,277 @@
+"""Second reader for the website: Claude reads an invoice the free reader got wrong.
+
+The free reader (OCR plus rules) always runs first. Only when its result does not hold
+together (no line items, lines that do not add up to the totals, lines it could not read
+cleanly, or no total/supplier) is that invoice's file, or its own pages of a larger file,
+sent to the Claude API (app/ai_extraction.py). Claude's answer is checked the same way and
+merged in; the customer is told which fields came from it.
+
+Switched OFF unless the owner sets RAMVORA_AI_ENABLED=true and ANTHROPIC_API_KEY on the
+server. Any AI problem (no key, timeout, refusal, bad answer, daily spend cap reached)
+leaves the free reader's result exactly as it was; an upload never fails because of it.
+"""
+from __future__ import annotations
+
+import io
+import logging
+import os
+import threading
+import time
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable
+
+from app.ai_extraction import DEFAULT_MODEL, ClaudeExtractionEngine, ai_enabled
+
+logger = logging.getLogger("ramvora.ai_fallback")
+
+AMOUNTS = ("subtotal", "tax", "discount", "shipping", "total")
+TEXTS = ("supplier_name", "invoice_number", "invoice_date", "currency")
+LABELS = {"supplier_name": "supplier", "invoice_number": "invoice number", "invoice_date": "invoice date",
+          "currency": "currency", "subtotal": "subtotal", "tax": "tax", "discount": "discount",
+          "shipping": "shipping", "total": "total"}
+# commercial_invoice.v1 names -> website field names
+_AI_NAMES = {"seller": "supplier_name", "freight": "shipping"}
+
+_spend_lock = threading.Lock()
+_spend = {"day": "", "usd": 0.0}
+_client_lock = threading.Lock()
+_client: Any = None
+
+
+def enabled() -> bool:
+    return ai_enabled() and bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+
+
+def _max_pages() -> int:
+    try:
+        return max(1, int(os.getenv("RAMVORA_AI_MAX_PAGES", "10")))
+    except ValueError:
+        return 10
+
+
+def _daily_limit() -> float:
+    try:
+        return float(os.getenv("RAMVORA_AI_DAILY_LIMIT_USD", "10"))
+    except ValueError:
+        return 10.0
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime())
+
+
+def _under_daily_limit() -> bool:
+    with _spend_lock:
+        if _spend["day"] != _today():
+            _spend.update(day=_today(), usd=0.0)
+        return _spend["usd"] < _daily_limit()
+
+
+def _add_spend(usd: float) -> None:
+    with _spend_lock:
+        if _spend["day"] != _today():
+            _spend.update(day=_today(), usd=0.0)
+        _spend["usd"] += usd
+
+
+def _default_client() -> Any:
+    global _client
+    with _client_lock:
+        if _client is None:
+            import anthropic
+            _client = anthropic.Anthropic(timeout=float(os.getenv("RAMVORA_AI_TIMEOUT_SECONDS", "180")), max_retries=1)
+        return _client
+
+
+def _dec(value: Any) -> Decimal | None:
+    if value in (None, ""):
+        return None
+    try:
+        return Decimal(str(value).replace(",", "").strip())
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _lines_add_up(items: list[dict[str, Any]], fields: dict[str, Any]) -> bool:
+    totals = [_dec(i.get("line_total")) for i in items]
+    if not totals or any(t is None for t in totals):
+        return False
+    lines = sum(totals, Decimal(0))
+    sub, tax, total = _dec(fields.get("subtotal")), _dec(fields.get("tax")), _dec(fields.get("total"))
+    ship, disc = _dec(fields.get("shipping")) or Decimal(0), abs(_dec(fields.get("discount")) or Decimal(0))
+    tolerance = Decimal("0.05")
+    targets = [sub]
+    if total is not None:
+        t = tax or Decimal(0)
+        targets += [total, total - t, total - t - ship, total - t - ship + disc, total - t + disc]
+    return any(target is not None and abs(lines - target) <= tolerance for target in targets)
+
+
+def problems(result: dict[str, Any]) -> list[str]:
+    """Why the free reader's result does not hold together (empty list: it does)."""
+    fields = result.get("fields") or {}
+    items = result.get("line_items") or []
+    reasons: list[str] = []
+    if not items:
+        reasons.append("no line items were found")
+    elif not _lines_add_up(items, fields):
+        reasons.append("the line items did not add up to the invoice totals")
+    elif result.get("line_item_issues") or any(i.get("fields_needing_review") for i in items):
+        reasons.append("some line items could not be read cleanly")
+    for name in ("total", "supplier_name"):
+        if not fields.get(name):
+            reasons.append(f"the {LABELS[name]} was not found")
+    return reasons
+
+
+def _to_web(ai: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
+    seller = ai.get("seller") or {}
+    fields = {"supplier_name": seller.get("name") if isinstance(seller, dict) else None,
+              "invoice_number": ai.get("invoice_number"), "invoice_date": ai.get("invoice_date"),
+              "currency": ai.get("currency"), "subtotal": ai.get("subtotal"), "tax": ai.get("tax"),
+              "discount": ai.get("discount"), "shipping": ai.get("freight"), "total": ai.get("total")}
+    unsure = {_AI_NAMES.get(n, n) for n in (ai.get("fields_needing_review") or [])}
+    return fields, [dict(i) for i in (ai.get("line_items") or [])], unsure
+
+
+def _flag(result: dict[str, Any], name: str) -> None:
+    result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | {name})
+
+
+def _warn(result: dict[str, Any], message: str) -> None:
+    result.setdefault("warnings", [])
+    if message not in result["warnings"]:
+        result["warnings"].append(message)
+
+
+def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model: str | None) -> bool:
+    """Merge Claude's reading into the website result. Returns True if anything changed."""
+    ai_fields, ai_lines, unsure = _to_web(ai)
+    fields = result.setdefault("fields", {})
+    trusted = bool(ai_lines) and not any(i.get("fields_needing_review") for i in ai_lines) \
+        and _lines_add_up(ai_lines, ai_fields)
+    changed: list[str] = []
+    review = set(result.get("fields_needing_review") or [])
+    if trusted:
+        result["line_items"] = ai_lines
+        result["line_items_total"] = f"{sum((_dec(i['line_total']) for i in ai_lines), Decimal(0)):.2f}"
+        result["line_item_issues"] = []
+        review.discard("line_items")
+        changed.append("line items")
+        for name in AMOUNTS:
+            new, old = ai_fields.get(name), fields.get(name)
+            if new in (None, "") or (_dec(new) is not None and _dec(new) == _dec(old)):
+                continue
+            if old not in (None, ""):
+                _warn(result, f"The {LABELS[name]} was first read as {old}; the AI reader read {new}, "
+                              "which matches the line items. Check it against the invoice.")
+                review.add(name)
+            else:
+                review.discard(name)
+            fields[name] = new
+            changed.append(LABELS[name])
+    elif ai_lines and not result.get("line_items"):
+        result["line_items"] = ai_lines
+        result["line_items_total"] = None
+        review.add("line_items")
+        changed.append("line items")
+        _warn(result, "The AI reader found these line items, but they do not add up to the invoice total. "
+                      "Check them against the invoice.")
+    for name in TEXTS + (() if trusted else AMOUNTS):
+        new, old = ai_fields.get(name), fields.get(name)
+        if new in (None, "") or old not in (None, ""):
+            continue                     # only fill what the free reader could not find
+        fields[name] = new
+        changed.append(LABELS[name])
+        if name in unsure or not trusted:
+            review.add(name)
+        else:
+            review.discard(name)
+    if not changed:
+        return False
+    result["fields_needing_review"] = sorted(review)
+    if "review_required" in result:
+        result["review_required"] = bool(review)
+    _warn(result, "Read again by the AI reader because " + " and ".join(reasons) + ". It supplied: "
+                  + ", ".join(dict.fromkeys(changed)) + ".")
+    meta = result.setdefault("extraction_metadata", {})
+    meta["method"] = str(meta.get("method") or "rule_based_text_extraction") + "+ai_reader"
+    meta["ai_reader"] = {"model": model, "reason": reasons, "line_items_checked": trusted}
+    return True
+
+
+def improve(result: dict[str, Any], data: bytes, suffix: str, *, pages: int | None = None, client: Any = None) -> bool:
+    """If the free reader's result does not hold together, ask Claude. Never raises."""
+    try:
+        if client is None and not enabled():
+            return False
+        reasons = problems(result)
+        if not reasons or not data:
+            return False
+        pages = pages or int((result.get("source") or {}).get("pages") or 1)
+        if pages > _max_pages() or not _under_daily_limit():
+            return False
+        engine = ClaudeExtractionEngine(model=os.getenv("RAMVORA_AI_MODEL", DEFAULT_MODEL),
+                                        client=client or _default_client())
+        # The owner switching RAMVORA_AI_ENABLED on is the permission to send files to Anthropic;
+        # the privacy policy must say so before real customers use it.
+        out = engine.extract(data, suffix, data_sharing_confirmed=True)
+        _add_spend(out.cost_usd)
+        logger.info("ai_reader called ok=%s seconds=%.1f cost_usd=%.4f model=%s error=%s",
+                    out.result is not None, out.seconds, out.cost_usd, out.model, out.error)
+        if out.result is None:
+            return False
+        return merge(result, out.result, reasons, out.model)
+    except Exception:
+        logger.exception("ai_reader_failed")
+        return False
+
+
+def pdf_pages(data: bytes, start: int, end: int) -> bytes:
+    """Pages start..end (1-based) of a PDF, as a new PDF."""
+    import pypdfium2 as pdfium
+    from app import main
+    with main._PDFIUM_LOCK:
+        src = pdfium.PdfDocument(data)
+        out = pdfium.PdfDocument.new()
+        try:
+            out.import_pages(src, list(range(start - 1, end)))
+            buf = io.BytesIO()
+            out.save(buf)
+        finally:
+            out.close()
+            src.close()
+    return buf.getvalue()
+
+
+def improve_upload(result: dict[str, Any], data: bytes, filename: str, *, client: Any = None,
+                   recategorise: Callable[[dict[str, Any]], None] | None = None) -> None:
+    """Website upload: check the single invoice, or each invoice of a multi-invoice file."""
+    if client is None and not enabled():
+        return
+    suffix = os.path.splitext(filename or "")[1].lower()
+    invoices = result.get("invoices") if isinstance(result.get("invoices"), list) else []
+    changed = False
+    if len(invoices) > 1:
+        if suffix != ".pdf":
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(entry: dict[str, Any]) -> bool:
+            if entry.get("status") != "ok" or not problems(entry):
+                return False
+            try:
+                part = pdf_pages(data, int(entry["page_start"]), int(entry["page_end"]))
+            except Exception:
+                logger.exception("ai_reader_split_failed")
+                return False
+            return improve(entry, part, ".pdf", pages=int(entry.get("pages") or 1), client=client)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            changed = any(list(pool.map(one, invoices)))
+    else:
+        changed = improve(result, data, suffix, client=client)
+    if changed and recategorise is not None:
+        try:
+            recategorise(result)
+        except Exception:
+            logger.exception("tax_category_failed")
