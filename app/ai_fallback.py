@@ -116,7 +116,10 @@ def problems(result: dict[str, Any]) -> list[str]:
         reasons.append("no line items were found")
     elif not _lines_add_up(items, fields):
         reasons.append("the line items did not add up to the invoice totals")
-    elif result.get("line_item_issues") or any(i.get("fields_needing_review") for i in items):
+    elif os.getenv("RAMVORA_AI_RECHECK_FLAGGED_LINES", "").strip().lower() == "true" and (
+            result.get("line_item_issues") or any(i.get("fields_needing_review") for i in items)):
+        # Off by default: when the lines already add up, a flagged detail (a unit, a unit price)
+        # is cheaper for the customer to confirm with one click than to send to the AI.
         reasons.append("some line items could not be read cleanly")
     for name in ("total", "supplier_name"):
         if not fields.get(name):

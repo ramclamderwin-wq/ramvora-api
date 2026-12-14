@@ -168,3 +168,12 @@ def test_too_many_pages_for_one_invoice_are_not_sent(ai_on, monkeypatch):
     from app.web import _web_result
     part = _web_result("\n".join(SHORT))
     assert ai_fallback.improve(part, b"%PDF", ".pdf", pages=4) is False and ai_on.calls == []
+
+
+def test_lines_that_add_up_but_have_a_flagged_detail_are_not_sent_unless_asked(monkeypatch):
+    from app.web import _web_result
+    part = _web_result("\n".join(INVOICE))
+    part["line_items"][1]["fields_needing_review"] = ["unit_of_measure"]
+    assert ai_fallback.problems(part) == []
+    monkeypatch.setenv("RAMVORA_AI_RECHECK_FLAGGED_LINES", "true")
+    assert ai_fallback.problems(part) == ["some line items could not be read cleanly"]
