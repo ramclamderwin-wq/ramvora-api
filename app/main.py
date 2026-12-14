@@ -854,20 +854,22 @@ def _scan_scale(page, width: float, height: float) -> float:
     Phone scans (CamScanner etc.) are stored at about 200-250 dpi; rendering them at 144 dpi threw
     away a third of the detail on small receipt print (owner test, 2026-12-02).
     """
-    scale = 2.0
+    fits = (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5 * 0.999
+    scale, native = 2.0, 0.0
     try:
         for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=1):
             px_w, _px_h = obj.get_px_size()
             left, _bottom, right, _top = obj.get_bounds()
             if right - left > 1:
-                scale = max(scale, px_w / (right - left))
+                native = max(native, px_w / (right - left))
     except Exception:  # an unusual image object must never fail the upload: keep the old scale
-        return 2.0
-    scale = max(2.0, min(scale, PDF_SCAN_MAX_SCALE))
+        return min(2.0, fits)
+    if fits >= 2.0:  # a normal page: unchanged
+        return min(max(2.0, min(max(scale, native), PDF_SCAN_MAX_SCALE)), fits)
     # Pages stored at 72 dpi (pixels saved as points, common for phone and receipt scans) are
-    # several feet tall: render them smaller so they fit the pixel limit instead of refusing them.
-    fits = (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5 * 0.999
-    return min(scale, fits)
+    # several feet tall. Render them at the size they were scanned at, never enlarged: enlarging
+    # adds no detail, only memory (11 such pages at the pixel limit ran the server out of memory).
+    return min(fits, max(native, 1.0)) if native else fits
 
 
 def _page_text_layer(page) -> str:
