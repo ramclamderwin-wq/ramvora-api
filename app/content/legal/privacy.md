@@ -29,7 +29,8 @@ Bank statements are sensitive. They can show account numbers, balances, income, 
 
 - **We never ask for your bank log-in** and never connect to your bank. You upload a PDF statement you already have.
 - **Statements are read on our own servers** using the PDF's text, or text recognition for scanned pages. **Statements are never sent to an AI provider** or any other outside service to be read.
-- The transactions read from a statement are **saved encrypted** in your account so you can check, correct and export them. Only your account can see them.
+- Statements sent **through the API** are processed in memory and **not stored**.
+- In the web app, the transactions read from a statement are **saved encrypted** in your account so you can check, correct and export them. Only your account can see them.
 - Saved statements are **deleted automatically 90 days** after they are read. You can delete one statement, or all of them, at any time, and they are deleted with your account.
 - We never use statements to train models, never sell them and never share them, except with the hosting and backup providers in section 5 who store them encrypted on our behalf.
 - You only need the transaction pages. You may black out account numbers before uploading; RAMVORA does not need them.

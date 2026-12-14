@@ -245,7 +245,7 @@ def _sample_statement_html() -> str:
 <p class="muted" style="margin:10px 0 0"><strong>{"✓ Totals check out." if ok else "Please check."}</strong> {verdict}
 In the app you can then confirm categories and download it for Excel or QuickBooks.</p></div>
 <div class="card"><details><summary><strong>The same result as data (JSON)</strong></summary><pre>{esc(raw)}</pre></details>
-<p class="muted" style="margin:10px 0 0">Bank statements are read in the web app. <a href="/docs/bank-statements">How it works</a>.</p></div></div>
+<p class="muted" style="margin:10px 0 0">Developers get this from <code>POST /v1/statements/extract-file</code>. <a href="/docs/bank-statements">See the API docs</a>.</p></div></div>
 </div></section>"""
 
 
@@ -488,6 +488,7 @@ def statements_page():
         "Download for Excel (CSV), QuickBooks Online (CSV) or QuickBooks Desktop (IIF)",
         "Statement PDFs from your bank work best; scanned statements are read too, less reliably",
         "Folders keep each client&rsquo;s statements apart; export a whole folder at once",
+        "Also available through the API: <code>POST /v1/statements/extract-file</code>",
     ))
     body = f"""<section class="hero"><div class="inner">
 <p class="eyebrow">{STATEMENTS_NAME}</p>
@@ -502,12 +503,14 @@ closing balance, and gives you files for Excel and QuickBooks. Free to start: {f
 <div class="card"><h2>Your statements stay private</h2><ul class="ticks">
 <li>We never ask for your bank log-in and never connect to your bank.</li>
 <li>Read on RAMVORA&rsquo;s own servers. Statements are never sent to an AI service.</li>
-<li>Saved encrypted, visible only to your account, deleted after 90 days or whenever you choose.</li>
+<li>In the web app: saved encrypted, visible only to your account, deleted after 90 days or whenever you choose. Through the API: not stored at all.</li>
 <li>Never used for training, never sold. <a href="/legal/privacy#2-bank-statements">Read the Privacy Policy</a>.</li></ul></div></div>
 <div class="stack"><div class="card" id="get-key"><h2>Included in every plan</h2><p class="muted">Bank statements use the same
 account and the same monthly pages as invoices: each statement page counts as one page.</p>{plans_html(product) if product else ""}</div>
-<div class="card"><h2>For developers</h2><p class="muted" style="margin:0">Bank statements are available in the RAMVORA web app.
-There is no API endpoint for statements yet; the API reads invoices. <a href="/docs/bank-statements">Details</a>.</p></div></div>
+<div class="card"><h2>For developers</h2><p class="muted">Send a statement PDF from your own software with the same API key
+you use for invoices. Nothing is stored.</p><pre>curl -X POST https://ramvora.io/v1/statements/extract-file \
+  -H "Authorization: Bearer $RAMVORA_KEY" \
+  -F "file=@statement.pdf"</pre><p class="muted" style="margin:0"><a href="/docs/bank-statements">API docs</a></p></div></div>
 </div></main>"""
     return page(f"{STATEMENTS_NAME}: {STATEMENTS_TAGLINE}", body,
                 description="Upload a bank statement PDF and get every transaction, checked against the balances, ready for Excel or QuickBooks.")
@@ -562,6 +565,17 @@ def _endpoints_for(product: Product) -> str:
     return "".join(rows)
 
 
+def _endpoints_for_tag(tag: str) -> str:
+    from app.main import app
+    rows = []
+    for path, methods in app.openapi().get("paths", {}).items():
+        for method, op in methods.items():
+            if tag in op.get("tags", []) and not op.get("deprecated"):
+                rows.append(f'<div class="endpoint"><span class="method {method}">{method.upper()}</span>'
+                            f'<code>{esc(path)}</code><span class="muted">{esc(op.get("summary", ""))}</span></div>')
+    return "".join(rows)
+
+
 def _docs_nav(current: str) -> str:
     def link(href: str, label: str, key: str, extra: str = "") -> str:
         cur = ' aria-current="page"' if key == current else ""
@@ -595,7 +609,7 @@ def docs_statements():
     if not statements_on() or doc is None:
         return not_found()
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("bank-statements")}</nav>
-<article class="card prose">{doc[0]}</article></div></main>"""
+<article class="card prose">{doc[0]}<h2 id="all-endpoints">All endpoints (generated)</h2>{_endpoints_for_tag(STATEMENTS_NAME)}</article></div></main>"""
     return page("RAMVORA Bank Statements docs", body, active="docs")
 
 

@@ -1,8 +1,8 @@
 """Readiness review 2026-12-14 (second round).
 
 1. Bank statements appear on the public site (home, menu, product page, pricing, docs, sample)
-   while the reader is switched on, and nowhere while it is off. The site says plainly that
-   statements have no API endpoint yet.
+   while the reader is switched on, and nowhere while it is off. The statements API
+   endpoint is shown and documented (tests/test_statements_api.py).
 2. Real Terms and Privacy pages, with the sub-processor list built from what is switched on.
 3. The public sample shows a bank statement too, read by the real reader.
 7. Prices on the website, in the Terms and in checkout all come from the one plan table.
@@ -48,10 +48,10 @@ def test_every_page_menu_lists_bank_statements(client):
         assert "RAMVORA Bank Statements" in html(client, path), path
 
 
-def test_bank_statements_page_is_honest_about_the_api(client):
+def test_bank_statements_page_shows_the_api(client):
     text = html(client, "/bank-statements")
     assert "Turn bank statements into clean transaction lists." in text
-    assert "There is no API endpoint for statements yet" in text
+    assert "POST /v1/statements/extract-file" in text and "no API endpoint" not in text
     assert "never sent to an AI service" in text
     assert "/signup?plan=starter" in text and "Same allowance" not in text
 
@@ -59,9 +59,10 @@ def test_bank_statements_page_is_honest_about_the_api(client):
 def test_pricing_and_docs_mention_statements(client):
     assert "Bank statement pages count toward" in html(client, "/pricing")
     docs = html(client, "/docs/bank-statements")
-    assert "no API endpoint for bank statements yet" in docs and "QuickBooks Desktop (IIF)" in docs
+    assert "curl -X POST https://ramvora.io/v1/statements/extract-file" in docs and "QuickBooks Desktop (IIF)" in docs
+    assert "no API endpoint" not in docs
     assert 'href="/docs/bank-statements"' in html(client, "/docs/invoices")
-    assert "Bank statements are read in the RAMVORA web app" in html(client, "/docs")
+    assert 'href="/docs/bank-statements"' in html(client, "/docs") and "no API endpoint" not in html(client, "/docs")
 
 
 def test_nothing_about_statements_while_the_reader_is_off(client, monkeypatch):

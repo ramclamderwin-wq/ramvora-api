@@ -13,7 +13,7 @@ Questions: [{{EMAIL}}](mailto:{{EMAIL}}).
 1.1 RAMVORA reads business documents and turns them into structured data:
 
 - **Invoices and receipts** (PDF, scans, photos and pasted text), in the web app and through the API: supplier, invoice number, dates, currency, amounts, tax and line items.
-- **Bank statements** (PDF), in the web app: each transaction's date, description, money in, money out and balance, with checks against the statement's opening and closing balances.
+- **Bank statements** (PDF), in the web app and through the API: each transaction's date, description, money in, money out and balance, with checks against the statement's opening and closing balances.
 
 1.2 RAMVORA also suggests categories and makes files you can import into spreadsheets and accounting software. It does not connect to your bank or to your accounting software, and it never asks for bank log-in details.
 

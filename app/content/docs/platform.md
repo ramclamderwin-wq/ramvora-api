@@ -4,8 +4,8 @@ RAMVORA is a set of APIs that read business documents. **One account, one API ke
 and one bill** work across every product. This page applies to all products; each product
 has its own page for its endpoints.
 
-**What the API covers today:** invoices and receipts. Bank statements are read in the RAMVORA web app
-(see [RAMVORA Bank Statements](/docs/bank-statements)); there is no API endpoint for statements yet.
+**What the API covers:** invoices and receipts ([RAMVORA Invoices](/docs/invoices)) and bank statements
+([RAMVORA Bank Statements](/docs/bank-statements)). The same key and the same monthly pages cover both.
 
 Base URL: `https://ramvora.io`
 

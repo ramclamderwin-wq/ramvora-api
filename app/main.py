@@ -173,6 +173,10 @@ def _openapi_tags() -> list[dict[str, str]]:
     for product in visible_products():
         suffix = " (beta)" if product.status == "beta" else " (coming soon)" if product.status == "coming_soon" else ""
         tags.append({"name": product.name + suffix, "description": f"{product.tagline} Prefix: `{product.api_prefix}`."})
+        if product.id == "invoices":
+            tags.append({"name": "RAMVORA Bank Statements", "description": (
+                "Bank and credit card statements: every transaction, checked against the balances. Uses the "
+                "same key, scope (`invoices:write`) and monthly pages as RAMVORA Invoices. Prefix: `/v1/statements`.")})
     return tags
 
 
@@ -1385,6 +1389,8 @@ def join_waitlist(body: WaitlistRequest, http_request: Request) -> dict[str, str
 
 
 mount_products(app)
+from app.products.statements_api import router as statements_api_router  # noqa: E402
+app.include_router(statements_api_router)
 
 from app.web import router as web_router  # noqa: E402  (standalone web app, session sign-in)
 app.include_router(web_router)

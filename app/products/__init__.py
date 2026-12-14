@@ -178,8 +178,9 @@ def all_scopes() -> set[str]:
     return {s for p in _load() for s in p.scopes}
 
 
-# Paths that existed before the platform: they belong to the first product.
-_LEGACY_PREFIXES = ("/v1/extract-", "/v1/commercial-invoice/")
+# Paths outside a product prefix that belong to the first product (old paths, and bank statements).
+_LEGACY_PREFIXES = ("/v1/extract-", "/v1/commercial-invoice/",
+                    "/v1/statements/")   # bank statements share the Invoices plan (2026-12-14)
 
 
 def product_for_path(path: str) -> Product | None:
