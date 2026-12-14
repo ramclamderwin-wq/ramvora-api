@@ -181,3 +181,13 @@ def test_public_sample_page_shows_the_insurance_line(env):
     page = env.client.get("/sample", headers={"accept": "text/html"}).text
     assert '<th scope="row">Insurance</th><td>25.00' in page
     assert "Demo Bright Tools Co., Ltd." in page and "Co. , Ltd." not in page
+
+
+def test_api_reference_has_an_authorize_button_for_the_key(env):
+    spec = env.client.get("/openapi.json").json()
+    assert spec["components"]["securitySchemes"]["ApiKey"] == {**spec["components"]["securitySchemes"]["ApiKey"],
+                                                              "type": "http", "scheme": "bearer"}
+    assert spec["paths"]["/v1/usage"]["get"]["security"] == [{"ApiKey": []}]
+    assert spec["paths"]["/v1/statements/extract-file"]["post"]["security"] == [{"ApiKey": []}]
+    assert all("security" not in op for path, ops in spec["paths"].items() if not path.startswith("/v1/") for op in ops.values())
+    assert not [p for p in spec["paths"] if p.startswith("/web/")]       # app-only routes stay hidden

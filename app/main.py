@@ -209,6 +209,34 @@ app = FastAPI(
     openapi_tags=_openapi_tags(),
 )
 install_error_handlers(app)
+
+
+def _openapi_with_key_button() -> dict[str, Any]:
+    """The API reference gets an "Authorize" button for the API key (Bearer), so developers can
+    use "Try it out". This only describes how keys are sent; it does not change authentication."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+    schema = get_openapi(title=app.title, version=app.version, description=app.description,
+                         routes=app.routes, tags=app.openapi_tags)
+    schema.setdefault("components", {}).setdefault("securitySchemes", {})["ApiKey"] = {
+        "type": "http", "scheme": "bearer",
+        "description": "Your RAMVORA API key (starts with iia_live_ or iia_test_). "
+                       "Create one in the app under Developer API.",
+    }
+    for path, ops in schema.get("paths", {}).items():
+        if not path.startswith("/v1/") or path == "/v1/billing/webhook":
+            continue
+        for op in ops.values():
+            if isinstance(op, dict):
+                op.setdefault("security", [{"ApiKey": []}])
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi_with_key_button  # type: ignore[method-assign]
+
+
 class UploadBodySizeLimitMiddleware:
     """Reject oversized upload bodies before multipart parsing can spool them."""
     def __init__(self, application, max_bytes: int):
