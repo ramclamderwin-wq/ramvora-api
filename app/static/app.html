@@ -109,7 +109,7 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
 .qb-box label.opt,.st-dl label.opt{display:flex;gap:8px;align-items:flex-start}
 .qb-acc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 10px;align-items:center}
 @media(max-width:560px){.qb-acc{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:560px){#feedback{display:none}}
+.side .foot a.feedback{display:none}@media(max-width:560px){#feedback{display:none}.side .foot a.feedback{display:inline}}
 .side .foot a.feedback{color:#AAB4C3;text-decoration:none}.side .foot a.feedback:hover{color:#fff}
 </style></head>
 <body>
@@ -913,10 +913,15 @@ function lineItemsCard(d, items, itemTable, footer) {
   return box;
 }
 
+const REMEMBER_SUPPLIER = {};
 function taxCategoryCard(d, r) {
   const tc = r.tax_category;
   if (!tc) return null;
-  const remember = h("input", {type: "checkbox", checked: true});
+  // The customer's tick/untick is kept while they work on this supplier's invoices (the card is redrawn after
+  // every save; it used to come back ticked and the next change silently saved a supplier rule).
+  const key = (d.supplier_name || "").toLowerCase();
+  const remember = h("input", {type: "checkbox", checked: REMEMBER_SUPPLIER[key] ?? true});
+  remember.addEventListener("change", () => { REMEMBER_SUPPLIER[key] = remember.checked; });
   const save = async (value, allLines) => {
     try {
       const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked, all_lines: !!allLines}});
