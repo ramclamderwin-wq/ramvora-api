@@ -196,3 +196,12 @@ def test_different_totals_from_the_same_shop_are_not_flagged():
     split = main._find_invoices(pages)
     result, _ = main._bundle_result(split, pages, "\n".join(pages), extract_invoice_fields, True, main._OcrInfo())
     assert all("possible_duplicate_of_page" not in e for e in result["invoices"])
+
+
+def test_duplicate_found_when_one_page_lost_the_shop_name():
+    unnamed = DINER_BILL.replace("Sunrise Diner\n", "")
+    pages = [unnamed, DINER_SLIP]
+    split = main._find_invoices(pages)
+    assert split.ranges == [(1, 1), (2, 2)]
+    result, _ = main._bundle_result(split, pages, "\n".join(pages), extract_invoice_fields, True, main._OcrInfo())
+    assert result["invoices"][1].get("possible_duplicate_of_page") == 1

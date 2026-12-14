@@ -1191,13 +1191,15 @@ def _mark_possible_duplicates(invoices: list[dict[str, Any]]) -> None:
         fb, fa = before.get("fields") or {}, after.get("fields") or {}
         if not fa.get("total") or fa.get("total") != fb.get("total"):
             continue
-        if not _same_shop(fa.get("supplier_name"), fb.get("supplier_name")):
+        one_unnamed = not fa.get("supplier_name") or not fb.get("supplier_name")
+        same_day = bool(fa.get("invoice_date") and fa.get("invoice_date") == fb.get("invoice_date"))
+        if not (_same_shop(fa.get("supplier_name"), fb.get("supplier_name")) or (one_unnamed and same_day)):
             continue
         if fa.get("invoice_number") and fb.get("invoice_number") and fa["invoice_number"] != fb["invoice_number"]:
             continue    # two numbered invoices that happen to have the same amount
         page = _pages_label(before["page_start"], before["page_end"])
         message = (f"This looks like the same purchase as {page} (same shop and the same total, "
-                   f"{fa['total']}), for example an itemised bill and its card slip. If it is, delete one "
+                   f"{fa['total']}" + (", same date" if same_day else "") + "), for example an itemised bill and its card slip. If it is, delete one "
                    "of them so the expense is not counted twice.")
         after["possible_duplicate_of_page"] = before["page_start"]
         if not isinstance(after.get("warnings"), list):
