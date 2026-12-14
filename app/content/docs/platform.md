@@ -6,6 +6,14 @@ has its own page for its endpoints.
 
 Base URL: `https://ramvora.io`
 
+# Get an API key
+
+1. [Create a free account](/signup) (no card needed) and confirm your email.
+2. In your account, open **Developer API** and create a key. Copy it straight away: it is shown once.
+3. Want to see the output first? Look at the [sample invoice and its result](/sample).
+
+One account covers the website and the API, with one shared monthly allowance.
+
 # Authentication
 
 Send your API key in the `Authorization` header on every request:

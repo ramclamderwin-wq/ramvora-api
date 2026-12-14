@@ -160,6 +160,62 @@ def sample_invoice():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+@router.get("/sample-invoice.png", include_in_schema=False)
+def sample_invoice_image():
+    response = FileResponse(Path(__file__).parent / "static" / "sample-invoice.png", media_type="image/png")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+@lru_cache(maxsize=1)
+def _sample_result() -> dict[str, Any]:
+    """What RAMVORA reads from the made-up sample invoice, worked out by the real reader (not typed in)."""
+    import pypdfium2 as pdfium
+    from app.web import _web_result
+    doc = pdfium.PdfDocument(str(Path(__file__).parent / "static" / "sample-invoice.pdf"))
+    try:
+        text = "\n".join(doc[i].get_textpage().get_text_range() for i in range(len(doc)))
+    finally:
+        doc.close()
+    result = _web_result(text)
+    result.pop("bill_to", None)
+    return result
+
+
+@router.get("/sample")
+def sample_page():
+    """A public demo (readiness review 2026-12-14): the sample invoice next to its full results, no account."""
+    r = _sample_result()
+    f = r.get("fields") or {}
+    labels = [("supplier_name", "Supplier"), ("invoice_number", "Invoice number"), ("invoice_date", "Invoice date"),
+              ("currency", "Currency"), ("subtotal", "Subtotal"), ("tax", "Tax"), ("discount", "Discount"),
+              ("shipping", "Shipping"), ("total", "Total")]
+    flagged = set(r.get("fields_needing_review") or [])
+    rows = "".join(f'<tr><th scope="row">{label}</th><td>{esc(f.get(k)) if f.get(k) not in (None, "") else "<span class=muted>Not on the invoice</span>"}'
+                   f'{" <strong>(please check)</strong>" if k in flagged else ""}</td></tr>' for k, label in labels)
+    items = "".join(f'<tr><td>{esc(i.get("description"))}</td><td>{esc(i.get("quantity"))} {esc(i.get("unit_of_measure") or "")}</td>'
+                    f'<td>{esc(i.get("unit_price"))}</td><td>{esc(i.get("line_total"))}</td></tr>' for i in r.get("line_items") or [])
+    raw = json.dumps({k: r.get(k) for k in ("fields", "line_items", "line_items_total", "warnings", "fields_needing_review",
+                                             "review_required") if k in r}, indent=2)
+    body = f"""<section class="hero"><div class="inner">
+<p class="eyebrow">Sample</p><h1>See what RAMVORA reads from an invoice.</h1>
+<p class="lead">This is a made-up invoice and the result RAMVORA's reader really produced from it, with no editing.
+Try your own invoices free: {free_pages():,} pages a month, no card needed.</p>
+<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample-invoice.pdf">Download the sample PDF</a></div>
+</div></section>
+<main><div class="inner split">
+<div class="stack"><div class="card"><h2>The invoice</h2>
+<img src="/sample-invoice.png" alt="A made-up commercial invoice from Demo Bright Tools Co., Ltd." style="width:100%;height:auto;border:1px solid var(--line,#dde2ea);border-radius:8px"></div></div>
+<div class="stack"><div class="card"><h2>What RAMVORA read</h2><table class="kv-table" style="width:100%;border-collapse:collapse">{rows}</table></div>
+<div class="card" style="overflow:auto"><h2>Line items</h2><table style="width:100%;border-collapse:collapse">
+<thead><tr><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>{items}</tbody></table>
+<p class="muted" style="margin:10px 0 0">Lines add up to {esc(r.get("line_items_total"))}. Anything RAMVORA is unsure of is flagged for you to check, never guessed.</p></div>
+<div class="card"><details><summary><strong>The same result as data (JSON)</strong></summary><pre>{esc(raw)}</pre></details>
+<p class="muted" style="margin:10px 0 0">Developers get this from the API. <a href="/docs/invoices">See the API docs</a>.</p></div></div>
+</div></main>"""
+    return page("Sample invoice result · RAMVORA", body, description="A made-up invoice and the data RAMVORA reads from it.")
+
+
 @router.get("/og-image.png", include_in_schema=False)
 def og_image():
     response = FileResponse(Path(__file__).parent / "static" / "og-image.png", media_type="image/png")
@@ -189,7 +245,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
-<span><a href="/dashboard">API key dashboard</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
+<span><a href="/login">Sign in</a><a href="/sample">Sample</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
 </div></footer>
 <script>{FORMS_JS}{script}</script></body></html>"""
     return HTMLResponse(doc)
@@ -280,7 +336,7 @@ def home(request: Request):
 <h1>APIs that read business documents for you.</h1>
 <p class="lead">Upload an invoice in your browser, or send it from your own software. Get clean data back,
 with anything uncertain flagged for a person to check. {_exports_line()}Free to start: {free_pages():,} pages a month, no card needed.</p>
-<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
+<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample">See a sample</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
 </div></section>
 <main><div class="inner">
 <p class="section-title">Products</p>
@@ -317,7 +373,7 @@ def product_page(product_id: str):
     body = f"""<section class="hero"><div class="inner">
 <p class="eyebrow">{esc(product.name)} {badge(product)}</p>
 <h1>{esc(product.tagline)}</h1><p class="lead">{esc(product.summary)}</p>
-<div class="actions">{'<a class="btn primary" href="/signup">Start free</a>' if product.purchasable else ''}
+<div class="actions">{'<a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample">See a sample</a>' if product.purchasable else ''}
 <a class="btn ghost" href="/docs/{esc(product.docs_slug)}">Documentation</a></div>
 </div></section>
 <main><div class="inner split">
@@ -412,6 +468,13 @@ def docs_product(slug: str):
     generated = _endpoints_for(product)
     endpoints = (f'<h2 id="all-endpoints">All endpoints (generated)</h2>{generated}' if generated else "")
     content = doc[0] if doc else f"<h2>{esc(product.name)}</h2><p>{esc(product.summary)}</p>"
+    if product.status == "coming_soon":
+        # Readiness review 2026-12-14: these docs must not read as a product you can build on today.
+        content = (f'<div class="card" role="note" style="background:#FFF8EA;border-color:#E9C46A;margin-bottom:16px">'
+                   f'<strong>Preview: not available yet.</strong> {esc(product.name)} is coming soon. These pages show the '
+                   f'planned API so you can see what is coming; calls return <code>501 not_implemented</code> until it opens. '
+                   f'<a href="/products/{esc(product.id)}">Join the waitlist</a> to hear when it does.</div>') + content
+        endpoints = endpoints.replace("All endpoints (generated)", "Planned endpoints (not available yet)")
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav(slug)}</nav>
 <article class="card prose">{content}{endpoints}</article></div></main>"""
     return page(f"{product.name} docs", body, active="docs")
@@ -430,7 +493,7 @@ def legal(name: str):
     if name not in titles:
         return not_found()
     body = f"""<main><div class="inner" style="max-width:760px"><div class="card prose">
-<h2>{titles[name]}</h2><p>Our {titles[name].lower()} is being finalised with our lawyers and will be published here
+<h2>{titles[name]}</h2><p>Our {titles[name].lower()} is being finalized with our lawyers and will be published here
 before RAMVORA opens to paying customers. Questions in the meantime: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
 <p class="muted">RAMVORA is operated by Divine Group Holdings LLC, a Wyoming limited liability company.</p>
 </div></div></main>"""
@@ -476,10 +539,23 @@ def _auth_page(title: str, body: str, script: str) -> HTMLResponse:
     return response
 
 
+def _chosen_plan_note(plan_id: str) -> str:
+    """Readiness review 2026-12-14: a paid-plan button must show which plan was chosen and what happens next."""
+    product = get_product("invoices")
+    plan = next((p for p in (product.plans if product else []) if p.id == plan_id and not p.is_free), None)
+    if plan is None:
+        return f'<p class="muted">Free to start: {free_pages():,} invoice pages a month. No card needed.</p>'
+    return (f'<div class="card" id="chosen-plan" style="background:#EEF3FF;border-color:#C9D6FF;padding:14px;margin:10px 0">'
+            f'<strong>You chose {esc(plan.name)}: ${plan.price_usd_month:g}/month</strong> '
+            f'<span class="muted">({plan.quota:,} pages a month, USD, cancel any time).</span><br>'
+            f'<span class="small">Step 1: create your account and confirm your email. Step 2: your account shows a '
+            f'<strong>Continue to payment</strong> button that opens secure Stripe checkout. Nothing is charged before checkout. <a href="/pricing">Change plan</a></span></div>')
+
+
 @router.get("/signup")
-def signup_page():
+def signup_page(plan: str = ""):
     body = f"""<h1>Create your RAMVORA account</h1>
-<p class="muted">Free to start: {free_pages():,} invoice pages a month. No card needed.</p>
+{_chosen_plan_note(plan[:40])}
 <div class="msg" id="msg" role="status"></div>
 <form id="f" novalidate>
 <label>Work email<input id="email" name="email" type="email" autocomplete="email" required></label>

@@ -108,3 +108,42 @@ def test_the_supplier_tick_box_keeps_the_customers_choice_and_feedback_shows_onc
     assert "checked: REMEMBER_SUPPLIER[key] ?? true" in html and "REMEMBER_SUPPLIER[key] = remember.checked" in html
     assert ".side .foot a.feedback{display:none}" in html
     assert "@media(max-width:560px){#feedback{display:none}.side .foot a.feedback{display:inline}}" in html
+
+
+# ---- readiness review 2026-12-14 -------------------------------------------------------------
+
+def test_a_public_sample_shows_the_invoice_and_what_was_really_read(client):
+    page = client.get("/sample")
+    assert page.status_code == 200
+    html = page.text
+    assert "DBT-2026-0412" in html and "Demo Bright Tools" in html and "Cordless drill 18V" in html
+    assert "3,067.00" in html or "3067.00" in html
+    assert 'src="/sample-invoice.png"' in html and client.get("/sample-invoice.png").headers["content-type"] == "image/png"
+    assert 'href="/sample"' in client.get("/", headers={"accept": "text/html"}).text
+    assert 'href="/sample"' in client.get("/products/invoices").text
+
+
+def test_a_paid_plan_button_shows_the_plan_at_signup(client):
+    html = client.get("/signup", params={"plan": "starter"}).text
+    assert "You chose Starter: $19/month" in html and "Stripe checkout" in html
+    plain = client.get("/signup").text
+    assert "You chose" not in plain and "No card needed" in plain
+    assert "You chose" not in client.get("/signup", params={"plan": "<script>"}).text
+
+
+def test_coming_soon_docs_are_marked_as_a_preview(client):
+    assert "Preview: not available yet" in client.get("/docs/price-watch").text
+    assert "Preview: not available yet" not in client.get("/docs/invoices").text
+
+
+def test_one_clear_sign_in_path(client):
+    home = client.get("/", headers={"accept": "text/html"}).text
+    assert "API key dashboard</a>" not in home and '<a href="/login">Sign in</a>' in home
+    old = client.get("/dashboard")
+    assert old.status_code == 200 and "sign in to your RAMVORA account" in old.text   # old keys still work there
+    docs = client.get("/docs").text
+    assert "Get an API key" in docs and "Developer API" in docs
+
+
+def test_legal_placeholder_uses_american_spelling(client):
+    assert "finalized" in client.get("/legal/terms").text
