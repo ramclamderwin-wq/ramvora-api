@@ -238,6 +238,19 @@ def test_apply_to_all_lines_on_one_invoice(env):
     assert {i["tax_category"]["category"] for i in res["line_items"]} == {"supplies"}
 
 
+def test_changing_the_invoice_category_leaves_the_lines_alone(env):
+    # Owner report 2026-12-14: "when i change the category ... it changes all the fields without me
+    # clicking on the button apply to all lines". Lines that still had the invoice's first suggestion
+    # used to follow every change of the invoice's category.
+    c = register(env)
+    d = _two_line_invoice(c)
+    before = [i["tax_category"] for i in c.get(f"/web/api/invoices/{d['id']}").json()["result"]["line_items"]]
+    res = c.post(f"/web/api/invoices/{d['id']}/category", json={"category": "advertising"}).json()["result"]
+    assert res["tax_category"]["category"] == "advertising"
+    assert [i["tax_category"] for i in res["line_items"]] == before          # no line changed
+    res = c.post(f"/web/api/invoices/{d['id']}/category", json={"category": "advertising", "all_lines": True}).json()["result"]
+    assert {i["tax_category"]["category"] for i in res["line_items"]} == {"advertising"}   # only on request
+
 def test_the_pages_offer_it():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()

@@ -672,8 +672,10 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
         else:
             block = custom_block(own, "customer_set", "You set this category.")
         result["tax_category"] = block
-        for item in lines:   # lines that followed the invoice keep following it (all of them with all_lines)
-            if all_lines or (item.get("tax_category") or {}).get("status") in (None, "from_invoice"):
+        # Lines change only when the customer asks for it ("Apply to all lines"). Owner request
+        # 2026-12-14: changing the invoice's category must not change the lines by itself.
+        if all_lines:
+            for item in lines:
                 item["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "from_invoice",
                                         **({"name": cname} if own else {})}
         summary["tax_category"], summary["tax_category_status"] = cid, "customer_set"
