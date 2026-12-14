@@ -1174,6 +1174,38 @@ def _pages_label(start: int, end: int) -> str:
     return f"page {start}" if start == end else f"pages {start}-{end}"
 
 
+def _same_shop(a: Any, b: Any) -> bool:
+    """ "Moonlite Diner FI" and "Moonlite Diner FtL": OCR noise at the end, same shop."""
+    wa = re.findall(r"[a-z0-9&']+", str(a or "").lower())
+    wb = re.findall(r"[a-z0-9&']+", str(b or "").lower())
+    return bool(wa and wb and wa[:2] == wb[:2])
+
+
+def _mark_possible_duplicates(invoices: list[dict[str, Any]]) -> None:
+    """Two pages in a row from the same shop with the same total are usually one purchase scanned
+    twice (an itemised bill and its card slip). Both are kept, never merged or dropped, but the
+    second is flagged so the expense is not counted twice by mistake."""
+    for before, after in zip(invoices, invoices[1:]):
+        if before["status"] != "ok" or after["status"] != "ok":
+            continue
+        fb, fa = before.get("fields") or {}, after.get("fields") or {}
+        if not fa.get("total") or fa.get("total") != fb.get("total"):
+            continue
+        if not _same_shop(fa.get("supplier_name"), fb.get("supplier_name")):
+            continue
+        if fa.get("invoice_number") and fb.get("invoice_number") and fa["invoice_number"] != fb["invoice_number"]:
+            continue    # two numbered invoices that happen to have the same amount
+        page = _pages_label(before["page_start"], before["page_end"])
+        message = (f"This looks like the same purchase as {page} (same shop and the same total, "
+                   f"{fa['total']}), for example an itemised bill and its card slip. If it is, delete one "
+                   "of them so the expense is not counted twice.")
+        after["possible_duplicate_of_page"] = before["page_start"]
+        if not isinstance(after.get("warnings"), list):
+            after["warnings"] = []
+        _add_warning(after, message)
+        after["review_required"] = True
+
+
 def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, ocr_used: bool,
                    info: _OcrInfo) -> tuple[dict[str, Any], int]:
     """One file, several invoices. Returns (response, pages not billed).
@@ -1211,6 +1243,7 @@ def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, oc
             _finish_result(part, ocr_used, info)
             entry.update({"status": "ok", **part})
         invoices.append(entry)
+    _mark_possible_duplicates(invoices)
     readable = [e for e in invoices if e["status"] == "ok"]
     if not readable:
         if info.budget_hit:

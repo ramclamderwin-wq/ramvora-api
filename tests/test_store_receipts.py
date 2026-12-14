@@ -1,0 +1,198 @@
+"""Shop and restaurant receipts scanned into one PDF (owner report 2026-12-14).
+
+All receipts here are made up. The owner's real receipts stay on their machine; these copy the
+problems seen on them: the tip taken as the total, a stray margin mark before "Total Due", a
+faint "9.7" total, a subtotal read as "$44,959", the chain's name only in the footer, a
+"06-Dec-2026" date, and receipts with no invoice number kept together as one document.
+"""
+from app import main
+from app.bundles import split_pages
+from app.main import extract_invoice_fields
+
+
+def fields(text):
+    return extract_invoice_fields(text)["fields"]
+
+
+RESTAURANT = """Palm Taqueria
+12 Harbor Road, Springfield, FL 33000
+12/04/2026 7:35 PM   Ref#: 50011
+Cashier: Sam
+Tacos   $30.00
+Drinks   $10.00
+4 SubTotal   $40.00
+m@ 'otal Tax   $2.80
+CARDHOLDER/VISA   Auth: 111111
+CONTACTLESS   Acc# 0000
+A Tip Amount By VISA(0000)   $8.00
+7 Total Due   $50.80
+Paid On VISA (0000)   $50.80
+Thank You For Visiting Us!
+"""
+
+
+def test_tip_is_never_the_total_and_total_due_wins():
+    f = fields(RESTAURANT)
+    assert f["total"] == "50.80"
+    assert f["subtotal"] == "40.00"
+    assert f["tax"] == "2.80"
+    assert f["invoice_date"] == "2026-12-04"
+
+
+FAINT = """Burger Corner #120
+TEL 555-0100
+Thank You Valued Customer
+KS# 2   12/09/2026 07:48 A
+1 Breakfast Meal   5.00
+Subtotal   6 1
+Tax   0.40
+Take-Out Total   6.5
+Cashless   6.5
+CONTACTLESS
+AUTHORIZATION CODE - 222222
+AID: A0000000980840
+TRANSACTION AMOUNT   6.5
+"""
+
+
+def test_faint_total_printed_twice_is_used_and_flagged():
+    r = extract_invoice_fields(FAINT)
+    assert r["fields"]["total"] == "6.50"
+    assert r["fields"]["invoice_date"] == "2026-12-09"
+    assert "total" in r["fields_needing_review"]
+
+
+BAR = """Harbor Bar & Grill
+1 Ocean Avenue, Springfield, FL 33000
+Server: AL
+Check #49   Table
+Ordered:   12/5/26 8:09 PM
+4 Drinks   $20.00
+1 Plate   $24.95
+Subtata |   $44,959
+Tax   $3.15
+Tota]   $48.10.
+If you use a credit card, we charge a 3% surcharge.
+"""
+
+
+def test_impossible_subtotal_is_left_empty_not_shown():
+    r = extract_invoice_fields(BAR)
+    assert r["fields"]["total"] == "48.10"
+    assert r["fields"]["subtotal"] is None
+    assert "subtotal" in r["fields_needing_review"]
+    assert r["fields"]["invoice_date"] == "2026-12-05"
+
+
+LIQUOR = """SEASIDE SPIRITS
+1 Pier Street, Springfield FL 33000
+Cashier: Employee
+06-Dec-2026 6:51:38P
+Transaction 144063
+2 Bottle   $85.98
+Subtotal   ey
+$99.00 | Method: CONTACTLESS
+VISA CARDHOLDER
+Auth ID: 80769D
+A SALE   $99.00
+"""
+
+
+def test_day_month_year_date_and_payment_total():
+    f = fields(LIQUOR)
+    assert f["invoice_date"] == "2026-12-06"
+    assert f["total"] == "99.00"
+
+
+PHARMACY = """#06416 960 2 POWER
+12/04/2026 7:49 PM
+MNY RE AS
+CANDY   4.00
+SNACK   6.00
+SUBTOTAL   10.00
+SALES TAX A=7.0%   0.70
+TOTAL   10.70
+DEBIT CARD   10.70
+AUTH CODE   933074
+PIN Verified
+US DEBIT
+THANK YOU FOR SHOPPING AT WALGREENS
+"""
+
+
+def test_chain_name_from_the_footer():
+    f = fields(PHARMACY)
+    assert f["supplier_name"] == "Walgreens"
+    assert f["total"] == "10.70"
+    assert f["tax"] == "0.70"
+
+
+LONG = """Give us feedback @ survey.walmart.com
+Walmart
+WM Supercenter
+4 ITEMS SOLD 4
+BREAD   2.00
+MILK   3.00
+]   SUBTOTAL   168.28
+a   TAX! 10.250 %.   4.52
+]   otal,   172-80
+di   CHANGE DUE   0.00
+"""
+
+
+def test_total_with_misread_decimal_point_matches_subtotal_plus_tax():
+    f = fields(LONG)
+    assert f["total"] == "172.80"
+    assert f["subtotal"] == "168.28"
+    assert f["supplier_name"] == "Walmart"
+
+
+DINER_BILL = """Sunrise Diner
+1 Main Street, Springfield, FL 33000
+Server: Pat
+Check #29   Table 25
+Guest Count: 2
+Ordered: 12/5/26 9:30 AM
+2 Coffee   $6.00
+1 Eggs   $12.00
+Subtotal   $18.00
+Tax   $1.26
+Total   $19.26
+Suggested Tip:
+22%: (Tip $3.96 Total $23.22)
+"""
+DINER_SLIP = DINER_BILL.replace("Server: Pat", "Server: Pat\nCard Reader BBPOS\nTransaction Type Sale") + \
+    "Amount   $19.26\nUS DEBIT\nApproval Code 123456\n"
+
+
+def test_receipts_from_different_shops_are_one_document_each():
+    pages = [RESTAURANT, PHARMACY, BAR, LONG]
+    split = split_pages(pages, extract_invoice_fields)
+    assert not split.uncertain
+    assert split.ranges == [(1, 1), (2, 2), (3, 3), (4, 4)]
+
+
+def test_suggested_tip_table_is_not_the_total():
+    assert fields(DINER_BILL)["total"] == "19.26"
+
+
+def test_same_purchase_scanned_twice_is_kept_but_flagged():
+    pages = [PHARMACY, DINER_BILL, DINER_SLIP]
+    split = main._find_invoices(pages)
+    assert split.ranges == [(1, 1), (2, 2), (3, 3)]
+    result, unbilled = main._bundle_result(split, pages, "\n".join(pages), extract_invoice_fields, True,
+                                           main._OcrInfo())
+    entries = result["invoices"]
+    assert len(entries) == 3 and unbilled == 0
+    assert "possible_duplicate_of_page" not in entries[1]
+    assert entries[2]["possible_duplicate_of_page"] == 2
+    assert entries[2]["review_required"] is True
+    assert any("same purchase as page 2" in w for w in entries[2]["warnings"])
+
+
+def test_different_totals_from_the_same_shop_are_not_flagged():
+    other = DINER_BILL.replace("$19.26", "$25.00")
+    pages = [DINER_BILL, other]
+    split = main._find_invoices(pages)
+    result, _ = main._bundle_result(split, pages, "\n".join(pages), extract_invoice_fields, True, main._OcrInfo())
+    assert all("possible_duplicate_of_page" not in e for e in result["invoices"])

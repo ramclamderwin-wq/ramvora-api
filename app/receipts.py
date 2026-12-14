@@ -18,7 +18,12 @@ from decimal import Decimal, InvalidOperation
 _RECEIPT_WORDS = re.compile(
     r"\b(?:pump|gallons?|gal\b|diesel|unleaded|def\b|swiped|chip\b|auth(?:orization)?\.?\s*(?:no|code|#)|appr\s*code|"
     r"tkt\b|ticket|register\b|cashier|receipt|tch\s*fleet|fleet\s*card|change\s+due|approved|customer\s+copy|auth\b|invn\b|amnt\b|"
-    r"debit\s+sale|batch\s*#|rrn\b|trans(?:action)?\s*#|store\s*[#h]|station\b)", re.I)
+    r"debit\s+sale|batch\s*#|rrn\b|trans(?:action)?\s*#|store\s*[#h]|station\b|"
+    # Shop, restaurant and card-terminal words (owner's scanned store receipts, 2026-12-14).
+    r"contactless|cardholder|pin\s+verified|entry\s+method|approval\s+code|application\s+(?:id|label)|"
+    r"card\s+reader|aid\s*:?\s*a0{4}|us\s+debit|cash\s*back|items?\s+sold|guest\s+count|server\s*:|"
+    r"check\s*#|table\s*(?:\d|#|$)|surcharge|suggested\s+tip|tip\s+amount|thank\s+you\s+for\s+(?:shopping|visiting)|"
+    r"take-?out|transaction\s+type|tend\b|tender\b|survey\b)", re.I)
 
 # Chains seen on US fuel/truck-stop and shop receipts. Matched loosely because their names are
 # often in a logo that OCR reads with noise ("VY Loves", "S/ Loves.", "H ove's Rewards").
@@ -42,6 +47,16 @@ _BRANDS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bmarathon\s+(?:petroleum|gas)\b", re.I), "Marathon"),
     (re.compile(r"\bvalero\b", re.I), "Valero"),
     (re.compile(r"\bambest\b", re.I), "AmBest"),
+    # Shop chains (owner's store receipts, 2026-12-14): the name is in the logo, so OCR misses
+    # the header but the chain's name is printed again in the footer or web address.
+    (re.compile(r"\bwal-?mart\b|\bWM\s+Supe", re.I), "Walmart"),
+    (re.compile(r"\bwalgreens?\b", re.I), "Walgreens"),
+    (re.compile(r"\bmcdonald'?s\b|\bmymcdonald", re.I), "McDonald's"),
+    (re.compile(r"\bnorthgate\s*market\b", re.I), "Northgate Market"),
+    (re.compile(r"\bpublix\b", re.I), "Publix"),
+    (re.compile(r"\bcostco\b", re.I), "Costco"),
+    (re.compile(r"\bhome\s*depot\b", re.I), "The Home Depot"),
+    (re.compile(r"\bwinn-?dixie\b", re.I), "Winn-Dixie"),
 ]
 
 # Lines that name the BUYER (the trucking company, its city), never the shop.
@@ -57,16 +72,24 @@ _RECEIPT_INVOICE = re.compile(
 _TICKET = re.compile(r"\b(?:tkt|ticket|receipt|trans(?:action)?|ref)\s*(?:#|no\.?|number)?\s*[:.]?\s*#?\s*(\d{4,14})\b", re.I)
 
 _MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+# "06-Dec-2026" (Clover and other card terminals)
+_DAY_MONTH_DATE = re.compile(r"\b(\d{1,2})[- ](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[- ](\d{4})\b", re.I)
 _WORD_DATE = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b", re.I)
 _US_NUMERIC_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
 
 _MONEY = re.compile(r"(?<![\d.,])\$?\s?(\d{1,3}(?:,\d{3})*|\d+)[.,](\d{2})(?!\d)")
 # Lines that repeat the amount actually paid: subtotal, payment, card amount.
-_SUBTOTAL_LINE = re.compile(r"^\W{0,3}(?:sub\s*-?\s*t\w{0,5}|sale\s+total|subtot\w*)\b", re.I)
+_MARGIN = r"^(?:\W{0,6}|\W{0,3}[A-Za-z0-9@]{1,2}\W{1,6})"
+_SUBTOTAL_LINE = re.compile(_MARGIN + r"(?:sub\s*-?\s*t\w{0,5}|sale\s+total|subtot\w*)\b", re.I)
 _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|amnt|fleet\s*card|debit|credit|"
-                        r"visa|mastercard|cash)\b", re.I)
-_TOTAL_LINE = re.compile(r"^\W{0,3}[a-z]?otal\b|^\W{0,3}total\b", re.I)
-_TAX_LINE = re.compile(r"\b(?:sales\s+)?ta[xy]\b", re.I)
+                        r"visa|mastercard|cash|contactless|method|purchase)\b", re.I)
+# A scan's margin often adds a stray mark before the label ("7 Total Due", "4 SubTotal"), and OCR
+# reads the "l" as "]" ("Tota]").
+_TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total)(?![a-z])", re.I)
+# "Tip Amount $12.75", "Suggested Tip: 22% (Tip $7.38 Total $43.29)": never the total or the payment.
+_SUGGESTED_TIP = re.compile(r"suggest|\d\s*%|\(\s*tip", re.I)
+_TIP_LINE = re.compile(r"\btip\b|\bgratuity\b", re.I)
+_TAX_LINE = re.compile(r"\b(?:sales\s+)?ta[xy]\d?\b", re.I)
 # "HAVE $0.26 FUEL TAX PER GALLON" is information about the pump price, not tax charged.
 _INFO_TAX = re.compile(r"per\s+gal|/\s*gal|included|incl\.?", re.I)
 # Payment lines ("TCH Fleet", the card) are never the shop.
@@ -115,7 +138,8 @@ def _supplier(lines: list[str], current: str | None) -> tuple[str | None, str | 
         m = _HEADER_STORE.match(ln)
         if m:
             name = re.sub(r"\s{2,}", " ", m.group(1)).strip(" .-")
-            if len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not re.match(r"(?i)^(?:store|stope|stofe|no|unit)$", name):
+            if len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not re.match(r"(?i)^(?:store|stope|stofe|no|unit|check|chk|table|order|guest|server|ticket|"
+                                                                    r"seat|ref|trans(?:action)?|terminal|register|lane|ks)$", name):
                 return name, "header"
     for pattern, brand in _BRANDS:
         if any(pattern.search(ln) for ln in seller):
@@ -149,6 +173,11 @@ def _date(text: str) -> str | None:
     m = _WORD_DATE.search(text)
     if m:
         got = _valid(int(m.group(3)), _MONTHS[m.group(1).lower()[:3]], int(m.group(2)))
+        if got:
+            return got
+    m = _DAY_MONTH_DATE.search(text)
+    if m:
+        got = _valid(int(m.group(3)), _MONTHS[m.group(2).lower()[:3]], int(m.group(1)))
         if got:
             return got
     for m in _US_NUMERIC_DATE.finditer(text):
@@ -187,18 +216,26 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
     """(total, subtotal, note). A receipt prints the amount paid several times (subtotal + tax, total,
     payment line, item lines). An amount confirmed by two of them wins over a total line that disagrees."""
     subs = [a for ln in lines if _SUBTOTAL_LINE.search(ln) for a in _amounts(ln)[-1:]]
-    paid = [a for ln in lines if _PAID_LINE.search(ln) and not _TAX_LINE.search(ln) for a in _amounts(ln)[-1:]]
+    paid = [a for ln in lines if _PAID_LINE.search(ln) and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln)
+            for a in _amounts(ln)[-1:]]
+    # A tip actually added on the slip ("Tip Amount $12.75"), not the suggested-tip table.
+    tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln)
+            for a in _amounts(ln)[-1:]]
     taxes = [a for ln in lines if _TAX_LINE.search(ln) and not _INFO_TAX.search(ln) for a in _amounts(ln)[-1:]]
     tax_value = Decimal(tax) if tax else (taxes[0] if taxes else Decimal("0"))
     sub_value = Decimal(subtotal) if subtotal else (subs[0] if subs else None)
     expected = sub_value + tax_value if sub_value is not None else None
+    if expected is not None and len(tips) == 1:
+        expected += tips[0]      # the total due includes the tip written on the slip
     items = _items_sum(lines)
     items_total = items + tax_value if items is not None else None
-    loose = [a for ln in lines if _TOTAL_LINE.search(ln) and not _TAX_LINE.search(ln) for a in _amounts(ln)[-1:]]
+    loose = [a for ln in lines if _TOTAL_LINE.search(ln) and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln)
+             for a in _amounts(ln)[-1:]]
     current = Decimal(total) if total else (loose[0] if loose else None)
     from_loose = total is None and current is not None
     # "Total $512.1": a money amount printed with one decimal digit is a misread, so it gets no vote.
-    misread = any(re.search(r"\d[.,]\d\s*$", ln) for ln in lines if _TOTAL_LINE.search(ln) and not _TAX_LINE.search(ln))
+    misread = any(re.search(r"\d[.,]\d\s*$", ln) for ln in lines
+                  if _TOTAL_LINE.search(ln) and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln))
     # One vote per independent source.
     votes: dict[Decimal, set[str]] = {}
     # With no tax the subtotal and total lines print the same amount and OCR tends to misread both the
@@ -210,6 +247,16 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
             votes.setdefault(value, set()).add(source)
     for value in set(paid):
         votes.setdefault(value, set()).add("payment")
+    if expected is not None and expected != current:
+        # "otal, 172-80" / "TEND 172080": the total line's digits match subtotal plus tax exactly,
+        # only the decimal point was misread.
+        want = f"{expected:.2f}".replace(".", "")
+        for ln in lines:
+            if (_TOTAL_LINE.search(ln) or _PAID_LINE.search(ln) or re.search(r"\btend", ln, re.I)) \
+                    and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln) \
+                    and re.search(r"(?<!\d)" + want[:-2] + r"\D?" + want[-2:] + r"(?!\d)", ln):
+                votes.setdefault(expected, set()).add("total line")
+                break
     best = max(votes, key=lambda v: (len(votes[v]), "total" in votes[v], "subtotal" in votes[v]), default=None)
     support = len(votes.get(best, ())) if best is not None else 0
     if misread and best is not None and best != current and "subtotal" in votes[best]:
@@ -281,4 +328,58 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
         fix.total, fix.subtotal = new_total, new_sub
         fix.review.add("total")
         fix.notes.append(note)
+    if fix.total is None:
+        short = _short_total(lines)
+        if short is not None:
+            fix.total = str(short)
+            fix.review.add("total")
+            fix.notes.append(f"The total was printed faintly (read as {short.normalize():f}); {short} was used. "
+                             "Check it against the receipt.")
+    _sanity(fix, lines)
     return fix
+
+
+def _short_total(lines: list[str]) -> Decimal | None:
+    """ "Take-Out Total 9.7" and "TRANSACTION AMOUNT 9.7": OCR dropped the last 0. Used only when the
+    same one-decimal amount is printed on two or more total or payment lines."""
+    seen: dict[Decimal, int] = {}
+    for ln in lines:
+        if _TIP_LINE.search(ln) or _TAX_LINE.search(ln) or not (_TOTAL_LINE.search(ln) or _PAID_LINE.search(ln)
+                                                                or re.search(r"\btotal\b", ln, re.I)):
+            continue
+        m = re.search(r"(?<![\d.,])\$?(\d{1,5})[.,](\d)\s*$", ln)
+        if m:
+            value = Decimal(f"{m.group(1)}.{m.group(2)}0")
+            seen[value] = seen.get(value, 0) + 1
+    found = [v for v, n in seen.items() if n >= 2]
+    return found[0] if len(found) == 1 else None
+
+
+def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
+    """A subtotal or tax larger than the total is a misread ("$44,959" for $44.95): dropped and flagged,
+    never shown as a real amount. A missing tax is filled only when subtotal + tax (+ tip) = total."""
+    try:
+        total = Decimal(fix.total) if fix.total else None
+        sub = Decimal(fix.subtotal) if fix.subtotal else None
+        tax = Decimal(fix.tax) if fix.tax else None
+    except InvalidOperation:
+        return
+    if total is None:
+        return
+    if sub is not None and sub > total:
+        fix.subtotal, sub = None, None
+        fix.review.add("subtotal")
+        fix.notes.append("The subtotal could not be read clearly (it came out larger than the total), so it was left empty.")
+    if tax is not None and tax > total:
+        fix.tax, tax = None, None
+        fix.review.add("tax")
+        fix.notes.append("The tax could not be read clearly (it came out larger than the total), so it was left empty.")
+    if tax is None and sub is not None:
+        tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
+        extra = tips[0] if len(tips) == 1 else Decimal("0")
+        for ln in lines:
+            if _TAX_LINE.search(ln) and not _INFO_TAX.search(ln):
+                for a in _amounts(ln)[-1:]:
+                    if sub + a + extra == total or sub + a == total:
+                        fix.tax = str(a)
+                        return
