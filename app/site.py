@@ -256,7 +256,7 @@ def sample_page():
     f = r.get("fields") or {}
     labels = [("supplier_name", "Supplier"), ("invoice_number", "Invoice number"), ("invoice_date", "Invoice date"),
               ("currency", "Currency"), ("subtotal", "Subtotal"), ("tax", "Tax"), ("discount", "Discount"),
-              ("shipping", "Shipping"), ("total", "Total")]
+              ("shipping", "Shipping"), ("insurance", "Insurance"), ("total", "Total")]
     flagged = set(r.get("fields_needing_review") or [])
     rows = "".join(f'<tr><th scope="row">{label}</th><td>{esc(f.get(k)) if f.get(k) not in (None, "") else "<span class=muted>Not on the invoice</span>"}'
                    f'{" <strong>(please check)</strong>" if k in flagged else ""}</td></tr>' for k, label in labels)
@@ -766,8 +766,10 @@ def signup_page(plan: str = ""):
 <label>Password <span class="hint">At least 10 characters</span><input id="password" name="password" type="password" autocomplete="new-password" required minlength="10"></label>
 <button class="btn primary" id="go">Create account</button>
 </form>
-<div id="sent" hidden><p>We sent a confirmation link to <strong id="sent-to"></strong>. Open it to finish creating your account. The link works for 24 hours.</p>
-<button class="btn light" id="resend" type="button">Send the link again</button></div>
+<div id="sent" hidden><p>Check the inbox of <strong id="sent-to"></strong>.</p>
+<ul class="muted" style="padding-left:18px;margin:8px 0 14px"><li>New email: we sent a link to confirm it and finish creating your account. It works for 24 hours.</li>
+<li>Already have an account with this email? We sent a link to sign in instead. You can also <a href="/login">sign in now</a> or <a href="/forgot-password">reset your password</a>.</li></ul>
+<button class="btn light" id="resend" type="button">Send the confirmation link again</button></div>
 <p class="alt">Already have an account? <a href="/login">Sign in</a></p>
 <p class="alt" style="font-size:12.5px">By creating an account you agree to the <a href="/legal/terms">Terms</a> and <a href="/legal/privacy">Privacy Policy</a>.</p>"""
     script = r"""remember();

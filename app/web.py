@@ -19,7 +19,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app import accounts, invoice_store
-from app.email_delivery import send_password_reset_email, send_verification_email
+from app.email_delivery import send_existing_account_email, send_password_reset_email, send_verification_email
 from app.net import client_ip
 from app.platform import ApiError, quota_for
 from app.products import default_product
@@ -64,6 +64,20 @@ def _send(kind: str, user: dict[str, Any], request: Request) -> None:
         (send_verification_email if kind == "verify" else send_password_reset_email)(user["email"], link)
     except Exception as exc:  # email outage must not reveal whether the account exists
         logger.error("auth_email_failed kind=%s reason=%s", kind, exc)
+
+
+def _send_existing_account(user: dict[str, Any], request: Request) -> None:
+    """Signup with an already-verified email: email a sign-in link instead of a dead end.
+    The page shows the same answer either way, so nobody learns whether the account exists."""
+    try:  # at most 3 of these per address per hour; silently skip beyond that
+        reserve_public_rate_limit(str(user["email"]).lower(), "web_signup_exists", 3, 3600)
+    except UsageLimitExceeded:
+        return
+    base = _base_url(request)
+    try:
+        send_existing_account_email(user["email"], f"{base}/login", f"{base}/forgot-password")
+    except Exception as exc:  # email outage must not reveal whether the account exists
+        logger.error("auth_email_failed kind=exists reason=%s", exc)
 
 
 class WebSession(BaseModel):
@@ -133,7 +147,12 @@ class ChangePasswordBody(BaseModel):
 
 
 GENERIC_SIGNUP = {"status": "check_email",
-                  "message": "Check your inbox. If this email can be used, we've sent a link to confirm it."}
+                  "message": "Check your inbox. If this email is new, we've sent a link to confirm it. "
+                             "If it already has an account, we've emailed you a link to sign in instead."}
+
+
+GENERIC_RESEND = {"status": "check_email",
+                  "message": "Check your inbox. If this email is waiting to be confirmed, we've sent the link again."}
 
 
 @router.post("/signup")
@@ -145,6 +164,8 @@ def signup(body: SignupBody, request: Request) -> dict[str, str]:
     user, created = accounts.create_user(body.email, body.password, body.name)
     if created or not user["email_verified_at"]:
         _send("verify", user, request)
+    else:
+        _send_existing_account(user, request)
     return GENERIC_SIGNUP  # same answer whether or not the email already has an account
 
 
@@ -154,7 +175,7 @@ def resend_verification(body: EmailBody, request: Request) -> dict[str, str]:
     user = accounts.get_user_by_email(body.email)
     if user and not user["email_verified_at"]:
         _send("verify", user, request)
-    return GENERIC_SIGNUP
+    return GENERIC_RESEND
 
 
 @router.post("/verify")

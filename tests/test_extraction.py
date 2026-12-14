@@ -25,6 +25,7 @@ Grand Total: $1,080.00
         "tax": "80.00",
         "discount": None,
         "shipping": None,
+        "insurance": None,
         "total": "1080.00",
     }
     assert not result["warnings"]

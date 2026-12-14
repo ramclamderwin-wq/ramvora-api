@@ -26,13 +26,15 @@ curl https://ramvora.io/v1/account \
   -H "Authorization: Bearer $RAMVORA_KEY"
 ```
 
-Keys start with `iia_live_` (or `iia_test_` on test billing). Requests without a valid key
-get `401 unauthorized`.
+Keys start with `iia_live_`, or with `iia_test_` while RAMVORA's billing runs in Stripe test
+mode (as it does before launch). Both kinds work the same way, and a key keeps working
+when billing switches to live. Requests without a valid key get `401 unauthorized`.
 
 # API keys and scopes
 
 Each key carries **scopes** that say which products it may use, for example
-`invoices:read` and `invoices:write`.
+`invoices:read` and `invoices:write`. Bank statements are part of RAMVORA Invoices:
+`invoices:write` also lets a key call `POST /v1/statements/extract-file`.
 
 - A key automatically includes the scopes of every product on your account. Add a product
   and your existing key can use it straight away; there is nothing to reissue.

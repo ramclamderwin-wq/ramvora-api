@@ -934,6 +934,13 @@ def _tax_rate_mismatch(segment_text: str, subtotal: str | None, tax: str | None,
             "Check the tax rate and amount.")
 
 
+def _tidy_punctuation(name: str | None) -> str | None:
+    """Some PDFs put a space before a comma ("Co. , Ltd."); remove it."""
+    if not name:
+        return name
+    return re.sub(r"\s+([,;])", r"\1", name)
+
+
 def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     text = _clean_text(raw_text)
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -975,8 +982,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     shipping = _label_amount(
         text, r"(?:shipping(?:\s+(?:and|&)\s+handling)?|freight|delivery(?:\s+charge)?|handling|env[ií]o|flete)"
     )
-    # Insurance is not returned as a field yet, but it is part of the invoice sum
-    # (e.g. CIF-style commercial invoices), so the arithmetic check includes it.
+    # Insurance is part of the invoice sum (e.g. CIF-style commercial invoices): it is returned
+    # as its own field and included in the arithmetic check.
     insurance = _label_amount(text, r"(?:insurance|seguro)")
     # The amount actually payable wins over other "Total ..." lines (e.g. a "TOTAL USD" line
     # on a dual-currency invoice); then a plain total; balance due last.
@@ -1090,7 +1097,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         subtotal, fx_note = converted
 
     fields = {
-        "supplier_name": supplier,
+        "supplier_name": _tidy_punctuation(supplier),
         "invoice_number": invoice_number,
         "invoice_date": invoice_date,
         "currency": currency,
@@ -1098,6 +1105,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         "tax": tax,
         "discount": discount,
         "shipping": shipping,
+        "insurance": insurance,
         "total": total,
     }
     if currency in THREE_DECIMAL_CURRENCIES:

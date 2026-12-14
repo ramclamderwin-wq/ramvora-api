@@ -654,7 +654,7 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
       h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d)),
-      h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days") : null);
+      h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small", title: "in " + daysLeft(d.expires_at) + " days"}, day(d.expires_at)) : null);
   });
   return h("div", {class: "table-wrap"}, h("table", {},
     h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Tax category"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
@@ -945,7 +945,7 @@ function taxCategoryCard(d, r) {
     h("p", {class: "muted small"}, (ME.tax_categories || {}).disclaimer || tc.disclaimer));
 }
 
-const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["total", "Total"]];
+const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["insurance", "Insurance"], ["total", "Total"]];
 function folderLine(d) {
   const sel = h("select", {"aria-label": "Folder for this invoice"}, ...folderOptions(d.folder_id || "", {create: true, what: "invoices"}).filter(Boolean));
   sel.addEventListener("change", async () => {
@@ -989,7 +989,9 @@ function directionLine(d, sent) {
 VIEWS.invoice = async id => {
   const [d] = await Promise.all([api("/web/api/invoices/" + encodeURIComponent(id)), loadFolders()]);
   const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
-  const money2 = ["subtotal", "tax", "discount", "shipping", "total"];
+  const money2 = ["subtotal", "tax", "discount", "shipping", "insurance", "total"];
+  // Charges that many invoices don't have: "None" instead of "Not found" when nothing is flagged.
+  const optional = ["tax", "discount", "shipping", "insurance"];
   const edits = r.edits || {};
   const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
   const sent = r.direction === "sent";
@@ -1001,8 +1003,8 @@ VIEWS.invoice = async id => {
       toast(on ? "Marked as checked." : "Marked to check again."); refreshHere(); }
     catch (e) { toast(e.message); }
   };
-  const fields = LABELS.map(([k, label]) => {
-    const v = f[k], show = v == null ? "Not found" : money2.includes(k) ? money(v, null) : v;
+  const fields = LABELS.filter(([k]) => k !== "insurance" || f[k] != null || edits[k]).map(([k, label]) => {
+    const v = f[k], show = v == null ? (optional.includes(k) && !flagged.has(k) ? "None on invoice" : "Not found") : money2.includes(k) ? money(v, null) : v;
     const isChecked = !flagged.has(k) && !!checkedMarks[k];
     return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
       edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null,
@@ -1059,7 +1061,9 @@ VIEWS.invoice = async id => {
     directionLine(d, sent),
     d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
-    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
+    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
+      ? h("div", {class: "banner info"}, h("strong", {}, "The amounts add up. "), "One thing to confirm: the tax category below is a suggestion. As always, check the result against the original before relying on it.")
+      : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     originalCard(d),
     detailsCard(),
     taxCategoryCard(d, r),
@@ -1233,7 +1237,7 @@ VIEWS.statements = async (arg) => {
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {class: "small"}, d.period_start ? `${day(d.period_start)} – ${day(d.period_end)}` : "—"),
       h("td", {class: "num"}, fmt(d.transaction_count)), h("td", {}, stCheckBadge(d)),
-      h("td", {class: "muted small"}, day(d.created_at)), h("td", {class: "muted small"}, "in " + daysLeft(d.expires_at) + " days"));
+      h("td", {class: "muted small"}, day(d.created_at)), h("td", {class: "muted small", title: "in " + daysLeft(d.expires_at) + " days"}, day(d.expires_at)));
   });
   const table = data.items.length ? h("div", {class: "table-wrap"}, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, all), h("th", {}, "Statement"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Period"), h("th", {class: "num"}, "Transactions"), h("th", {}, "Check"), h("th", {}, "Saved"), h("th", {}, "Deleted"))),
@@ -1624,8 +1628,8 @@ VIEWS.developer = async () => {
     h("div", {class: "grid g2"},
       h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "API key"),
         h("p", {class: "muted"}, "Connect your own software to RAMVORA. The API uses the same plan and the same monthly pages as the website."),
-        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—"),
-          h("dt", {}, "API calls (last hour)"), h("dd", {}, fmt(Object.values(dev.requests_last_hour || {}).reduce((a, b) => a + b, 0)))),
+        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—", stOn() && dev.scopes.includes("invoices:write") ? h("div", {class: "muted small"}, "invoices:write also covers bank statements (POST /v1/statements/extract-file).") : null),
+          h("dt", {}, "Requests in the last hour"), h("dd", {}, fmt(Object.values(dev.requests_last_hour || {}).reduce((a, b) => a + b, 0)), h("div", {class: "muted small"}, "Website uploads and API calls together (they share the rate limit)."))),
         h("div", {class: "row"}, h("button", {class: "btn primary", onclick: create}, dev.has_key ? "Create new key" : "Create API key"),
           dev.has_key ? h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Disable your API key? Software using it will stop working.")) return; await api("/web/api/developer/key/disable", {method: "POST"}); toast("Key disabled."); route(); }}, "Disable key") : null),
         out, h("p", {class: "muted small"}, "We only store a scrambled copy of your key, so we can't show it again. Keep it secret: anyone with it can use your pages.")),
@@ -1654,20 +1658,28 @@ async function reloadIfUpdated() {
 let ORIGINAL_PAGE = null, KEEP_SCROLL = false;  // paging the original across invoices of one file
 // Re-draw the current page after a small change (Check, Mark as checked, tax category) without jumping to the top.
 async function refreshHere() { const y = window.scrollY; KEEP_SCROLL = true; await route(); window.scrollTo(0, y); }
+// Moving to another page clears the old one at once (no old content under the new heading),
+// and only the latest navigation is drawn if the person clicks quickly.
+let ROUTE_SEQ = 0, ROUTE_HASH = null;
 async function route() {
   if (await reloadIfUpdated()) return;
+  const seq = ++ROUTE_SEQ, hash = location.hash;
   const [name, arg] = (location.hash.slice(1) || "overview").split("/");
   const view = VIEWS[name] ? name : "overview";
   $("title").textContent = TITLES[view] || "RAMVORA";
   document.title = (TITLES[view] || "Invoice") + " · RAMVORA";
   $("side").classList.remove("open");
   if (ME) paintChrome();
+  if (hash !== ROUTE_HASH) $("view").replaceChildren(h("p", {class: "muted", "aria-busy": "true"}, "Loading…"));
+  ROUTE_HASH = hash;
+  let nodes;
   try {
-    const nodes = await VIEWS[view](arg);
-    $("view").replaceChildren(...[nodes].flat().filter(Boolean));
+    nodes = [await VIEWS[view](arg)].flat().filter(Boolean);
   } catch (e) {
-    $("view").replaceChildren(h("div", {class: "card"}, h("h2", {}, "Something went wrong"), h("p", {class: "muted"}, e.message), h("a", {class: "btn light small", href: "#overview"}, "Back to overview")));
+    nodes = [h("div", {class: "card"}, h("h2", {}, "Something went wrong"), h("p", {class: "muted"}, e.message), h("a", {class: "btn light small", href: "#overview"}, "Back to overview"))];
   }
+  if (seq !== ROUTE_SEQ) return;  // a newer page was opened meanwhile
+  $("view").replaceChildren(...nodes);
   if (!KEEP_SCROLL) window.scrollTo(0, 0);
   KEEP_SCROLL = false;
 }

@@ -1,7 +1,7 @@
 # RAMVORA Invoices
 
 Turn invoices into structured data: supplier, invoice number, date, currency, subtotal,
-tax, discount, shipping, total and line items. Works on text PDFs, scanned PDFs, phone
+tax, discount, shipping, insurance, total and line items. Works on text PDFs, scanned PDFs, phone
 photos (PNG, JPG, WEBP, TIFF, BMP) and pasted text.
 
 Scopes: `invoices:write` to extract, `invoices:read` to read usage.
@@ -41,6 +41,7 @@ curl -X POST https://ramvora.io/v1/invoices/extract-file \
     "tax": "8.25",
     "discount": null,
     "shipping": null,
+    "insurance": null,
     "total": "108.25"
   },
   "fields_needing_review": [],

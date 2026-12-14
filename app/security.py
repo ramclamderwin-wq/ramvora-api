@@ -550,10 +550,13 @@ def usage_history(key_id: int, months: int = 6) -> list[dict[str, Any]]:
 
 def requests_by_product(key_id: int) -> dict[str, int]:
     """API calls per product in the last hour (rate-limit window kept by the database)."""
+    # Old rows are only pruned when the next API call arrives, so filter by time here too.
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT product_id, COUNT(*) AS n FROM api_request_events WHERE api_key_id=? GROUP BY product_id",
-            (key_id,),
+            "SELECT product_id, COUNT(*) AS n FROM api_request_events WHERE api_key_id=? AND created_at>=? "
+            "GROUP BY product_id",
+            (key_id, cutoff),
         ).fetchall()
     return {row["product_id"]: int(row["n"]) for row in rows}
 

@@ -528,8 +528,8 @@ def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
 
 
 EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
-                   "discount", "shipping", "total", "customer_name")
-_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "total"}
+                   "discount", "shipping", "insurance", "total", "customer_name")
+_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "insurance", "total"}
 EDITABLE_LINE_FIELDS = ("description", "quantity", "unit_price", "line_total")
 
 
@@ -955,7 +955,10 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
     w = csv.writer(buf)
     # Invoices the customer sent add two columns at the end; files without them are unchanged.
     sales = any((d.get("result") or {}).get("direction") == "sent" for d in docs)
-    w.writerow(_CSV_FIELDS + (["type", "customer_name"] if sales else []))
+    # Shipping and insurance columns are added at the very end, only when an invoice has one,
+    # so the total can be reconciled; files without them keep their old columns.
+    charges = any(((d.get("result") or {}).get("fields") or {}).get(k) for d in docs for k in ("shipping", "insurance"))
+    w.writerow(_CSV_FIELDS + (["type", "customer_name"] if sales else []) + (["shipping", "insurance"] if charges else []))
     for d in docs:
         f = (d.get("result") or {}).get("fields") or {}
         tc = (d.get("result") or {}).get("tax_category") or {}
@@ -965,7 +968,8 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
                     d.get("needs_review") or [], d.get("document_type"), d.get("completed_at"), d.get("expires_at"), d.get("id"),
                     _cat_name(tc.get("category"), tc.get("name")), tc.get("schedule_c_line"), tc.get("status"),
                     _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]
-                    + ([("sent" if sent else "received"), f.get("customer_name") if sent else ""] if sales else [])])
+                    + ([("sent" if sent else "received"), f.get("customer_name") if sent else ""] if sales else [])
+                    + ([f.get("shipping"), f.get("insurance")] if charges else [])])
     return buf.getvalue()
 
 

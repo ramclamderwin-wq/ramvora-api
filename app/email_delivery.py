@@ -165,3 +165,19 @@ def send_password_reset_email(recipient: str, link: str) -> None:
           "your password is unchanged.</p>",
     )
 
+
+def send_existing_account_email(recipient: str, login_link: str, reset_link: str) -> None:
+    """Someone tried to sign up with an email that already has an account: point them to sign in."""
+    send_email(
+        recipient, "You already have a RAMVORA account",
+        "Someone (probably you) tried to create a RAMVORA account with this email address, "
+        f"but it already has an account. Sign in here:\n\n{login_link}\n\n"
+        f"Forgot your password? Choose a new one here:\n\n{reset_link}\n\n"
+        "If this was not you, you can ignore this email; nothing has changed on your account.",
+        "You already have an account",
+        "<p>Someone (probably you) tried to create a RAMVORA account with this email address, "
+        "but it already has an account.</p>"
+        + _button(login_link, "Sign in")
+        + f'<p>Forgot your password? <a href="{html.escape(reset_link, quote=True)}">Choose a new one</a>.</p>'
+        "<p>If this was not you, you can ignore this email; nothing has changed on your account.</p>",
+    )
