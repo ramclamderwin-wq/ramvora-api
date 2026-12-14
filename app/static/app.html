@@ -1373,7 +1373,21 @@ function statementResult() {
     const note = catNotes[i]; if (!note) return;
     const info = stCatInfo(r.category || "uncategorised"), line = info && info.schedule_c_line !== "-" ? `Schedule C line ${info.schedule_c_line}` : "";
     note.replaceChildren(...[line ? h("span", {}, line) : null,
-      unsure ? h("span", {class: "st-check"}, (line ? " · " : "") + "Please check: " + (r.category_reason || "choose a category.")) : null].filter(Boolean)); };
+      unsure ? h("span", {class: "st-check"}, (line ? " · " : "") + "Please check: " + (r.category_reason || "choose a category.")) : null,
+      // One click when the suggestion is right (owner request 2026-12-14), instead of re-picking it.
+      unsure && r.category && r.category !== "uncategorised" ? h("button", {type: "button", class: "badge warn", style: "cursor:pointer;border:0;margin-left:6px",
+        title: "Click if this category is right", "aria-label": `Confirm the category for row ${i + 1}`, onclick: () => confirmCat(r, i)}, "✓ Correct") : null].filter(Boolean)); };
+  const confirmCat = async (r, i) => {
+    r.category_status = "customer_set"; r.category_reason = "You confirmed this category.";
+    if (s.id) {
+      try {
+        const d = await api(`/web/api/statements/${s.id}/category`, {method: "POST", json: {row: i, category: r.category}});
+        (d.statement.transactions || []).forEach((t, j) => { if (s.rows[j]) Object.assign(s.rows[j], ST_CAT_FIELDS(t)); });
+        toast(d.also_changed ? `Confirmed. ${d.also_changed} other row${d.also_changed === 1 ? "" : "s"} with the same payee too.` : "Confirmed. RAMVORA will remember this payee.");
+      } catch (e) { toast(e.message); }
+    } else toast("Confirmed.");
+    repaintCats(); paintCats();
+  };
   const repaintCats = () => s.rows.forEach((r, i) => { const sel = catSels[i]; if (!sel) return; const v = r.category || "uncategorised";
     if (![...sel.options].some(o => o.value === v) || (ownCats().length && !sel.querySelector('optgroup[label="Your categories"]'))) sel.replaceChildren(...stCatOptions(v));
     sel.value = v; markCat(sel, r, i); });

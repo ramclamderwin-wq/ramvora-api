@@ -225,3 +225,17 @@ def test_single_statement_download_example_name_follows_the_account_type():
     assert 'acct.placeholder = acctType.value === "credit_card" ? "Credit Card" : "Checking"' in html
     assert 'acctType.addEventListener("change", acctHint); acctHint();' in html
     assert "(a 3-page statement uses 3 pages)" in html
+
+
+def test_a_suggested_category_can_be_confirmed_with_one_click(on):
+    """Owner request 2026-12-14: "✓ Correct" on an amber "Please check" category confirms it as it is."""
+    c = register(on)
+    st = read(c).json()
+    opened = c.get(f"/web/api/statements/{st['id']}").json()["statement"]["transactions"]
+    i = next(n for n, t in enumerate(opened) if t.get("category_status") == "check" and t.get("category") != "uncategorised")
+    cat = opened[i]["category"]
+    d = c.post(f"/web/api/statements/{st['id']}/category", json={"row": i, "category": cat}).json()
+    row = d["statement"]["transactions"][i]
+    assert row["category"] == cat and row["category_status"] == "customer_set"
+    html = c.get("/app").text
+    assert "Confirm the category for row" in html and "✓ Correct" in html
