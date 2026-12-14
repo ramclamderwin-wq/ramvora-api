@@ -119,3 +119,13 @@ def test_docs_and_pages_show_the_endpoint(client):
     docs = client.get("/docs/bank-statements", headers={"accept": "text/html"}).text
     assert "<code>/v1/statements/extract-file</code>" in docs        # generated endpoint list
     assert "POST /v1/statements/extract-file" in client.get("/bank-statements", headers={"accept": "text/html"}).text
+
+
+def test_request_logs_drop_search_words():
+    import logging
+    from app.main import _NoQueryStrings
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                               ("1.2.3.4:0", "GET", "/web/api/invoices?q=Acme+Supplies&limit=25", "1.1", 200), None)
+    assert _NoQueryStrings().filter(record)
+    assert record.getMessage() == '1.2.3.4:0 - "GET /web/api/invoices HTTP/1.1" 200'
+    assert any(isinstance(f, _NoQueryStrings) for f in logging.getLogger("uvicorn.access").filters)

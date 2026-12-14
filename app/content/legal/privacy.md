@@ -17,7 +17,7 @@ RAMVORA is a business service. For the documents you upload, **you decide what i
 | API keys | A one-way hash of each key, never the key itself | Created by us |
 | Documents you upload | Invoices, receipts and bank statements, and the data read from them | You |
 | Your choices | Categories you pick, corrections you make, folders and saved settings | You |
-| Usage and security | Pages used per month, request times for rate limits, failed sign-ins and invalid-key events, admin audit records | Created when you use RAMVORA |
+| Usage and security | Pages used per month, request times for rate limits, failed sign-ins and invalid-key events, IP addresses in request logs, admin audit records | Created when you use RAMVORA |
 | Email delivery | Whether a confirmation or password-reset email was sent | Resend |
 | Waitlist | Email address and the product you asked about | You |
 
@@ -39,10 +39,11 @@ Bank statements are sensitive. They can show account numbers, balances, income, 
 # 3. Invoices and other documents
 
 - **Through the API:** files and text are processed in memory. Neither the file nor the result is kept after the response is sent.
+- **The API's background endpoint for large files** (`/v1/invoices/jobs`): the file is stored encrypted only while it is being read, then deleted. The results are kept encrypted for 7 days so your software can collect them, then deleted.
 - **Through the web app:** the original file and the result are **saved encrypted** so you can look at them again, correct and export them. They are **deleted automatically 90 days** after they are read, or earlier when you delete them. Deleting your account deletes all of them.
 {{AI_INVOICES}}
 
-Our logs record request details such as time, page address and status code. They **do not** record document contents, passwords, API keys or card details.
+Our server logs record each request's time, page address, status code and IP address. They leave out anything after "?" in the address (such as words you search for), and they **do not** record document contents, passwords, API keys or card details. Our hosting provider, Render, keeps these logs for a limited time.
 
 # 4. How we use information
 
@@ -69,6 +70,7 @@ We will update this list before adding a provider that handles your documents.
 | Information | How long |
 |---|---|
 | API uploads and their results | Not stored (processed in memory) |
+| Large files sent to the API's background endpoint | File: encrypted, deleted when reading finishes or is cancelled. Results: encrypted, 7 days |
 | Web app invoices, receipts and their results | Encrypted; deleted after 90 days, or sooner by you |
 | Web app bank statement results | Encrypted; deleted after 90 days, or sooner by you |
 | Sign-in sessions | Up to 30 days; ended when you sign out or change your password |
@@ -77,7 +79,7 @@ We will update this list before adding a provider that handles your documents.
 | Failed sign-in and invalid-key records | About 24 hours |
 | Account, usage and billing records | While your account exists; deleted when you delete it |
 | Admin audit records | As long as needed for security and to resolve disputes |
-| Encrypted backups | At most 90 days, then deleted automatically. Original uploaded files are never put in backups |
+| Encrypted backups | Made daily and kept at most 90 days, then deleted automatically. Original uploaded files are never put in backups |
 | Payment records held by Stripe | As long as the law requires Stripe to keep them |
 
 After you delete something, a copy can stay inside an encrypted backup until that backup expires (at most 90 days). Backups are used only to restore RAMVORA after a failure.
@@ -107,7 +109,7 @@ RAMVORA is hosted in the United States (Oregon). Our providers may process data 
 
 # 10. Children
 
-RAMVORA is for businesses. It is not meant for anyone under 16, and we do not knowingly collect their information.
+RAMVORA is for businesses. It is not meant for anyone under 18, and we do not knowingly collect their information.
 
 # 11. Changes to this policy
 

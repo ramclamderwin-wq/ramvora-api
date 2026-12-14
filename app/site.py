@@ -658,16 +658,17 @@ def _subprocessors_md() -> str:
     if os.getenv("SENTRY_DSN", "").strip():
         rows.append(("Sentry", "Error reports so we can fix problems", "Technical error details only; document contents, request bodies and user details are removed first", "United States"))
     if ai_fallback.enabled():
-        rows.append(("Anthropic", "Second reading of invoice pages our own reader can't read cleanly", "Those invoice pages only; never bank statements", "United States"))
+        rows.append(("Anthropic", "Second reading of invoice pages our own reader can't read cleanly", "Those invoice pages only; never bank statements. Not used for training", "United States"))
     return "\n".join(f"| {a} | {b} | {c} | {d} |" for a, b, c, d in rows)
 
 
 def _ai_invoices_md() -> str:
     from app import ai_fallback
     if ai_fallback.enabled():
-        return ("- **Second reading by AI (web app invoices only):** when our own reader cannot read an invoice page cleanly "
-                "(for example the amounts do not add up or the total is missing), that page may be sent to Anthropic, our AI "
-                "provider, for a second reading. Anthropic does not use it to train its models. Bank statements are never sent.")
+        return ("- **Second reading by AI (invoices in the web app and the API's background endpoint):** when our own reader "
+                "cannot read an invoice page cleanly (for example the amounts do not add up or the total is missing), that page "
+                "may be sent to Anthropic, our AI provider, for a second reading. Anthropic does not use it to train its models "
+                "and keeps it only for the limited time its commercial terms allow. Bank statements are never sent.")
     return "- **No AI providers:** RAMVORA reads every document with its own software. No document is sent to an AI provider."
 
 

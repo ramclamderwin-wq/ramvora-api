@@ -56,6 +56,19 @@ APP_NAME = "RAMVORA API"
 APP_VERSION = "0.6.0"
 APP_TAGLINE = "Built for what's next."
 logger = logging.getLogger("invoice_api")
+
+
+class _NoQueryStrings(logging.Filter):
+    """Request logs keep the page address but not what follows "?" (privacy review 2026-12-14):
+    search words typed in the web app, like supplier names, must not end up in the server logs."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+            record.args = args[:2] + (args[2].split("?", 1)[0],) + args[3:]
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_NoQueryStrings())
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))  # owner decision 2026-12-02: 25 MB
 MAX_WEBHOOK_BODY_BYTES = int(os.getenv("MAX_WEBHOOK_BODY_BYTES", str(1024 * 1024)))
 # Every other endpoint (JSON bodies such as /v1/extract-text, at most 200,000

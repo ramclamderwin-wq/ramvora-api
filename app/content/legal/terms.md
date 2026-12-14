@@ -29,11 +29,13 @@ Questions: [{{EMAIL}}](mailto:{{EMAIL}}).
 
 # 3. Your account and API keys
 
-3.1 Keep your password and API keys secret. You are responsible for activity under your account and keys until you tell us they have been compromised.
+3.1 You must be at least 18, give accurate account details and keep them up to date. If you sign up for an organization, you confirm you are allowed to act for it. Keep your password and API keys secret. You are responsible for activity under your account and keys until you tell us they have been compromised.
 
 3.2 We store API keys only as a one-way hash, so we cannot show you a lost key. You can create a new key, or revoke one, in your dashboard under **Developer API**.
 
 3.3 We may suspend an account or key to protect the service, other customers or third parties, to comply with the law, or as described in sections 5 and 6.
+
+3.4 **API use.** API keys belong to your account; don't share them outside your organization. Rate limits and usage limits are described in the [docs](/docs) and may be adjusted to protect the service. If we change the API in a way that breaks existing integrations, we will give reasonable notice before removing anything you actively use, except for urgent security fixes.
 
 # 4. Plans, usage and billing
 
@@ -57,7 +59,7 @@ Questions: [{{EMAIL}}](mailto:{{EMAIL}}).
 
 5.1 **Cancel any time** from **Billing** in your account (through Stripe's billing portal). Your paid plan stays active until the end of the period you have paid for, and your account then moves to the Free plan. Your saved documents are not deleted when you cancel.
 
-5.2 **Refunds.** Monthly fees already paid are not refundable, including for partly used months, except where the law requires a refund or we charged you by mistake. If you think a charge is wrong, email [{{EMAIL}}](mailto:{{EMAIL}}) within 30 days and we will look into it; mistaken charges are refunded in full.
+5.2 **Refunds.** Fees already paid are not refundable, including for partly used months, except: (a) where the law requires a refund; (b) if we shut down RAMVORA before the end of a period you paid for, we refund the unused part; and (c) duplicate or mistaken charges, which we refund in full. To ask for a refund, email [{{EMAIL}}](mailto:{{EMAIL}}) within 30 days of the charge.
 
 5.3 **Disputes and chargebacks.** If a payment is refunded or disputed with your card issuer, paid access on that account is paused while we review it. We restore access when the review is complete and the account is in good standing.
 
@@ -68,8 +70,9 @@ Do not:
 - upload documents you are not allowed to process, including another person's bank statements without their permission;
 - use RAMVORA for anything unlawful, fraudulent or that infringes someone else's rights;
 - try to reach other customers' data, or get around security, rate limits or usage limits;
-- overload, disrupt, scrape or reverse-engineer the service; or
-- resell RAMVORA without our written permission.
+- overload, disrupt, scrape or reverse-engineer the service;
+- resell or white-label RAMVORA without our written permission; or
+- use RAMVORA's results, by systematic querying, to build a competing document-reading service.
 
 We may limit, suspend or close accounts that break these rules.
 
@@ -79,7 +82,7 @@ We may limit, suspend or close accounts that break these rules.
 
 7.2 We use your documents only to provide, secure and support RAMVORA, as described in our [Privacy Policy](/legal/privacy). We **do not sell** your data and **do not use your documents to train AI models**.
 
-7.3 Files sent through the API are processed in memory and not stored. Documents and results in the web app are saved encrypted for up to 90 days, then deleted automatically. You can delete them sooner at any time.
+7.3 Files sent through the API are processed in memory and not stored. The one exception is the background endpoint for large files (`/v1/invoices/jobs`): the file is kept encrypted only while it is being read and is then deleted, and its results are kept encrypted for 7 days so you can collect them. Documents and results in the web app are saved encrypted for up to 90 days, then deleted automatically. You can delete them sooner at any time.
 
 7.4 You confirm you have the right, and any permission or notice needed, to upload the documents you send, including the personal information in them.
 
@@ -117,6 +120,8 @@ You will defend and compensate RAMVORA against claims by third parties that aris
 
 13.2 We may suspend or close an account for a serious breach of these Terms, non-payment, or for legal or security reasons. Where practical, we will tell you first and give you a chance to fix the problem, and give you time to download your data.
 
+13.3 Download anything you want to keep before you delete your account. Sections 2, 5, 7, 10, 11, 12 and 14 continue to apply after the agreement ends.
+
 # 14. Governing law and disputes
 
 These Terms are governed by the laws of the **State of Wyoming, USA**, without regard to its conflict-of-law rules. Any dispute will be heard by the state or federal courts located in Wyoming, and both parties agree to their jurisdiction. Either party may bring a claim in small-claims court where it qualifies. Before starting a claim, please contact us so we can try to resolve it informally.
@@ -124,6 +129,7 @@ These Terms are governed by the laws of the **State of Wyoming, USA**, without r
 # 15. General
 
 - These Terms, together with the Privacy Policy, are the whole agreement between us about RAMVORA.
+- RAMVORA's software, documentation and brand belong to Divine Group Holdings LLC. While you have an account you have a limited, non-exclusive, non-transferable right to use RAMVORA under these Terms. If you send us feedback, we may use it to improve RAMVORA without any obligation to you.
 - We may update these Terms. We will post the new version here with a new date and, for material changes, email account holders at least 30 days before they take effect.
 - Neither party may transfer this agreement without the other's consent, except to a successor of its business.
 - If part of these Terms cannot be enforced, the rest still applies. Not enforcing a right is not a waiver of it.

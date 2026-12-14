@@ -143,3 +143,14 @@ def test_docs_renderer_links_email_but_not_scripts():
     from app.markdown_lite import render
     out, _ = render("[mail](mailto:support@ramvora.io) and [bad](javascript:alert(1))")
     assert '<a href="mailto:support@ramvora.io">mail</a>' in out and "javascript:" not in out.split("bad")[0] and 'href="javascript' not in out
+
+
+def test_legal_pages_match_the_audit_of_how_ramvora_really_stores_things(client):
+    # Audit 2026-12-14: the API's background endpoint does keep files while reading and results for 7 days.
+    from app import jobs
+    assert jobs.JOB_RESULT_DAYS == 7
+    privacy, terms = html(client, "/legal/privacy"), html(client, "/legal/terms")
+    for text in (privacy, terms):
+        assert "/v1/invoices/jobs" in text and "7 days" in text
+    assert "IP address" in privacy and "Made daily and kept at most 90 days" in privacy and "under 18" in privacy
+    assert "at least 18" in terms and "we refund the unused part" in terms and "build a competing" in terms
