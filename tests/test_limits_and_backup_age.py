@@ -51,4 +51,4 @@ def test_upload_size_limit_is_25_mb(api):
 
 def test_upload_box_says_many_files_and_the_new_limits():
     html = open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "app.html")).read()
-    assert "Drop as many invoices as you like" in html and "up to 25 MB each" in html and "up to 50 pages per PDF" in html
+    assert "Drop as many invoices and receipts as you like" in html and "up to 25 MB each" in html and "up to 50 pages per PDF" in html

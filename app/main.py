@@ -683,6 +683,7 @@ class _OcrInfo:
         self.readings: dict[str, dict[str, float]] = {}
         self.page_texts: list[str] | None = None   # text of each PDF page, for finding invoice boundaries
         self.failed_pages: set[int] = set()        # 1-based scanned pages that ran out of time (not read)
+        self.page_problems: dict[int, str] = {}     # 1-based page -> why it could not be drawn (not read)
         self.budget_seconds: float | None = None   # this upload's time budget (more for multi-page scans)
 
 
@@ -914,47 +915,43 @@ def _render_scan(page) -> Image.Image:
 
 
 def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
-    """Text layer per page; image-only pages are rendered (inside the PDFium lock) and OCR'd outside it."""
-    pages: list[str | Image.Image] = []
+    """Text layer per page; image-only (scanned) pages are rendered one at a time (inside the PDFium
+    lock) and OCR'd outside it, so memory holds one scanned page at a time however long the file is.
+
+    A scanned page that cannot be drawn or read is skipped: its number and the reason are recorded
+    (info.page_problems), it is not charged, and the other pages are still read.
+    """
+    info = _ocr_info()
+    with _PDFIUM_LOCK:
+        try:
+            document = pdfium.PdfDocument(data)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
     try:
         with _PDFIUM_LOCK:
-            try:
-                document = pdfium.PdfDocument(data)
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
-            try:
-                page_count = len(document)
-                if page_count > MAX_PDF_PAGES:
-                    raise HTTPException(status_code=413, detail=(
-                        f"PDF exceeds the {MAX_PDF_PAGES}-page limit. Send it to {JOBS_API_HINT} "
-                        "to read it in the background."))
-                ocr_pages = 0
-                for page_index in range(page_count):
-                    page = document[page_index]
-                    try:
-                        page_text = _page_text_layer(page)
-                        if page_text:
-                            pages.append(page_text)
-                            continue
-                        ocr_pages += 1
-                        if ocr_pages > MAX_OCR_PAGES:
-                            raise HTTPException(
-                                status_code=413,
-                                detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
-                                        f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
-                                        f"{MAX_PDF_PAGES} pages. Split the file and try again, or send it to "
-                                        f"{JOBS_API_HINT} to read it in the background. No pages were charged."),
-                            )
-                        pages.append(_render_scan(page))
-                    finally:
-                        page.close()
-            finally:
-                document.close()
-        # PDFium is closed and unlocked; OCR the image-only pages.
-        chunks: list[str] = []
-        used_ocr = False
-        scans = sum(1 for item in pages if not isinstance(item, str))
-        info = _ocr_info()
+            page_count = len(document)
+            if page_count > MAX_PDF_PAGES:
+                raise HTTPException(status_code=413, detail=(
+                    f"PDF exceeds the {MAX_PDF_PAGES}-page limit. Send it to {JOBS_API_HINT} "
+                    "to read it in the background."))
+            chunks: list[str | None] = []      # None = a scanned page, read below
+            for page_index in range(page_count):
+                page = document[page_index]
+                try:
+                    page_text = _page_text_layer(page)
+                finally:
+                    page.close()
+                chunks.append(page_text or None)
+            scans = sum(1 for c in chunks if c is None)
+            if scans > MAX_OCR_PAGES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=(f"PDF exceeds the {MAX_OCR_PAGES}-page OCR limit: it has more than "
+                            f"{MAX_OCR_PAGES} scanned (image-only) pages. Text PDFs can have up to "
+                            f"{MAX_PDF_PAGES} pages. Split the file and try again, or send it to "
+                            f"{JOBS_API_HINT} to read it in the background. No pages were charged."),
+                )
+        used_ocr = scans > 0
         whole_at = getattr(_OCR_DEADLINE, "at", None)
         if whole_at is not None and scans > 1:
             extra = min(OCR_SECONDS_PER_EXTRA_PAGE * (scans - 1),
@@ -962,37 +959,69 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
             whole_at += extra
             info.budget_seconds = OCR_REQUEST_BUDGET_SECONDS + extra
         left = scans
-        for number, item in enumerate(pages, start=1):
-            if isinstance(item, str):
-                chunks.append(item)
+        for number, chunk in enumerate(chunks, start=1):
+            if chunk is not None:
                 continue
-            used_ocr = True
-            if whole_at is None or scans == 1:
-                _OCR_DEADLINE.at = whole_at
-                chunks.append(_ocr_image(item))
+            image = None
+            try:
+                with _PDFIUM_LOCK:
+                    page = document[number - 1]
+                    try:
+                        image = _render_scan(page)
+                    finally:
+                        page.close()
+            except HTTPException as exc:
+                if exc.status_code != 413 or scans == 1:
+                    raise
+                _page_problem(info, number, "the page is far larger than a normal page, so it could not be drawn")
+            except RuntimeError as exc:
+                if "tesseract" in str(exc).lower() or scans == 1:
+                    raise
+                logger.warning("pdf_page_render_failed page=%s reason=%s", number, type(exc).__name__)
+                _page_problem(info, number, "the page could not be drawn (it may be damaged)")
+            except Exception as exc:  # one damaged page must not fail the whole file
+                if scans == 1:
+                    raise HTTPException(status_code=400, detail="The uploaded PDF is invalid or unreadable.") from exc
+                logger.warning("pdf_page_render_failed page=%s reason=%s", number, type(exc).__name__)
+                _page_problem(info, number, "the page could not be drawn (it may be damaged)")
+            if image is None:
+                chunks[number - 1] = ""
                 left -= 1
                 continue
-            # Fair share of what is left, so each later page still gets its turn.
-            now = time.monotonic()
-            _OCR_DEADLINE.at = min(whole_at, now + max(0.0, whole_at - now) / left)
-            left -= 1
             try:
-                chunks.append(_ocr_image(item))
-            except HTTPException as exc:
-                if exc.status_code != 408:
-                    raise
-                # This page ran out of its time: it is reported as not readable (and not charged),
-                # the other pages are still read.
-                info.failed_pages.add(number)
-                chunks.append("")
+                if whole_at is None or scans == 1:
+                    _OCR_DEADLINE.at = whole_at
+                    chunks[number - 1] = _ocr_image(image)
+                    continue
+                # Fair share of what is left, so each later page still gets its turn.
+                now = time.monotonic()
+                _OCR_DEADLINE.at = min(whole_at, now + max(0.0, whole_at - now) / left)
+                try:
+                    chunks[number - 1] = _ocr_image(image)
+                except HTTPException as exc:
+                    if exc.status_code != 408:
+                        raise
+                    # This page ran out of its time: it is reported as not readable (and not charged),
+                    # the other pages are still read.
+                    info.failed_pages.add(number)
+                    chunks[number - 1] = ""
+                finally:
+                    _OCR_DEADLINE.at = whole_at
             finally:
-                _OCR_DEADLINE.at = whole_at
-        info.page_texts = list(chunks)
-        return "\n".join(chunks), used_ocr, page_count
+                left -= 1
+                image.close()
+        texts = [c or "" for c in chunks]
+        info.page_texts = list(texts)
+        return "\n".join(texts), used_ocr, page_count
     finally:
-        for item in pages:
-            if not isinstance(item, str):
-                item.close()
+        with _PDFIUM_LOCK:
+            document.close()
+
+
+def _page_problem(info: "_OcrInfo", number: int, reason: str) -> None:
+    """A scanned page that could not be read: skipped, named in the result, not charged."""
+    info.failed_pages.add(number)
+    info.page_problems[number] = reason
 
 
 def _process_file_with_info(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str, _OcrInfo]:
@@ -1125,6 +1154,22 @@ def _finish_result(result: dict[str, Any], ocr_used: bool, info: _OcrInfo) -> No
                      + "); check them against the original.")
 
 
+def _skipped_page_warnings(result: dict[str, Any], info: "_OcrInfo") -> None:
+    """Name every page that was skipped, and why, so the customer knows exactly which page to fix."""
+    if info.failed_pages and not isinstance(result.get("warnings"), list):
+        result["warnings"] = []
+    for number in sorted(info.failed_pages):
+        reason = info.page_problems.get(number, "reading it took longer than its share of the time limit")
+        if any(str(w).startswith(f"Page {number} could not be read") for w in result.get("warnings") or []):
+            continue   # already named (a file with several invoices lists each unreadable page itself)
+        _add_warning(result, f"Page {number} could not be read: {reason}. The other pages were read. "
+                             f"Page {number} was not charged; upload it again on its own or as a clearer scan.")
+    if info.failed_pages:
+        result["pages_not_read"] = sorted(info.failed_pages)
+        if "review_required" in result:
+            result["review_required"] = True
+
+
 def _pages_label(start: int, end: int) -> str:
     return f"page {start}" if start == end else f"pages {start}-{end}"
 
@@ -1156,7 +1201,9 @@ def _bundle_result(split: Split, page_texts: list[str], text: str, extractor, oc
         if ocr_used and not _details_found(part):
             unreadable += end - start + 1
             timed_out = any(p in info.failed_pages for p in range(start, end + 1))
+            problem = next((info.page_problems[p] for p in range(start, end + 1) if p in info.page_problems), None)
             entry.update({"status": "unreadable", "error": (
+                _pages_label(start, end).capitalize() + " could not be read: " + problem + ". Not charged." if problem else
                 "Reading " + _pages_label(start, end) + " took longer than its share of the time limit, so it was "
                 "not read. Upload it again on its own. Not charged." if timed_out else
                 "No invoice details could be read on " + _pages_label(start, end) + ". These pages were not charged.")})
@@ -1325,10 +1372,11 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             result = await run_in_threadpool(extractor, text)
             _check_readable(result, ocr_used, info)
             _finish_result(result, ocr_used, info)
-            unreadable_pages = 0
+            unreadable_pages = len(info.failed_pages)   # skipped pages are never charged
         else:
             result, unreadable_pages = await run_in_threadpool(
                 _bundle_result, split, info.page_texts, text, extractor, ocr_used, info)
+        _skipped_page_warnings(result, info)
         charged = page_count - unreadable_pages
         if unreadable_pages:
             release_usage_units(key_record["id"], reservation_id, unreadable_pages)

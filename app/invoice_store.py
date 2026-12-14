@@ -370,6 +370,23 @@ def delete_folder(account_id: int, folder_id: str) -> int | None:
     return int(moved)
 
 
+def delete_folder_and_contents(account_id: int, folder_id: str) -> dict[str, int] | None:
+    """Remove the folder AND permanently delete every saved invoice and bank statement in it
+    (with their stored original files). Returns how many of each were deleted."""
+    if not get_folder(account_id, folder_id):
+        return None
+    from app import statement_store
+    with _connect() as conn:
+        doc_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM invoice_documents WHERE account_id=? AND folder_id=?", (account_id, folder_id))]
+        st_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM bank_statements WHERE account_id=? AND folder_id=?", (account_id, folder_id))]
+    invoices = sum(delete_documents(account_id, doc_ids[i:i + MAX_LIST]) for i in range(0, len(doc_ids), MAX_LIST))
+    statements = sum(statement_store.delete(account_id, st_ids[i:i + 200]) for i in range(0, len(st_ids), 200))
+    delete_folder(account_id, folder_id)
+    return {"invoices": invoices, "statements": statements}
+
+
 def move_documents(account_id: int, ids: Iterable[str], folder_id: str | None) -> int:
     """Put these saved invoices in a folder (None = Unfiled). Invoices from one uploaded file
     move together, so a bundle is never split across folders."""

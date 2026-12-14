@@ -600,9 +600,20 @@ def set_folder_kind(folder_id: str, body: FolderKindBody, me: WebSession = Depen
     return folder
 
 
+class FolderDeleteBody(BaseModel):
+    delete_contents: bool = False
+
+
 @router.post("/folders/{folder_id}/delete")
-def delete_folder(folder_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
-    """Deletes the folder only. Its invoices move to Unfiled; no invoice is deleted."""
+def delete_folder(folder_id: str, body: FolderDeleteBody | None = None,
+                  me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Deletes the folder. By default its invoices and statements move to Unfiled; with
+    delete_contents=true they are permanently deleted too."""
+    if body and body.delete_contents:
+        gone = invoice_store.delete_folder_and_contents(int(me.account["id"]), folder_id)
+        if gone is None:
+            raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+        return {"status": "deleted", "moved_to_unfiled": 0, "deleted": gone}
     moved = invoice_store.delete_folder(int(me.account["id"]), folder_id)
     if moved is None:
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")

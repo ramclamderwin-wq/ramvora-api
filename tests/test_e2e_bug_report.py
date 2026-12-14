@@ -335,3 +335,120 @@ def test_absurd_page_sizes_are_still_refused():
     with pytest.raises(HTTPException) as exc:
         core._render_scan(Page())
     assert exc.value.status_code == 413
+
+
+# ------------------------------------------------------------------ uploads never fail the whole file (owner, 2026-12-14)
+
+def _two_scanned_pages(second_blank: bool = False) -> bytes:
+    """Two image-only pages: the sample invoice, then the sample again (or a blank page)."""
+    import pypdfium2 as pdfium
+    from PIL import Image
+    img = pdfium.PdfDocument(str(ROOT / "app/static/sample-invoice.pdf"))[0].render(scale=200 / 72).to_pil().convert("L")
+    second = Image.new("L", img.size, 255) if second_blank else img.copy()
+    buf = io.BytesIO()
+    img.save(buf, format="PDF", resolution=200, save_all=True, append_images=[second])
+    return buf.getvalue()
+
+
+def _page_two_too_large(monkeypatch):
+    from fastapi import HTTPException
+    from app import main as core
+    real, calls = core._render_scan, []
+
+    def flaky(page):
+        calls.append(1)
+        if len(calls) == 2:
+            raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
+        return real(page)
+    monkeypatch.setattr(core, "_render_scan", flaky)
+
+
+def test_skipped_pages_are_named_once_with_the_reason():
+    from app import main as core
+    info = core._OcrInfo()
+    info.failed_pages = {2, 4}
+    info.page_problems = {2: "the page could not be drawn (it may be damaged)"}
+    result = {"fields": {}}
+    core._skipped_page_warnings(result, info)
+    assert result["warnings"][0].startswith("Page 2 could not be read: the page could not be drawn (it may be damaged).")
+    assert result["warnings"][1].startswith("Page 4 could not be read: reading it took longer")
+    assert result["pages_not_read"] == [2, 4]
+    core._skipped_page_warnings(result, info)
+    assert len(result["warnings"]) == 2                                           # never listed twice
+
+
+def test_a_blank_unreadable_page_gets_its_own_failed_row_and_the_rest_is_saved(env, monkeypatch):
+    _page_two_too_large(monkeypatch)
+    c = register(env)
+    r = c.post("/web/api/invoices", files={"file": ("two.pdf", _two_scanned_pages(second_blank=True), "application/pdf")})
+    assert r.status_code == 200, r.text
+    doc = r.json()
+    assert doc["total"] == "3067.00"                                              # page 1 was still read
+    assert [b["status"] for b in doc["bundle"]] == ["done", "failed"]
+    assert doc["bundle"][1]["error"].startswith("Page 2 could not be read: the page is far larger than a normal page")
+    assert c.get("/web/api/me").json()["usage"]["used"] == 1                     # page 2 not charged
+
+
+def test_several_invoices_with_a_page_that_cannot_be_drawn_marks_only_that_page(env, monkeypatch):
+    _page_two_too_large(monkeypatch)
+    c = register(env)
+    r = c.post("/web/api/invoices", files={"file": ("two.pdf", _two_scanned_pages(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    bundle = r.json()["bundle"]
+    assert [b["status"] for b in bundle] == ["done", "failed"]
+    assert bundle[1]["error"].startswith("Page 2 could not be read: the page is far larger than a normal page")
+    assert c.get("/web/api/me").json()["usage"]["used"] == 1
+
+
+def test_pages_are_read_one_at_a_time():
+    """Memory holds one scanned page at a time: each page is drawn, read and closed before the next."""
+    import inspect
+    from app import main as core
+    src = inspect.getsource(core._extract_pdf)
+    assert "image.close()" in src and "pages.append(_render_scan(page))" not in src
+
+
+# ------------------------------------------------------------------ delete a folder with its files (owner, 2026-12-14)
+
+def _folder_with_two_invoices(c):
+    folder = c.post("/web/api/folders", json={"name": "Client A", "kind": "both"}).json()
+    for name in ("a.pdf", "b.pdf"):
+        r = c.post("/web/api/invoices", files={"file": (name, pdf_bytes_default(), "application/pdf")},
+                   data={"folder_id": folder["id"]})
+        assert r.status_code == 200, r.text
+    return folder
+
+
+def pdf_bytes_default():
+    from tests.test_web_app import pdf_bytes
+    return pdf_bytes()
+
+
+def test_delete_folder_keeps_files_by_default(env):
+    c = register(env)
+    folder = _folder_with_two_invoices(c)
+    r = c.post(f"/web/api/folders/{folder['id']}/delete").json()
+    assert r["moved_to_unfiled"] == 2
+    assert len(c.get("/web/api/invoices").json()["items"]) == 2
+
+
+def test_delete_folder_and_its_files(env):
+    c = register(env)
+    keep = c.post("/web/api/invoices", files={"file": ("keep.pdf", pdf_bytes_default(), "application/pdf")})
+    assert keep.status_code == 200
+    folder = _folder_with_two_invoices(c)
+    r = c.post(f"/web/api/folders/{folder['id']}/delete", json={"delete_contents": True}).json()
+    assert r["deleted"] == {"invoices": 2, "statements": 0}
+    left = c.get("/web/api/invoices").json()["items"]
+    assert [d["filename"] for d in left] == ["keep.pdf"]                         # files outside the folder stay
+    assert c.post(f"/web/api/folders/{folder['id']}/delete", json={"delete_contents": True}).status_code == 404
+
+
+def test_app_offers_both_folder_delete_choices():
+    assert '"Delete folder, keep files"' in APP_HTML and '"Delete folder and its files"' in APP_HTML
+    assert "This can't be undone." in APP_HTML
+
+
+def test_app_says_invoices_and_receipts():
+    assert '["upload", "Upload invoices & receipts"], ["invoices", "Invoices & receipts"]' in APP_HTML
+    assert "Drop as many invoices and receipts as you like" in APP_HTML

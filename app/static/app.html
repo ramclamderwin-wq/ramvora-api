@@ -140,7 +140,7 @@ const ICON = {
   developer: '<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
   statements: '<path d="M4 10h16M6 10v8M10 10v8M14 10v8M18 10v8M3 20h18M12 3l9 5H3z"/>',
 };
-const NAV = [["overview", "Overview"], ["upload", "Upload invoice"], ["invoices", "Invoice history"], ["", ""], ["account", "Account"], ["billing", "Plan & billing"], ["developer", "Developer API"]];
+const NAV = [["overview", "Overview"], ["upload", "Upload invoices & receipts"], ["invoices", "Invoices & receipts"], ["", ""], ["account", "Account"], ["billing", "Plan & billing"], ["developer", "Developer API"]];
 
 function h(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -271,7 +271,7 @@ VIEWS.overview = async () => {
 };
 
 function emptyState(title, text) {
-  return h("div", {class: "empty"}, svg("invoices"), h("strong", {style: "color:var(--ink)"}, title), h("span", {}, text), h("a", {class: "btn primary small", href: "#upload"}, "Upload invoice"));
+  return h("div", {class: "empty"}, svg("invoices"), h("strong", {style: "color:var(--ink)"}, title), h("span", {}, text), h("a", {class: "btn primary small", href: "#upload"}, "Upload invoices & receipts"));
 }
 
 // ----------------------------------------------------------------- folders
@@ -379,7 +379,7 @@ function dropzone(compact) {
     onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
     ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
     ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
-    svg("upload"), h("strong", {}, "Drop as many invoices as you like, or click to choose"),
+    svg("upload"), h("strong", {}, "Drop as many invoices and receipts as you like, or click to choose"),
     h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
     h("span", {class: "muted small"}, "Bigger PDFs (up to 5,000 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
@@ -499,7 +499,7 @@ function jobsCard() {
 
 VIEWS.upload = async () => (await loadFolders(), [
   holdBanner(), limitBanner(),
-  h("div", {class: "card"}, h("h2", {}, "Upload invoices"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Files that can't be read are not counted. A PDF with several invoices is split into one result per invoice."), dropzone(false)),
+  h("div", {class: "card"}, h("h2", {}, "Upload invoices and receipts"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Pages that can't be read are not counted. A PDF with several invoices or receipts is split into one result each."), dropzone(false)),
   jobsCard(),
   h("div", {class: "grid g3"},
     h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Supplier, invoice number, date, currency, subtotal, tax, total and line items, with every uncertain value flagged.")),
@@ -577,6 +577,27 @@ VIEWS.invoices = async () => {
 
 function confirmBox(text) { return window.confirm(text); }
 
+// Delete a folder: either keep what is in it (it moves to Unfiled) or delete everything in it too.
+function folderDeleteButton(fo, holds, current, pick) {
+  const box = h("span", {class: "row", style: "gap:6px"});
+  const done = (msg) => { if (current === fo.id) pick(""); toast(msg); route(); };
+  const keep = async () => {
+    try { await api(`/web/api/folders/${fo.id}/delete`, {method: "POST", json: {delete_contents: false}}); done("Folder deleted. What was in it is now in Unfiled."); }
+    catch (e) { toast(e.message); } };
+  const all = async () => {
+    if (!confirmBox(`Permanently delete the folder "${fo.name}" AND its ${holds(fo)}? The saved results and original files are deleted. This can't be undone.`)) return;
+    try { const d = await api(`/web/api/folders/${fo.id}/delete`, {method: "POST", json: {delete_contents: true}});
+      const g = d.deleted || {}; done(`Folder deleted with ${fmt(g.invoices || 0)} invoice(s)` + (stOn() ? ` and ${fmt(g.statements || 0)} statement(s).` : ".")); }
+    catch (e) { toast(e.message); } };
+  const closed = () => box.replaceChildren(h("button", {class: "btn danger small", onclick: open}, "Delete"));
+  const open = () => box.replaceChildren(
+    h("button", {class: "btn light small", onclick: keep, title: "The folder goes; its files move to Unfiled"}, "Delete folder, keep files"),
+    h("button", {class: "btn danger small", onclick: all, title: "The folder and every file in it are deleted"}, "Delete folder and its files"),
+    h("button", {class: "btn light small", onclick: closed}, "Cancel"));
+  closed();
+  return box;
+}
+
 // Folder list with counts: click to filter; rename, change what it is for, or delete (nothing in it
 // is deleted: it moves to Unfiled). Used by Invoice history ("invoices") and Bank statements ("statements").
 function foldersCard({what = "invoices", current = "", pick, exportControl = null} = {}) {
@@ -601,8 +622,7 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
       stOn() ? kindSel(fo) : null,
       h("button", {class: "btn light small", onclick: async () => { const name = window.prompt("New name for this folder:", fo.name); if (name == null || !name.trim() || name.trim() === fo.name) return;
         try { await api(`/web/api/folders/${fo.id}/rename`, {method: "POST", json: {name}}); toast("Folder renamed."); route(); } catch (e) { toast(e.message); } }}, "Rename"),
-      h("button", {class: "btn danger small", onclick: async () => { if (!confirmBox(`Delete the folder "${fo.name}"? Nothing in it is deleted: its ${holds(fo)} move to Unfiled.`)) return;
-        try { await api(`/web/api/folders/${fo.id}/delete`, {method: "POST"}); if (current === fo.id) pick(""); toast("Folder deleted. What was in it is now in Unfiled."); route(); } catch (e) { toast(e.message); } }}, "Delete")))));
+      folderDeleteButton(fo, holds, current, pick)))));
   const toggle = h("button", {class: "btn light small", onclick: () => { manage.classList.toggle("hidden"); toggle.textContent = manage.classList.contains("hidden") ? "Manage folders" : "Done"; }}, "Manage folders");
   const total = items.reduce((t, fo) => t + n(fo), unfiled);
   const hint = what === "statements" ? "Keep each client's bank statements apart. Choose the folder before you upload, or select statements below and move them."
@@ -1059,7 +1079,7 @@ VIEWS.invoice = async id => {
   const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
   $("title").textContent = f.supplier_name || d.filename || "Invoice";
   return [
-    h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoice history"),
+    h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoices & receipts"),
       h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
         items.length ? h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
@@ -1651,7 +1671,7 @@ VIEWS.developer = async () => {
 };
 
 // ----------------------------------------------------------------- router
-const TITLES = {statements: "Bank statements", overview: "Overview", upload: "Upload invoice", invoices: "Invoice history", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+const TITLES = {statements: "Bank statements", overview: "Overview", upload: "Upload invoices & receipts", invoices: "Invoices & receipts", account: "Account", billing: "Plan & billing", developer: "Developer API"};
 // The app is one page: moving between sections never reloads it, so a tab left open across
 // an update would keep showing the old version. Check the running build (at most once a
 // minute) and reload when it has changed.
