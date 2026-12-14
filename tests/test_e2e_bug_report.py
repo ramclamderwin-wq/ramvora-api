@@ -191,3 +191,38 @@ def test_api_reference_has_an_authorize_button_for_the_key(env):
     assert spec["paths"]["/v1/statements/extract-file"]["post"]["security"] == [{"ApiKey": []}]
     assert all("security" not in op for path, ops in spec["paths"].items() if not path.startswith("/v1/") for op in ops.values())
     assert not [p for p in spec["paths"] if p.startswith("/web/")]       # app-only routes stay hidden
+
+
+# ------------------------------------------------------------------ second Claude in Chrome report (2026-12-14)
+
+def test_health_is_never_cached(env):
+    r = env.client.get("/health")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+
+
+def test_paying_starts_a_new_month_and_paid_upgrades_keep_the_pages_used(env):
+    """Free counts by calendar month. Paying for Starter starts a new paid month on the day of payment
+    (Stripe charges a full month from then), so pages used on Free are not counted again. Moving between
+    paid plans keeps the same Stripe month, so pages already used stay counted."""
+    from app.security import create_api_key, key_usage, reserve_usage
+    _, rec = create_api_key("period@example.test", 200)
+    key_id = int(rec["id"])
+    for _ in range(3):
+        reserve_usage(key_id, 200, 60, count_request=False)
+    assert key_usage(key_id, 200)["used"] == 3                                   # Free, calendar month
+    paid_from = datetime.now(timezone.utc) + timedelta(seconds=1)              # payment after the uploads
+    with _connect() as conn:
+        conn.execute("UPDATE api_keys SET current_period_start=?, current_period_end=?, monthly_limit=1000 WHERE id=?",
+                     (paid_from.isoformat(), (paid_from + timedelta(days=31)).isoformat(), key_id))
+    assert key_usage(key_id, 1000)["used"] == 0                                  # new paid month
+    with _connect() as conn:                                                   # later, in that paid month
+        conn.execute("UPDATE api_keys SET current_period_start=? WHERE id=?",
+                     ((datetime.now(timezone.utc) - timedelta(days=1)).isoformat(), key_id))
+    reserve_usage(key_id, 1000, 60, count_request=False)
+    with _connect() as conn:                                                   # upgrade Starter -> Business
+        conn.execute("UPDATE api_keys SET monthly_limit=20000, plan='business' WHERE id=?", (key_id,))
+    assert key_usage(key_id, 20000)["used"] == 4                                 # same month: still counted
+
+
+def test_plan_page_explains_when_a_paid_month_starts():
+    assert "Moving from Free to a paid plan starts a new monthly period on the day you pay" in APP_HTML
