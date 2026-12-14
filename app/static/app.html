@@ -1013,6 +1013,13 @@ VIEWS.invoice = async id => {
       isChecked ? h("button", {type: "button", class: "badge ok mark", onclick: markField(k, false),
         title: "You checked this value. Click to undo.", "aria-label": `Undo: ${label} needs checking again`}, "✓ Checked") : null);
   });
+  // Charges the shown rows don't explain (e.g. insurance on invoices read before it had its own field):
+  // show them as "Other charges" so the breakdown on screen always adds up to the total.
+  const amt = k => f[k] == null || f[k] === "" || isNaN(Number(f[k])) ? 0 : Number(f[k]);
+  const otherCharges = (f.subtotal == null || f.total == null) ? 0
+    : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance"))) * 100) / 100;
+  if (Math.abs(otherCharges) >= 0.01) fields.push(h("div", {class: "field flag"}, h("span", {}, otherCharges > 0 ? "Other charges (not itemised)" : "Difference"),
+    h("b", {}, money(otherCharges, null)), h("span", {class: "muted small"}, "Total minus the amounts above. Check it on the original.")));
   // Correct the extracted values (the first reading of each value is kept and shown).
   const detailsCard = () => {
     const box = h("div", {class: "card grid", style: "gap:14px"});
@@ -1061,9 +1068,11 @@ VIEWS.invoice = async id => {
     directionLine(d, sent),
     d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
-    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
+    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
       ? h("div", {class: "banner info"}, h("strong", {}, "The amounts add up. "), "One thing to confirm: the tax category below is a suggestion. As always, check the result against the original before relying on it.")
       : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
+    !flagged.size && Math.abs(otherCharges) >= 0.01 ? h("div", {class: "banner warn"}, h("strong", {}, otherCharges > 0 ? `The total includes ${money(otherCharges, null)} of other charges. ` : `The amounts are ${money(-otherCharges, null)} more than the total. `),
+      "They are not shown as their own line (for example insurance or a fee). Check them on the original invoice.") : null,
     originalCard(d),
     detailsCard(),
     taxCategoryCard(d, r),
@@ -1619,16 +1628,18 @@ VIEWS.developer = async () => {
     if (dev.has_key && !confirmBox("Create a new key? Your current key stops working immediately.")) return;
     try { const d = await api("/web/api/developer/key", {method: "POST"}); out.className = "grid"; out.style.gap = "8px";
       const copy = h("button", {class: "btn light small", onclick: async () => { try { await navigator.clipboard.writeText(d.api_key); toast("Copied."); } catch (_) { toast("Select the key and copy it."); } }}, "Copy");
-      out.replaceChildren(h("div", {class: "banner warn"}, d.warning), h("div", {class: "keybox"}, d.api_key), h("div", {}, copy)); dev.has_key = true; keyStatus.replaceChildren(h("span", {class: "badge ok"}, "Active")); }
+      out.replaceChildren(h("div", {class: "banner warn"}, d.warning), h("div", {class: "keybox"}, d.api_key), h("div", {}, copy)); dev.has_key = true; keyStatus.replaceChildren(h("span", {class: "badge ok"}, "Active")); keyHint.replaceChildren(hintText(d.key_hint)); }
     catch (e) { toast(e.message); }
   };
+  const hintText = k => k ? h("code", {}, k) : dev.has_key ? h("span", {class: "muted small"}, "Made before we showed key endings. Create a new key to see it here.") : "—";
+  const keyHint = h("span", {}, hintText(dev.key_hint));
   const keyStatus = h("span", {}, dev.has_key ? h("span", {class: "badge ok"}, "Active") : h("span", {class: "badge grey"}, "No key yet"));
   const sample = `curl -X POST ${dev.base_url}/v1/invoices/extract-file \\\n  -H "Authorization: Bearer $RAMVORA_KEY" \\\n  -F "file=@invoice.pdf"`;
   return [
     h("div", {class: "grid g2"},
       h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "API key"),
         h("p", {class: "muted"}, "Connect your own software to RAMVORA. The API uses the same plan and the same monthly pages as the website."),
-        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—", stOn() && dev.scopes.includes("invoices:write") ? h("div", {class: "muted small"}, "invoices:write also covers bank statements (POST /v1/statements/extract-file).") : null),
+        h("dl", {class: "kv"}, h("dt", {}, "Status"), h("dd", {}, keyStatus), h("dt", {}, "Key"), h("dd", {}, keyHint), h("dt", {}, "Scopes"), h("dd", {}, dev.scopes.join(", ") || "—", stOn() && dev.scopes.includes("invoices:write") ? h("div", {class: "muted small"}, "invoices:write also covers bank statements (POST /v1/statements/extract-file).") : null),
           h("dt", {}, "Requests in the last hour"), h("dd", {}, fmt(Object.values(dev.requests_last_hour || {}).reduce((a, b) => a + b, 0)), h("div", {class: "muted small"}, "Website uploads and API calls together (they share the rate limit)."))),
         h("div", {class: "row"}, h("button", {class: "btn primary", onclick: create}, dev.has_key ? "Create new key" : "Create API key"),
           dev.has_key ? h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Disable your API key? Software using it will stop working.")) return; await api("/web/api/developer/key/disable", {method: "POST"}); toast("Key disabled."); route(); }}, "Disable key") : null),
@@ -1689,7 +1700,7 @@ window.addEventListener("hashchange", route);
 window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reloadIfUpdated(); });
 $("menu").addEventListener("click", () => $("side").classList.toggle("open"));
-$("signout").addEventListener("click", async () => { try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });
+$("signout").addEventListener("click", async () => { try { localStorage.removeItem("rv_in"); } catch (_) {} try { await api("/web/api/logout", {method: "POST"}); } catch (_) {} location.href = "/login"; });
 (async () => { try { await loadMe(); } catch (e) { return; } route(); })();
 </script>
 </body></html>

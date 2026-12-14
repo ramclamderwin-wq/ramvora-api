@@ -226,3 +226,65 @@ def test_paying_starts_a_new_month_and_paid_upgrades_keep_the_pages_used(env):
 
 def test_plan_page_explains_when_a_paid_month_starts():
     assert "Moving from Free to a paid plan starts a new monthly period on the day you pay" in APP_HTML
+
+
+# ------------------------------------------------------------------ retest of 2026-12-14 (ramvora-retest-2026-12-14.pdf)
+
+def test_invoices_saved_before_the_fix_show_the_tidy_supplier_name(env):
+    """Results stored before the extraction fix still hold "Co. , Ltd."; they are tidied when read."""
+    from app import invoice_store
+    c = register(env)
+    assert upload(c).status_code == 200
+    with _connect() as conn:
+        row = conn.execute("SELECT id, summary_enc, result_enc FROM invoice_documents ORDER BY created_at DESC").fetchone()
+        summary, result = invoice_store._dec(row["summary_enc"]), invoice_store._dec(row["result_enc"])
+        summary["supplier_name"] = "Old Supplier Co. , Ltd."
+        result["fields"]["supplier_name"] = "Old Supplier Co. , Ltd."
+        conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=?",
+                     (invoice_store._enc(summary), invoice_store._enc(result), row["id"]))
+        doc_id = row["id"]
+    detail = c.get(f"/web/api/invoices/{doc_id}").json()
+    assert detail["supplier_name"] == "Old Supplier Co., Ltd."
+    assert detail["result"]["fields"]["supplier_name"] == "Old Supplier Co., Ltd."
+    listed = c.get("/web/api/invoices").json()
+    assert "Old Supplier Co., Ltd." in [d["supplier_name"] for d in listed["items"]]
+    assert invoice_store._tidy_name("A , B") == "A, B" and invoice_store._tidy_name(None) is None
+
+
+def test_app_never_says_the_amounts_add_up_when_the_rows_dont():
+    """An invoice whose shown rows don't reach the total gets an "Other charges" row and a warning
+    banner naming the difference, instead of "The amounts add up" / "Nothing was flagged"."""
+    assert 'Other charges (not itemised)' in APP_HTML
+    assert 'amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance")' in APP_HTML
+    assert "Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category" in APP_HTML      # no "add up" claim then
+    assert "of other charges. " in APP_HTML
+
+
+def test_developer_page_shows_a_masked_key(env):
+    from app.security import key_hint
+    c = register(env)
+    assert c.get("/web/api/developer").json()["key_hint"] is None                    # no key yet
+    made = c.post("/web/api/developer/key").json()
+    raw = made["api_key"]
+    assert made["key_hint"] == key_hint(raw) and made["key_hint"].endswith(raw[-4:])
+    assert made["key_hint"].startswith(("iia_live_…", "iia_test_…")) and len(made["key_hint"]) == len("iia_live_…") + 4
+    assert c.get("/web/api/developer").json()["key_hint"] == made["key_hint"]
+    again = c.post("/web/api/developer/key").json()                                   # new key: new ending
+    assert c.get("/web/api/developer").json()["key_hint"] == key_hint(again["api_key"])
+    c.post("/web/api/developer/key/disable")
+    assert c.get("/web/api/developer").json()["key_hint"] is None
+    assert 'h("dt", {}, "Key"), h("dd", {}, keyHint)' in APP_HTML
+    assert "Made before we showed key endings" in APP_HTML                            # older keys: honest fallback
+
+
+def test_key_hint_never_reveals_the_key():
+    from app.security import key_hint
+    raw = "iia_live_" + "x" * 39 + "WXYZ"
+    assert key_hint(raw) == "iia_live_…WXYZ" and raw not in key_hint(raw)
+
+
+def test_public_header_remembers_a_signed_in_visitor(env):
+    home = env.client.get("/", headers={"accept": "text/html"}).text
+    assert 'localStorage.getItem("rv_in")==="1"' in home and "navIn(true)" in home
+    assert 'localStorage.removeItem("rv_in")' in home                                  # signed out: back to "Sign in"
+    assert 'localStorage.removeItem("rv_in")' in APP_HTML                              # sign-out clears it

@@ -324,7 +324,9 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 
 # Shared form behaviour: checkout ("Get API key") and waitlist forms.
 FORMS_JS = r"""
-fetch("/web/api/me",{credentials:"same-origin"}).then(r=>{if(!r.ok)return;const a=document.getElementById("nav-signin"),b=document.getElementById("nav-start");if(a)a.remove();if(b){b.href="/app";b.textContent="Open my dashboard"}}).catch(()=>{});
+function navIn(on){const a=document.getElementById("nav-signin"),b=document.getElementById("nav-start");if(a)a.style.display=on?"none":"";if(b){b.href=on?"/app":"/signup";b.textContent=on?"Open my dashboard":"Start free"}}
+try{if(localStorage.getItem("rv_in")==="1")navIn(true)}catch(e){}
+fetch("/web/api/me",{credentials:"same-origin"}).then(r=>{if(r.status!==200&&r.status!==401)return;const on=r.ok;try{on?localStorage.setItem("rv_in","1"):localStorage.removeItem("rv_in")}catch(e){}navIn(on)}).catch(()=>{});
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.error&&d.error.message)||"Something went wrong. Please try again.");return d}
 document.querySelectorAll("form[data-checkout]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status"),email=f.email.value.trim(),plan=(e.submitter&&e.submitter.value)||f.dataset.plan;if(!email){s.textContent="Enter your email address first.";return}s.textContent="Opening secure Stripe Checkout…";try{const d=await post("/v1/billing/checkout",{plan,email,product:f.dataset.checkout});location.href=d.checkout_url}catch(err){s.textContent=err.message}}));
 document.querySelectorAll("form[data-waitlist]").forEach(f=>f.addEventListener("submit",async e=>{e.preventDefault();const s=f.querySelector(".status");try{const d=await post("/v1/waitlist",{product:f.dataset.waitlist,email:f.email.value.trim()});s.textContent=d.message;f.reset()}catch(err){s.textContent=err.message}}));

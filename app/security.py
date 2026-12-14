@@ -104,6 +104,8 @@ def init_db() -> None:
             "access_hold_set_at": "TEXT",
             "hold_review_cutoff": "INTEGER",
             "revoked_at": "TEXT",
+            # Masked key for the dashboard ("iia_live_…a1b2"); never enough to use the key.
+            "key_hint": "TEXT",
         }.items():
             if name not in columns:
                 conn.execute(f"ALTER TABLE api_keys ADD COLUMN {name} {definition}")
@@ -334,8 +336,8 @@ def create_api_key(label: str, monthly_limit: int | None = None,
     scopes_json = _validate_scopes(scopes)
     with _connect() as conn:
         cursor = conn.execute(
-            "INSERT INTO api_keys(label, key_hash, monthly_limit, created_at, scopes) VALUES (?, ?, ?, ?, ?)",
-            (label, hash_key(raw_key), limit, created_at, scopes_json))
+            "INSERT INTO api_keys(label, key_hash, monthly_limit, created_at, scopes, key_hint) VALUES (?, ?, ?, ?, ?, ?)",
+            (label, hash_key(raw_key), limit, created_at, scopes_json, key_hint(raw_key)))
         key_id = cursor.lastrowid
     return raw_key, {"id": key_id, "label": label, "monthly_limit": limit, "created_at": created_at,
                      "scopes": json.loads(scopes_json) if scopes_json else None}
@@ -404,11 +406,11 @@ def provision_checkout_key(
         cursor = conn.execute(
             """INSERT INTO api_keys(label,key_hash,monthly_limit,active,created_at,plan,
                stripe_customer_id,subscription_id,current_period_start,current_period_end,
-               access_hold_reason,access_hold_set_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               access_hold_reason,access_hold_set_at,key_hint)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (email, hash_key(raw_key), monthly_limit, 0 if hold_reason else 1, now, plan,
              customer_id, subscription_id, current_period_start, current_period_end,
-             hold_reason, now if hold_reason else None),
+             hold_reason, now if hold_reason else None, key_hint(raw_key)),
         )
         conn.execute(
             """INSERT INTO checkout_claims(
@@ -1026,8 +1028,8 @@ def prepare_recovery_key(email: str, code: str, customer_id: str, key_id: int) -
         raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
         encrypted = fernet.encrypt(raw_key.encode("utf-8")).decode("ascii")
         cursor = conn.execute(
-            "UPDATE api_keys SET key_hash=? WHERE id=? AND active=1",
-            (hash_key(raw_key), key_id),
+            "UPDATE api_keys SET key_hash=?, key_hint=? WHERE id=? AND active=1",
+            (hash_key(raw_key), key_hint(raw_key), key_id),
         )
         if cursor.rowcount != 1:
             return None
@@ -1153,11 +1155,24 @@ def record_stripe_event(event_id: str, event_created: int, event_type: str,
     return "recorded"
 
 
+def key_hint(raw_key: str) -> str:
+    """The key's prefix and last 4 characters, so a customer can tell which key is active."""
+    prefix = next((p for p in ("iia_live_", "iia_test_") if raw_key.startswith(p)), "")
+    return f"{prefix}…{raw_key[-4:]}"
+
+
+def api_key_hint(account_id: int) -> str | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT key_hint FROM api_keys WHERE id=?", (account_id,)).fetchone()
+    return row["key_hint"] if row else None
+
+
 def rotate_api_key(key_id: int) -> str:
     """Rotate a key in place so quota history and subscription linkage are preserved."""
     raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
     with _connect() as conn:
-        cursor = conn.execute("UPDATE api_keys SET key_hash=?, key_issued=1 WHERE id=? AND active=1", (hash_key(raw_key), key_id))
+        cursor = conn.execute("UPDATE api_keys SET key_hash=?, key_issued=1, key_hint=? WHERE id=? AND active=1",
+                              (hash_key(raw_key), key_hint(raw_key), key_id))
         if cursor.rowcount != 1:
             raise ValueError("API key is inactive or no longer exists.")
     return raw_key
@@ -1219,7 +1234,7 @@ def get_account(account_id: int) -> dict[str, Any] | None:
 def disable_account_api_key(account_id: int) -> None:
     """Make the developer key unusable without closing the account (web accounts)."""
     with _connect() as conn:
-        conn.execute("UPDATE api_keys SET key_hash=?, key_issued=0 WHERE id=?",
+        conn.execute("UPDATE api_keys SET key_hash=?, key_issued=0, key_hint=NULL WHERE id=?",
                      (hash_key("unissued_" + secrets.token_urlsafe(32)), account_id))
 
 

@@ -22,6 +22,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -406,8 +407,23 @@ def _with_folder_names(account_id: int, docs: list[dict[str, Any]]) -> list[dict
 
 # --------------------------------------------------------------------------- read
 
+def _tidy_name(name: Any) -> Any:
+    """Invoices read before the extraction fix can hold "Co. , Ltd."; show them as "Co., Ltd."."""
+    if not isinstance(name, str):
+        return name
+    return re.sub(r"\s+([,;])", r"\1", name)
+
+
+def _tidy_result(result: Any) -> Any:
+    if isinstance(result, dict) and isinstance(result.get("fields"), dict) and result["fields"].get("supplier_name"):
+        result["fields"]["supplier_name"] = _tidy_name(result["fields"]["supplier_name"])
+    return result
+
+
 def _row_view(row) -> dict[str, Any]:
     summary = _dec(row["summary_enc"]) or {}
+    if summary.get("supplier_name"):
+        summary["supplier_name"] = _tidy_name(summary["supplier_name"])
     return {
         "id": row["id"], "status": row["status"], "source": row["source"], "pages": row["pages"],
         "review_count": row["review_count"], "created_at": row["created_at"],
@@ -497,7 +513,7 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
     if not row:
         return None
     view = _with_folder_names(account_id, [_row_view(row)])[0]
-    view["result"] = _dec(row["result_enc"])
+    view["result"] = _tidy_result(_dec(row["result_enc"]))
     view["file_invoices"] = (_file_invoices(account_id, row)
                              if (view.get("bundle_count") or 0) > 1 or (view.get("job_id") and view.get("original_first"))
                              else [])
@@ -713,7 +729,7 @@ def folder_documents(account_id: int, folder: str, cap: int = 5000) -> list[dict
         rows = conn.execute(sql + " ORDER BY created_at, id LIMIT ?", (*args, cap)).fetchall()
     docs = _with_folder_names(account_id, [_row_view(r) for r in rows])
     for d, r in zip(docs, rows):
-        d["result"] = _dec(r["result_enc"])
+        d["result"] = _tidy_result(_dec(r["result_enc"]))
     return docs
 
 

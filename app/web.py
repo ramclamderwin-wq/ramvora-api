@@ -25,7 +25,7 @@ from app.platform import ApiError, quota_for
 from app.products import default_product
 from app.security import (
     UsageLimitExceeded, get_account, key_scopes, key_usage, requests_by_product, reserve_public_rate_limit,
-    rotate_api_key, disable_account_api_key, delete_customer_local_data, usage_window,
+    rotate_api_key, api_key_hint, key_hint, disable_account_api_key, delete_customer_local_data, usage_window,
 )
 
 logger = logging.getLogger("invoice_api")
@@ -966,6 +966,8 @@ def developer(request: Request, me: WebSession = Depends(current)) -> dict[str, 
     issued = acc.get("key_issued")
     return {
         "has_key": issued is None or bool(issued),  # NULL = key issued the old way (API customers)
+        # Masked key (prefix + last 4). Keys made before this was stored have none.
+        "key_hint": api_key_hint(int(acc["id"])) if (issued is None or bool(issued)) else None,
         "scopes": sorted(key_scopes(acc)),
         "requests_last_hour": requests_by_product(int(acc["id"])),
         "usage": _usage(acc),
@@ -982,7 +984,8 @@ def create_developer_key(me: WebSession = Depends(current)) -> dict[str, str]:
         raw = rotate_api_key(int(me.account["id"]))
     except ValueError as exc:
         raise ApiError(409, "conflict", str(exc)) from exc
-    return {"api_key": raw, "warning": "Copy this key now. It is shown only once. Any previous key stopped working."}
+    return {"api_key": raw, "key_hint": key_hint(raw),
+            "warning": "Copy this key now. It is shown only once. Any previous key stopped working."}
 
 
 @router.post("/developer/key/disable")
