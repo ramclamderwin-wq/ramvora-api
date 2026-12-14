@@ -242,7 +242,7 @@ def _sample_statement_html() -> str:
 <table style="width:100%;border-collapse:collapse"><thead><tr><th>Date</th><th>Description</th><th>Money out</th><th>Money in</th><th>Balance</th></tr></thead>
 <tbody>{rows}</tbody></table>
 <p class="muted" style="margin:10px 0 0">Opening balance {esc(st.get("opening_balance"))} + money in {esc(st.get("total_money_in"))} &minus; money out {esc(st.get("total_money_out"))} = closing balance {esc(st.get("closing_balance"))}.</p>
-<p class="muted" style="margin:10px 0 0"><strong>{"✓ Totals check out." if ok else "Please check."}</strong> {verdict}
+<p class="muted" style="margin:10px 0 0"><strong style="color:var({"--ok" if ok else "--warn"})">{"✓ Totals check out." if ok else "Please check."}</strong> {verdict}
 In the app you can then confirm categories and download it for Excel or QuickBooks.</p></div>
 <div class="card"><details><summary><strong>The same result as data (JSON)</strong></summary><pre>{esc(raw)}</pre></details>
 <p class="muted" style="margin:10px 0 0">Developers get this from <code>POST /v1/statements/extract-file</code>. <a href="/docs/bank-statements">See the API docs</a>.</p></div></div>
@@ -535,7 +535,7 @@ separate lines on one Stripe subscription, prorated from the day you add them.</
 <main><div class="inner">{blocks}
 <div class="card"><h2>How billing works</h2><ul class="ticks">
 <li>Monthly plans, billed by Stripe. Cancel any time from the billing portal.</li>
-<li>Each product has its own allowance. Unused units don&rsquo;t roll over.</li>{'<li>Bank statement pages count toward the RAMVORA Invoices allowance: one statement page is one page.</li>' if statements_on() else ''}
+{'<li>Invoices and bank statements share one page allowance: one statement page counts as one invoice page. Unused pages don&rsquo;t roll over.</li>' if statements_on() else '<li>Each product has its own allowance. Unused units don&rsquo;t roll over.</li>'}
 <li>No surprise overage charges: over the allowance, requests are paused until the next period or an upgrade.</li>
 <li>If a payment fails, access continues for 72 hours while it is retried.</li>
 <li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>{soon}

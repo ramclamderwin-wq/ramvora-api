@@ -57,7 +57,7 @@ def test_bank_statements_page_shows_the_api(client):
 
 
 def test_pricing_and_docs_mention_statements(client):
-    assert "Bank statement pages count toward" in html(client, "/pricing")
+    assert "Invoices and bank statements share one page allowance" in html(client, "/pricing")
     docs = html(client, "/docs/bank-statements")
     assert "curl -X POST https://ramvora.io/v1/statements/extract-file" in docs and "QuickBooks Desktop (IIF)" in docs
     assert "no API endpoint" not in docs
@@ -154,3 +154,22 @@ def test_legal_pages_match_the_audit_of_how_ramvora_really_stores_things(client)
         assert "/v1/invoices/jobs" in text and "7 days" in text
     assert "IP address" in privacy and "Made daily and kept at most 90 days" in privacy and "under 18" in privacy
     assert "at least 18" in terms and "we refund the unused part" in terms and "build a competing" in terms
+
+
+# ------------------------------------------------------------------ live check by Claude in Chrome (2026-12-14)
+
+def test_sample_totals_line_is_green(client):
+    """The live check found "✓ Totals check out." in grey; it must be shown in the success colour."""
+    page = html(client, "/sample")
+    assert re.search(r'<strong style="color:var\(--ok\)">✓ Totals check out\.</strong>', page)
+
+
+def test_pricing_does_not_contradict_the_shared_allowance(client, monkeypatch):
+    """The live check found "Each product has its own allowance" next to "statements share the invoice allowance"."""
+    page = html(client, "/pricing")
+    assert "Each product has its own allowance" not in page
+    assert "Invoices and bank statements share one page allowance" in page
+    monkeypatch.setenv("BANK_STATEMENTS", "off")
+    page = html(client, "/pricing")
+    assert "Each product has its own allowance" in page
+    assert "share one page allowance" not in page
