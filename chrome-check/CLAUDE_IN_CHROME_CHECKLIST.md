@@ -78,4 +78,4 @@ A table with one row per check:
 | # | PASS / FAIL / NOT RUN | Notes (what you saw) |
 |---|---|---|
 
-Add a screenshot for every FAIL. At the end, list the test files you uploaded, so Derwin can delete them later if he wants.
+Add a screenshot for every FAIL. At the end, list the test files you uploaded, so Derwin can delete them later if they want.
