@@ -202,7 +202,9 @@ def test_oversized_pdf_page_is_rejected_before_rasterization(client, monkeypatch
     import app.main as main
 
     monkeypatch.setattr(main, "MAX_PDF_PAGE_PIXELS", 1_000_000)
-    payload = _make_pdf("x", page_size=(1000, 1000))
+    # Pages a bit too big are rendered smaller (see test_oversized_scanned_page_is_read_instead_of_refused);
+    # a page that would have to shrink below a quarter of 72 dpi is still refused, unbilled.
+    payload = _make_pdf("x", page_size=(5000, 5000))
     headers = _auth_headers("oversized-page")
     response = client.post(
         "/v1/extract-file",

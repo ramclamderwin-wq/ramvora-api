@@ -289,3 +289,49 @@ def test_public_header_remembers_a_signed_in_visitor(env):
     assert 'localStorage.removeItem("rv_in")' in home                                  # signed out: back to "Sign in"
     assert 'localStorage.removeItem("rv_in")' in APP_HTML                              # sign-out clears it
     assert 'CSRF = ME.csrf; try { localStorage.setItem("rv_in", "1"); }' in APP_HTML   # signing in sets it
+
+
+# ------------------------------------------------------------------ scanned pages stored at 72 dpi (owner test, 2026-12-14)
+
+def _big_scan_pdf(points_per_pixel: float = 1.0) -> bytes:
+    """The sample invoice scanned at 300 dpi but saved the way some scanner apps do: one PDF point
+    per pixel, so the page is about 34 x 49 inches."""
+    import pypdfium2 as pdfium
+    img = pdfium.PdfDocument(str(ROOT / "app/static/sample-invoice.pdf"))[0].render(scale=300 / 72).to_pil().convert("L")
+    buf = io.BytesIO()
+    img.save(buf, format="PDF", resolution=72 / points_per_pixel)
+    return buf.getvalue()
+
+
+def test_oversized_scanned_page_is_read_instead_of_refused():
+    from app import main as core
+    import pypdfium2 as pdfium
+    data = _big_scan_pdf()
+    w, h = pdfium.PdfDocument(data)[0].get_size()
+    assert w * 2 * h * 2 > core.MAX_PDF_PAGE_PIXELS                   # used to fail: "too large to rasterise"
+    f = web._web_result(core._process_file(data, ".pdf", "scan.pdf")[0])["fields"]
+    assert (f["invoice_number"], f["total"]) == ("DBT-2026-0412", "3067.00")
+
+
+def test_scan_scale_fits_the_pixel_limit_and_normal_pages_are_unchanged():
+    from app import main as core
+    import pypdfium2 as pdfium
+    big = pdfium.PdfDocument(_big_scan_pdf())[0]
+    w, h = big.get_size()
+    s = core._scan_scale(big, w, h)
+    assert s < 2.0 and (w * s) * (h * s) <= core.MAX_PDF_PAGE_PIXELS
+    normal = pdfium.PdfDocument(_big_scan_pdf(points_per_pixel=72 / 300))[0]   # same scan as a normal A4 page
+    nw, nh = normal.get_size()
+    assert round(nw) == 595 and core._scan_scale(normal, nw, nh) == pytest.approx(300 / 72, rel=0.01)
+
+
+def test_absurd_page_sizes_are_still_refused():
+    from app import main as core
+    from fastapi import HTTPException
+
+    class Page:
+        def get_size(self):
+            return (20000.0, 20000.0)
+    with pytest.raises(HTTPException) as exc:
+        core._render_scan(Page())
+    assert exc.value.status_code == 413

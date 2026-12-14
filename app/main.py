@@ -863,9 +863,11 @@ def _scan_scale(page, width: float, height: float) -> float:
                 scale = max(scale, px_w / (right - left))
     except Exception:  # an unusual image object must never fail the upload: keep the old scale
         return 2.0
-    scale = min(scale, PDF_SCAN_MAX_SCALE)
-    fits = (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5
-    return max(2.0, min(scale, fits))
+    scale = max(2.0, min(scale, PDF_SCAN_MAX_SCALE))
+    # Pages stored at 72 dpi (pixels saved as points, common for phone and receipt scans) are
+    # several feet tall: render them smaller so they fit the pixel limit instead of refusing them.
+    fits = (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5 * 0.999
+    return min(scale, fits)
 
 
 def _page_text_layer(page) -> str:
@@ -886,8 +888,9 @@ def _render_scan(page) -> Image.Image:
     """A scanned page as a grayscale image for OCR (independent of PDFium's buffer).
     The caller holds _PDFIUM_LOCK."""
     width, height = page.get_size()
-    estimated_pixels = max(1, int(width * 2)) * max(1, int(height * 2))
-    if estimated_pixels > MAX_PDF_PAGE_PIXELS:
+    # Only absurd page sizes are refused (a page that would have to shrink below a quarter of
+    # 72 dpi to fit); larger-than-usual scans are rendered smaller by _scan_scale.
+    if (MAX_PDF_PAGE_PIXELS / max(1.0, width * height)) ** 0.5 < 0.25:
         raise HTTPException(status_code=413, detail="A PDF page is too large to rasterise safely.")
     _require_tesseract()
     bitmap = page.render(scale=_scan_scale(page, width, height))
