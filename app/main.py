@@ -43,6 +43,7 @@ from app.bundles import Split, split_pages
 from app.categories import categorise
 from app.commercial_invoice import extract_commercial_invoice
 from app.admin import router as admin_router
+from app import owner as owner_stats
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
 from app.photo import best_reading, is_believable, is_complete
@@ -1312,6 +1313,8 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     is_page = response.headers.get("content-type", "").startswith("text/html")
+    if owner_stats.should_count(request, response.status_code, response.headers.get("content-type", "")):
+        await run_in_threadpool(owner_stats.record_page_view, request)  # never raises
     if is_page:
         # Pages change with every deploy (wording, scripts): the browser must check for a new
         # copy each time instead of showing an old one from its cache.

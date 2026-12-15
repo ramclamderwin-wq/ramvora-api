@@ -242,6 +242,7 @@ function paintChrome() {
   const cur = (location.hash.slice(1).split("/")[0]) || "overview";
   const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statement-upload", "Upload bank statements"], ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
   $("nav").replaceChildren(...nav.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
+  if (ME.is_owner) $("nav").append(h("div", {class: "group"}, "Owner"), h("a", {href: "/owner", id: "owner-link"}, svg("overview"), "Owner dashboard"));
   $("who").textContent = ME.user.name || ME.user.email;
   $("plan-chip").textContent = ME.account.plan.name + " plan";
   // The top button uploads what this section is about: statements on the statement pages, invoices elsewhere.

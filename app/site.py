@@ -644,7 +644,7 @@ def dashboard():
 
 
 _LEGAL = Path(__file__).parent / "content" / "legal"
-LEGAL_UPDATED = "December 14, 2026"
+LEGAL_UPDATED = "December 15, 2026"
 
 
 def _subprocessors_md() -> str:
@@ -854,3 +854,13 @@ def customer_app():
     response.headers["Cache-Control"] = "no-store"
     return response
 
+
+
+@router.get("/owner")
+def owner_page():
+    """The owner's numbers page. The page itself holds no data: it loads /web/api/owner/summary,
+    which answers only for the owner's login (OWNER_EMAILS)."""
+    response = FileResponse(_STATIC / "owner.html")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response

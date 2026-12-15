@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Owner dashboard · RAMVORA</title>
+<meta name="robots" content="noindex,nofollow">
+<style>
+:root{--ink:#0B1220;--slate:#1B2533;--steel:#5E6B7D;--mist:#F4F6F9;--line:#E3E7EE;--accent:#2F5BFF;--accent-soft:#EAF0FF;--accent-ink:#1E40D8;
+--ok:#137A4B;--ok-bg:#E6F6EE;--warn:#9A5B00;--warn-bg:#FFF4DE;--bad:#B42318;--bad-bg:#FDECEA;
+--sans:Inter,"Segoe UI",-apple-system,system-ui,Roboto,Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--sans);color:var(--slate);background:var(--mist);line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:var(--accent-ink)}
+header{background:var(--ink);color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header strong{letter-spacing:.3em;font-size:14px}header a{color:#C9D2DE;font-size:14px;text-decoration:none}header a:hover{color:#fff}
+main{max-width:1180px;margin:0 auto;padding:22px 24px 56px;display:grid;gap:18px;grid-template-columns:minmax(0,1fr)}
+section{display:grid;gap:12px;min-width:0}section h2{margin:0}
+h1{font-size:22px;color:var(--ink);margin:0}h2{font-size:16px;color:var(--ink);margin:0 0 10px}
+.muted{color:var(--steel);font-size:13.5px}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px;min-width:0}
+.grid{display:grid;gap:16px}.g4{grid-template-columns:repeat(4,minmax(0,1fr))}.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.metric .v{font-size:28px;font-weight:750;color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.metric .l{font-size:13px;color:var(--steel)}.metric .s{font-size:12.5px;color:var(--steel)}
+.bars{display:flex;align-items:flex-end;gap:3px;height:140px;padding-top:8px;border-bottom:1px solid var(--line)}
+.bars div{flex:1;min-width:2px;background:var(--accent);border-radius:3px 3px 0 0;position:relative}
+.bars div.v2{background:#9DB3FF}.bars div:hover{opacity:.8}
+.axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--steel);margin-top:4px}
+.legend{display:flex;gap:14px;font-size:12.5px;color:var(--steel);margin-bottom:4px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:12px;color:var(--steel);font-weight:650;text-transform:uppercase;letter-spacing:.04em}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.wrap{overflow-x:auto}
+.badge{display:inline-block;font-size:12px;font-weight:650;padding:2px 8px;border-radius:99px}
+.ok{background:var(--ok-bg);color:var(--ok)}.warn{background:var(--warn-bg);color:var(--warn)}.grey{background:var(--mist);color:var(--steel)}.bad{background:var(--bad-bg);color:var(--bad)}
+button.reveal{background:none;border:0;padding:0;font:inherit;color:var(--accent-ink);cursor:pointer;text-decoration:underline dotted}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.btn{font:inherit;font-size:14px;font-weight:600;border-radius:10px;padding:8px 14px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.msg{padding:14px 16px;border-radius:12px;background:var(--warn-bg);color:#6B4100}
+.list{display:grid;gap:6px}.list .it{display:flex;justify-content:space-between;gap:10px;font-size:14px}
+.list .it span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hbar{height:6px;background:var(--accent-soft);border-radius:99px;overflow:hidden;margin-top:2px}.hbar span{display:block;height:100%;background:var(--accent)}
+@media(max-width:860px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.g2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:420px){main{padding:16px 12px 40px}.metric .v{font-size:23px}}
+</style></head>
+<body>
+<header><strong>RAMVORA</strong><span><a href="/app">&larr; Back to the app</a></span></header>
+<main id="main">
+  <div class="row"><div><h1>Owner dashboard</h1><div class="muted" id="when">Loading…</div></div>
+    <button class="btn" id="refresh" type="button">Refresh</button></div>
+  <div id="out"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (v == null || v === false) continue;
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v); }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const fmt = n => Number(n || 0).toLocaleString("en-US");
+const dayLabel = d => new Date(d + "T00:00:00Z").toLocaleDateString("en-US", {month: "short", day: "numeric", timeZone: "UTC"});
+const when = iso => !iso ? "—" : new Date(iso).toLocaleString("en-US", {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+const PAGE_NAMES = {"/": "Home page", "/pricing": "Pricing", "/signup": "Sign-up page", "/login": "Sign-in page", "/app": "Signed-in app",
+  "/sample": "Sample results", "/docs": "Docs", "/bank-statements": "Bank statements page", "/dashboard": "Developer dashboard"};
+
+function metric(value, label, sub) { return h("div", {class: "card metric"}, h("div", {class: "v"}, fmt(value)), h("div", {class: "l"}, label), sub ? h("div", {class: "s"}, sub) : null); }
+
+function bars(series, keys, colours) {
+  const max = Math.max(1, ...series.flatMap(d => keys.map(k => d[k])));
+  const box = h("div", {class: "bars", role: "img", "aria-label": "Chart of the last 30 days"});
+  for (const d of series) for (const [i, k] of keys.entries()) {
+    const b = h("div", {class: i ? "v2" : "", title: `${dayLabel(d.day)}: ${fmt(d[k])} ${k}`});
+    b.style.height = Math.max(d[k] ? 3 : 0, Math.round(d[k] / max * 100)) + "%";
+    if (colours) b.style.background = colours[i];
+    box.append(b);
+  }
+  return h("div", {}, box, h("div", {class: "axis"}, h("span", {}, dayLabel(series[0].day)), h("span", {}, "Today")));
+}
+
+function list(items, label, value, nameOf) {
+  if (!items.length) return h("p", {class: "muted"}, "Nothing yet.");
+  const max = Math.max(...items.map(i => i[value]));
+  return h("div", {class: "list"}, items.map(i => h("div", {},
+    h("div", {class: "it"}, h("span", {}, nameOf ? nameOf(i[label]) : i[label]), h("span", {}, fmt(i[value]))),
+    h("div", {class: "hbar"}, Object.assign(h("span", {}), {style: `width:${Math.round(i[value] / max * 100)}%`})))));
+}
+
+function render(d) {
+  const v = d.visitors, s = d.signups, a7 = d.activity["7d"], a30 = d.activity["30d"];
+  $("when").textContent = "Updated " + when(d.generated_at) + " · times in your time zone, days in UTC";
+  const out = [
+    h("section", {}, h("h2", {}, "Visitors"),
+      h("div", {class: "grid g4"},
+        metric(v.today.visitors, "Visitors today", fmt(v.today.views) + " page views"),
+        metric(v["7d"].visitors, "Visitors, last 7 days", fmt(v["7d"].views) + " page views"),
+        metric(v["30d"].visitors, "Visitors, last 30 days", fmt(v["30d"].views) + " page views"),
+        metric(s.today, "Sign-ups today", fmt(s["7d"]) + " in 7 days · " + fmt(s["30d"]) + " in 30 days"))),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card"}, h("h2", {}, "Visitors per day (30 days)"),
+        h("div", {class: "legend"}, h("span", {}, h("i", {style: "background:#2F5BFF"}), "Visitors"), h("span", {}, h("i", {style: "background:#9DB3FF"}), "Page views")),
+        bars(v.series, ["visitors", "views"])),
+      h("div", {class: "card"}, h("h2", {}, "Sign-ups per day (30 days)"),
+        h("div", {class: "legend"}, h("span", {}, h("i", {style: "background:#137A4B"}), "New accounts")),
+        bars(s.series, ["signups"], ["#137A4B"]))),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card"}, h("h2", {}, "Most viewed pages (30 days)"), list(v.top_pages, "path", "views", p => PAGE_NAMES[p] || p)),
+      h("div", {class: "card"}, h("h2", {}, "Where visitors came from (30 days)"),
+        list(v.sources, "source", "views", x => x === "direct" ? "Typed the address / bookmark / app" : x),
+        h("p", {class: "muted"}, "Tip: add ?ref=facebook (or reddit, linkedin…) to links you post, and each one shows up here by name."))),
+    h("section", {}, h("h2", {}, "Accounts and use"),
+      h("div", {class: "grid g4"},
+        metric(s.total, "Accounts in total", fmt(s.verified) + " confirmed their email"),
+        metric(a30.active_accounts, "Accounts that used it (30 days)", fmt(a7.active_accounts) + " in the last 7 days"),
+        metric(a30.pages_read, "Pages read (30 days)", fmt(a7.pages_read) + " in the last 7 days"),
+        metric(a30.saved, "Invoices & receipts saved (30 days)", fmt(a30.flagged) + " flagged to check · " + fmt(a30.statements) + " bank statements"))),
+    h("div", {class: "grid g2"},
+      h("div", {class: "card"}, h("h2", {}, "Plans"),
+        d.plans.length ? h("div", {class: "list"}, d.plans.map(p => h("div", {class: "it"}, h("span", {}, p.plan), h("span", {}, fmt(p.accounts) + (p.accounts === 1 ? " account" : " accounts")))))
+          : h("p", {class: "muted"}, "No accounts yet."),
+        d.api_only_accounts ? h("p", {class: "muted"}, fmt(d.api_only_accounts) + " more use the API only (no website login).") : null),
+      h("div", {class: "card"}, h("h2", {}, "Problems (30 days)"),
+        h("div", {class: "list"},
+          h("div", {class: "it"}, h("span", {}, "Uploads that failed"), h("span", {class: "badge " + (a30.failed ? "bad" : "ok")}, fmt(a30.failed))),
+          h("div", {class: "it"}, h("span", {}, "Results flagged for a person to check"), h("span", {class: "badge " + (a30.flagged ? "warn" : "ok")}, fmt(a30.flagged))),
+          h("div", {class: "it"}, h("span", {}, "Accounts near their monthly limit"), h("span", {class: "badge " + (d.recent.some(r => r.near_limit) ? "warn" : "ok")}, fmt(d.recent.filter(r => r.near_limit).length)))))),
+    h("div", {class: "card"}, h("h2", {}, "Newest sign-ups"),
+      h("p", {class: "muted"}, "Emails are partly hidden. Click one to show it in full."),
+      d.recent.length ? h("div", {class: "wrap"}, h("table", {},
+        h("thead", {}, h("tr", {}, ["Email", "Signed up", "Email confirmed", "Plan", "Pages this month", "Saved", "Last active"].map((t, i) => h("th", {class: i >= 4 && i <= 5 ? "n" : null}, t)))),
+        h("tbody", {}, d.recent.map(r => {
+          const b = h("button", {class: "reveal", type: "button", title: "Show the full email"}, r.email_masked);
+          b.addEventListener("click", () => { b.textContent = b.textContent === r.email_masked ? r.email : r.email_masked; });
+          return h("tr", {}, h("td", {}, b), h("td", {}, when(r.signed_up)),
+            h("td", {}, h("span", {class: "badge " + (r.verified ? "ok" : "grey")}, r.verified ? "Yes" : "Not yet")),
+            h("td", {}, r.plan), h("td", {class: "n"}, fmt(r.pages_this_month) + (r.monthly_limit ? " / " + fmt(r.monthly_limit) : ""), r.near_limit ? " " : null, r.near_limit ? h("span", {class: "badge warn"}, "near limit") : null),
+            h("td", {class: "n"}, fmt(r.saved)), h("td", {}, when(r.last_active)));
+        })))) : h("p", {class: "muted"}, "No sign-ups yet.")),
+    h("p", {class: "muted"}, "How visitors are counted: only on RAMVORA's own server, with no cookies and no outside tracker. Robots and search engines are left out. A visitor counts once a day, so \"visitors in 7 days\" adds up each day's visitors. Counting started when this page was added."),
+  ];
+  $("out").replaceChildren(...out);
+}
+
+async function load() {
+  $("refresh").disabled = true;
+  try {
+    const r = await fetch("/web/api/owner/summary", {credentials: "same-origin", cache: "no-store"});
+    if (r.status === 401) { location.href = "/login"; return; }
+    if (!r.ok) { $("when").textContent = ""; $("out").replaceChildren(h("div", {class: "msg"}, r.status === 404 ? "This page is only for the site owner." : "Couldn't load the numbers. Try Refresh in a minute.")); return; }
+    render(await r.json());
+  } catch (e) { $("out").replaceChildren(h("div", {class: "msg"}, "Couldn't load the numbers. Check your connection and try Refresh.")); }
+  finally { $("refresh").disabled = false; }
+}
+$("refresh").addEventListener("click", load);
+load();
+</script>
+</body></html>

@@ -21,7 +21,7 @@ RAMVORA is a business service. For the documents you upload, **you decide what i
 | Email delivery | Whether a confirmation or password-reset email was sent | Resend |
 | Waitlist | Email address and the product you asked about | You |
 
-We do not use advertising or tracking cookies. The web app uses one sign-in cookie to keep you signed in.
+We do not use advertising or tracking cookies. The web app uses one sign-in cookie to keep you signed in. We count visits to our website pages on our own servers, without cookies or outside trackers: each visitor is recorded only as a one-way code made from the address, browser and day, which cannot be turned back into who you are and is deleted after 90 days.
 
 # 2. Bank statements
 

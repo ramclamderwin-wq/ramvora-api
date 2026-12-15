@@ -270,8 +270,23 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "tax_categories": _tax_categories(int(acc["id"])),
         "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on(), "appfolio_export": _appfolio_on()},
         "currency_choices": _currency_choices(),
+        "is_owner": _is_owner(me),
         "csrf": me.csrf,
     }
+
+
+def _is_owner(me: WebSession) -> bool:
+    from app import owner
+    return owner.is_owner(me.user["email"])
+
+
+@router.get("/owner/summary")
+def owner_summary(me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Website numbers for the owner only (OWNER_EMAILS). Everyone else gets "not found"."""
+    from app import owner
+    if not _is_owner(me):
+        raise ApiError(404, "not_found", "Not found.")
+    return owner.summary()
 
 
 def _chosen_currency(code: str) -> str | None:
