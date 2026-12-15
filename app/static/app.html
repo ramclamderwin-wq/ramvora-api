@@ -36,6 +36,9 @@ a{color:var(--accent-ink)}button{font:inherit}
 .metric{display:grid;gap:4px}.metric .v{font-size:28px;font-weight:750;color:var(--ink);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .metric .l{font-size:13px;color:var(--steel)}
 .meter{height:10px;border-radius:99px;background:#E8ECF3;overflow:hidden}.meter span{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .6s}
+.meter.busy span{width:35%!important;animation:busy 1.4s ease-in-out infinite}@keyframes busy{0%{transform:translateX(-100%)}100%{transform:translateX(290%)}}
+.top .row{min-width:0}.top h1{overflow-wrap:anywhere}.top .short{display:none}
+@media(max-width:560px){.top h1{font-size:17px}.top .long{display:none}.top .short{display:inline}.top #top-usage{display:none}}
 .meter.high span{background:#D98A1C}.meter.full span{background:var(--bad)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:14px;font-weight:600;border-radius:10px;padding:9px 15px;border:1px solid transparent;cursor:pointer;background:var(--ink);color:#fff;text-decoration:none;white-space:nowrap}
 .btn:hover{background:#18233A}.btn:disabled{opacity:.5;cursor:default}
@@ -244,7 +247,8 @@ function paintChrome() {
   // The top button uploads what this section is about: statements on the statement pages, invoices elsewhere.
   const inStatements = cur === "statements" || cur === "statement-upload";
   $("top-upload").setAttribute("href", inStatements ? "#statement-upload" : "#upload");
-  $("top-upload").textContent = inStatements ? "Upload bank statements" : "Upload invoices & receipts";
+  $("top-upload").replaceChildren(h("span", {class: "long"}, inStatements ? "Upload bank statements" : "Upload invoices & receipts"),
+    h("span", {class: "short"}, "Upload"));
   $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
 }
 
@@ -406,14 +410,20 @@ async function process(files, queue) {
   for (const file of files) {
     const status = h("span", {class: "badge info"}, "Waiting"), sp = h("span", {class: "spin hidden"});
     const item = h("div", {class: "qitem"}, sp, h("span", {class: "name"}, file.name),
-      UPLOAD_FOLDER ? h("span", {class: "muted small"}, "→ " + folderName(UPLOAD_FOLDER)) : null, status);
+      UPLOAD_FOLDER ? h("span", {class: "muted small"}, "→ " + folderName(UPLOAD_FOLDER)) : null, status,
+      h("div", {class: "meter hidden", style: "flex-basis:100%"}, h("span", {style: "width:0%"})),
+      h("span", {class: "muted small hidden prog", style: "flex-basis:100%"}));
     queue.prepend(item);
   }
   const items = [...queue.children].slice(0, files.length).reverse();
+  // On a phone the list sits below the drop box: bring it into view so the progress bar is seen.
+  try { items[0].scrollIntoView({behavior: "smooth", block: "center"}); } catch (e) {}
   for (let i = 0; i < files.length; i++) {
     const item = items[i], status = item.querySelector(".badge"), sp = item.querySelector(".spin");
     status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
-    const fd = new FormData(); fd.append("file", files[i]);
+    const meter = item.querySelector(".meter"), prog = item.querySelector(".prog");
+    const pid = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join("");
+    const fd = new FormData(); fd.append("file", files[i]); fd.append("progress_id", pid);
     if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
     if (UPLOAD_CURRENCY) fd.append("currency", UPLOAD_CURRENCY);
     if (UPLOAD_DIRECTION) fd.append("direction", UPLOAD_DIRECTION);
@@ -428,9 +438,28 @@ async function process(files, queue) {
       item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
       continue;
     }
+    // The blue bar: upload first, then the server says which page it is reading ("page 3 of 11").
+    meter.classList.remove("hidden");
+    const bar = pct => { meter.classList.remove("busy"); meter.firstChild.style.width = pct + "%"; };
+    let started = 0, polling = null, stopped = false;  // stopped: a check still on its way must not undo "Done"
+    const poll = async () => {
+      let p = {}; try { p = await api("/web/api/progress/" + pid); } catch (e) {}
+      if (stopped) return;
+      const secs = Math.round((Date.now() - started) / 1000);
+      prog.classList.remove("hidden");
+      if (p.stage === "waiting") { status.textContent = "Waiting its turn"; meter.classList.add("busy"); prog.textContent = "Another file is being read first. It starts in a moment."; }
+      else if (p.total > 1) {
+        const left = p.done ? Math.round((secs / p.done) * (p.total - p.done)) : null;
+        status.textContent = p.done >= p.total ? "Finishing up" : `Reading page ${p.done + 1} of ${p.total}`; bar(Math.max(3, Math.round(100 * p.done / p.total)));
+        prog.textContent = `${p.done} of ${p.total} pages read` + (left != null ? (left < 60 ? " · under a minute left" : ` · about ${Math.round(left / 60)} min left`) : "") + " · you can keep using the site in another tab";
+      } else { status.textContent = "Reading"; meter.classList.add("busy"); prog.textContent = `Reading… ${secs} s`; }
+      polling = setTimeout(poll, 1500);
+    };
     try {
       const doc = await apiUpload(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", fd,
-        pct => { status.textContent = pct < 100 ? `Uploading ${pct}%` : "Processing"; });
+        pct => { if (pct < 100) { status.textContent = `Uploading ${pct}%`; bar(pct); }
+                 else if (!started) { started = Date.now(); status.textContent = "Reading"; meter.classList.add("busy"); polling = setTimeout(poll, 800); } });
+      stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
       sp.classList.add("hidden");
       if (doc.job) {
         // Too big to read while you wait: it is read in the background (see "Large files" below).
@@ -449,6 +478,7 @@ async function process(files, queue) {
         item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
       }
     } catch (err) {
+      stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
       sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
       item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
       if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); break; }
@@ -477,13 +507,20 @@ function jobRow(j) {
     h("span", {class: "muted small", style: "flex-basis:100%"}, line),
     j.error ? h("span", {class: "muted small", style: "flex-basis:100%"}, j.error) : null,
     h("div", {class: "row"}, j.invoices_found || j.unreadable ? h("button", {class: "btn light small", onclick: () => showJobInvoices(j)}, "Show these invoices") : null,
-      active ? cancel : null));
+      active ? cancel : h("button", {class: "btn light small", onclick: () => {
+        try { const ids = JSON.parse(localStorage.getItem("rv-hidden-jobs") || "[]"); ids.push(j.id); localStorage.setItem("rv-hidden-jobs", JSON.stringify(ids.slice(-200))); } catch (e) {}
+        refreshJobs(); }}, "Hide")));
 }
 async function refreshJobs() {
   if (!JOBS_BOX || !document.body.contains(JOBS_BOX)) { clearTimeout(JOBS_TIMER); return; }
   let data;
   try { data = await api("/web/api/jobs"); } catch (e) { return; }
-  const recent = data.items.slice(0, 8);
+  // Only files still being read, plus ones that ended in the last 10 minutes (each can be hidden).
+  // Finished files stay in "Invoices & receipts"; this card is not a history.
+  let hidden = []; try { hidden = JSON.parse(localStorage.getItem("rv-hidden-jobs") || "[]"); } catch (e) {}
+  const fresh = j => j.status === "queued" || j.status === "running" ||
+    (!hidden.includes(j.id) && j.finished_at && Date.now() - Date.parse(j.finished_at) < 10 * 60 * 1000);
+  const recent = data.items.filter(fresh).slice(0, 8);
   JOBS_BOX.closest(".card").classList.toggle("hidden", !recent.length);
   JOBS_BOX.replaceChildren(...recent.map(jobRow));
   // A file that just finished or was stopped gives back pages it did not use: refresh "pages left".
@@ -498,7 +535,7 @@ function jobsCard() {
   JOBS_BOX = h("div", {class: "queue"});
   setTimeout(refreshJobs, 0);
   return h("div", {class: "card hidden"}, h("h2", {}, "Large files"),
-    h("p", {class: "muted"}, "Big PDFs are read a few pages at a time in the background. Each invoice appears in your history as soon as it is found. You can close this page; we'll email you when a file is finished."),
+    h("p", {class: "muted"}, "Big PDFs are read a few pages at a time in the background. Each invoice appears in Invoices & receipts as soon as it is found. You can close this page; we'll email you when a file is finished. Finished files leave this list after 10 minutes."),
     JOBS_BOX);
 }
 
@@ -1228,9 +1265,14 @@ VIEWS.statements = async (arg, mode = "list") => {
     const say = (text, kind) => { badge.className = "badge " + (kind || "info"); badge.textContent = text; };
     sp.classList.remove("hidden"); bar.classList.remove("hidden"); say("Uploading 0%");
     const fd = new FormData(); fd.append("file", f); if (STATEMENT_FOLDER) fd.append("folder_id", STATEMENT_FOLDER);
+    let tick = null;
     try {
       const st = await apiUpload("/web/api/statements/read", fd, pct => {
-        bar.firstChild.style.width = pct + "%"; say(pct < 100 ? `Uploading ${pct}%` : "Reading…"); });
+        if (pct < 100) { bar.firstChild.style.width = pct + "%"; say(`Uploading ${pct}%`); return; }
+        if (tick) return;
+        const t0 = Date.now(); bar.classList.add("busy"); say("Reading…");
+        tick = setInterval(() => say(`Reading… ${Math.round((Date.now() - t0) / 1000)} s`), 1000); });
+      clearInterval(tick); bar.classList.remove("busy");
       if (st.job) {
         // A long statement: read in the background. Progress is in "Long statements" below; you can keep working.
         say(`Reading in the background (${fmt(st.job.pages_total)} pages)`);
@@ -1245,7 +1287,7 @@ VIEWS.statements = async (arg, mode = "list") => {
       say("Done", "ok");
       if (only) { STATEMENT = st; STATEMENT.rows = st.transactions.map(t => ({...t})); route(); }
     }
-    catch (e) { say("Failed", "bad"); item.append(h("span", {class: "small", style: "color:var(--bad);flex-basis:100%"}, e.message)); }
+    catch (e) { clearInterval(tick); bar.classList.remove("busy"); say("Failed", "bad"); item.append(h("span", {class: "small", style: "color:var(--bad);flex-basis:100%"}, e.message)); }
     finally { sp.classList.add("hidden"); bar.classList.add("hidden"); }
   };
   const readAll = async files => {

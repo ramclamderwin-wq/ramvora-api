@@ -490,3 +490,51 @@ def test_a_failed_upload_can_be_deleted(env):
     assert [d["filename"] for d in failed] == ["blank.png"]
     assert c.post("/web/api/invoices/delete", json={"ids": [failed[0]["id"]]}).json()["deleted"] == 1
     assert c.get("/web/api/invoices", params={"status": "failed"}).json()["items"] == []
+
+
+# ------------------------------------------------------------------ progress while a file is read (owner, 2026-12-15)
+
+def test_upload_reports_which_page_is_being_read(env, monkeypatch):
+    """The page shows 'Reading page 2 of 2': the reading thread updates the progress the page polls."""
+    from app import main as core
+    c = register(env)
+    seen, real = [], core._ocr_image
+
+    def watch(image):
+        seen.append(dict(web._PROGRESS.get((1, "abcdefgh12"), {})))
+        return real(image)
+    monkeypatch.setattr(core, "_ocr_image", watch)
+    r = c.post("/web/api/invoices", data={"progress_id": "abcdefgh12"},
+               files={"file": ("two.pdf", _two_scanned_pages(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert [(s.get("stage"), s.get("done"), s.get("total")) for s in seen] == [("reading", 0, 2), ("reading", 1, 2)]
+    assert c.get("/web/api/progress/abcdefgh12").json() == {}       # cleared once the file is done
+
+
+def test_progress_is_private_to_the_account(env):
+    web._PROGRESS[(999, "abcdefgh12")] = {"stage": "reading", "done": 1, "total": 3}
+    try:
+        c = register(env)
+        assert c.get("/web/api/progress/abcdefgh12").json() == {}
+    finally:
+        web._PROGRESS.pop((999, "abcdefgh12"), None)
+
+
+def test_upload_without_a_progress_id_works_as_before(env):
+    c = register(env)
+    assert upload(c).status_code == 200 and web._PROGRESS == {}
+
+
+def test_app_shows_a_progress_bar_and_a_short_large_files_list():
+    html = (ROOT / "app/static/app.html").read_text()
+    assert 'fd.append("progress_id", pid)' in html and '"/web/api/progress/" + pid' in html
+    assert "Reading page ${p.done + 1} of ${p.total}" in html and '"Finishing up"' in html
+    # A progress check still on its way when the upload ends must not turn "Done" back into "Reading"
+    # (seen in a browser check: the row said "Reading… 120 s" after the file had finished).
+    assert "if (stopped) return;" in html and html.count("stopped = true; clearTimeout(polling)") == 2
+    # On a phone the row sits under the drop box: it is scrolled into view so the bar is seen.
+    assert 'items[0].scrollIntoView({behavior: "smooth", block: "center"})' in html
+    assert ".meter.busy span" in html                                   # moving bar while the total is unknown
+    assert "Date.now() - Date.parse(j.finished_at) < 10 * 60 * 1000" in html   # finished files leave the list
+    assert '"Hide")' in html
+    assert '.top .long{display:none}.top .short{display:inline}' in html        # phone header fits

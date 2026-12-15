@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import asyncio
+import contextvars
 import os
 import base64
 import hashlib
@@ -962,6 +963,7 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
         for number, chunk in enumerate(chunks, start=1):
             if chunk is not None:
                 continue
+            _report_progress(stage="reading", done=scans - left, total=scans)
             image = None
             try:
                 with _PDFIUM_LOCK:
@@ -1011,11 +1013,23 @@ def _extract_pdf(data: bytes) -> tuple[str, bool, int]:
                 left -= 1
                 image.close()
         texts = [c or "" for c in chunks]
+        _report_progress(stage="reading", done=scans, total=scans)
         info.page_texts = list(texts)
         return "\n".join(texts), used_ocr, page_count
     finally:
         with _PDFIUM_LOCK:
             document.close()
+
+
+# Live progress of a website upload ("Reading page 3 of 11"). The website sets a small dict here
+# before reading; it reaches the reading thread because contextvars are copied into the threadpool.
+UPLOAD_PROGRESS: "contextvars.ContextVar[dict[str, Any] | None]" = contextvars.ContextVar("upload_progress", default=None)
+
+
+def _report_progress(**values: Any) -> None:
+    progress = UPLOAD_PROGRESS.get()
+    if progress is not None:
+        progress.update(values, at=time.time())
 
 
 def _page_problem(info: "_OcrInfo", number: int, reason: str) -> None:
@@ -1388,6 +1402,7 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
             except asyncio.TimeoutError:
                 raise HTTPException(status_code=503, headers={"Retry-After": "15"}, detail=(
                     "RAMVORA is busy reading other files. Please retry in about 15 seconds. No pages were charged."))
+            _report_progress(stage="reading")
             try:
                 text, ocr_used, page_count, source_type, info = await run_in_threadpool(
                     _process_file_with_info, data, suffix, filename

@@ -379,4 +379,7 @@ def test_the_progress_line_shows_only_while_a_file_is_read():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
     assert 'active ? h("div", {class: "meter", style: "flex-basis:100%"}' in html
-    assert "const recent = data.items.slice(0, 8);" in html and "hideJob" not in html
+    # Owner request 2026-12-15: finished uploads should not pile up in "Large files". Only files being
+    # read, plus ones finished in the last 10 minutes (each with "Hide"). Nothing is deleted: the
+    # invoices stay in "Invoices & receipts".
+    assert "const recent = data.items.filter(fresh).slice(0, 8);" in html and "rv-hidden-jobs" in html

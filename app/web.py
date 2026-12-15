@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -380,10 +381,40 @@ def _web_result(text: str) -> dict[str, Any]:
     return result
 
 
+# Live progress of uploads being read right now, so the page can show "Reading page 3 of 11".
+# Kept in memory only (one server process), keyed by account and a random id the page picks.
+_PROGRESS: dict[tuple[int, str], dict[str, Any]] = {}
+_PROGRESS_ID = re.compile(r"^[A-Za-z0-9]{8,40}$")
+
+
+@router.get("/progress/{progress_id}")
+def upload_progress(progress_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    p = _PROGRESS.get((int(me.account["id"]), progress_id)) or {}
+    return {k: p[k] for k in ("stage", "done", "total") if k in p}
+
+
 @router.post("/invoices")
 async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
                          currency: str = Form("", max_length=8), direction: str = Form("", max_length=16),
+                         progress_id: str = Form("", max_length=40),
                          me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import main as core
+    key = (int(me.account["id"]), progress_id) if _PROGRESS_ID.match(progress_id or "") else None
+    if key is None:
+        return await _upload_invoice(file, folder_id, currency, direction, me)
+    if len(_PROGRESS) > 500:
+        _PROGRESS.clear()           # never grows without bound; a page just shows "Reading..." meanwhile
+    _PROGRESS[key] = {"stage": "waiting"}
+    token = core.UPLOAD_PROGRESS.set(_PROGRESS[key])
+    try:
+        return await _upload_invoice(file, folder_id, currency, direction, me)
+    finally:
+        core.UPLOAD_PROGRESS.reset(token)
+        _PROGRESS.pop(key, None)
+
+
+async def _upload_invoice(file: UploadFile, folder_id: str, currency: str, direction: str,
+                          me: WebSession) -> dict[str, Any]:
     from app import main as core
     from fastapi import HTTPException
     from app.main import enforce_account_access
