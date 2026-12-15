@@ -142,6 +142,31 @@ _REF_HEAD = re.compile(r"^(ref\.?|reference|ref\.?\s*no\.?)$", re.I)
 _TOTALS_LABEL = re.compile(r"^(totals?|total\s+(movements?|transactions|debits\s*(and|&|/)\s*credits))\s*:?$", re.I)
 # A row number printed before the date ("12  15/05/2026 ...").
 _ROW_NO = re.compile(r"^\d{1,5}\.?$")
+# Section titles of statements that list money in and money out in separate sections, each with
+# one "Amount" column and no running balance ("DEPOSITS AND ADDITIONS", "CHECKS PAID",
+# "ATM & DEBIT CARD WITHDRAWALS", "ELECTRONIC WITHDRAWALS", "FEES"). Matched on the whole line.
+_SECTION_IN = re.compile(r"^(deposits?(\s*(and|&|/)\s*(additions|other\s+credits|credits))?|additions|credits|other\s+credits"
+                         r"|electronic\s+(deposits|credits)|incoming\s+(transfers|wires)|money\s+in|paid\s+in"
+                         r"|interest\s+(paid|earned)|refunds?)$", re.I)
+_SECTION_OUT = re.compile(r"^(checks?\s+paid|cheques?\s+paid|checks?|withdrawals?(\s*(and|&|/)\s*(other\s+)?(debits|subtractions))?"
+                          r"|(electronic|other|atm|card|atm\s*(&|and)\s*debit\s+card|debit\s+card|online)\s+withdrawals"
+                          r"|(debit\s+)?card\s+purchases|other\s+debits|debits|subtractions|money\s+out|paid\s+out"
+                          r"|fees(\s*(and|&)\s*(other\s+)?charges)?|service\s+(fees|charges)|bank\s+fees|outgoing\s+(transfers|wires))$", re.I)
+_SECTION_NOISE = re.compile(r"\*?\s*(start|end)\s*\*|\(?\s*continued\s*\)?|:$", re.I)
+
+
+def _section_of(text: str) -> str | None:
+    """'in' / 'out' when the line is a section title of a sectioned statement, else None."""
+    norm = re.sub(r"\s+", " ", _SECTION_NOISE.sub(" ", text)).strip(" *-–:")
+    if not norm or len(norm) > 48:
+        return None
+    if _SECTION_IN.match(norm):
+        return "in"
+    if _SECTION_OUT.match(norm):
+        return "out"
+    return None
+
+
 _BAL_HEAD = re.compile(r"^(balance|running\s*balance|ledger\s*balance|available\s*balance)$", re.I)
 _PERIOD = re.compile(r"(?:statement\s+)?(?:period|from|for)\b[^\n]{0,40}", re.I)
 _CODES = ("USD", "TTD", "JMD", "XCD", "BBD", "BSD", "KYD", "BZD", "CAD", "EUR", "GBP", "DOP", "GYD", "BMD", "AWG", "ANG", "HTG", "SRD")
@@ -179,6 +204,7 @@ class Row:
     money_in: Decimal | None = None
     balance: Decimal | None = None
     notes: list[str] = field(default_factory=list)
+    section: str | None = None      # "in" / "out": the statement section the row was printed under
 
 
 @dataclass
@@ -288,6 +314,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     all_text: list[str] = []
     warnings: list[str] = []
     printed: tuple[Decimal, Decimal] | None = None   # money out, money in from a printed totals line
+    section: str | None = None      # direction of the section being read (sectioned statements)
 
     def description(words_after: list[Word], cols: Columns) -> tuple[str, float, float, list[Word]]:
         dw = list(words_after)
@@ -345,6 +372,26 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 if amounts and amounts[0][0] == 0 and abs(words[0].left - pending_closing) < 40:
                     closing = _signed(amounts[0][1])
                 pending_closing = None
+            # A section title ("DEPOSITS AND ADDITIONS", "ELECTRONIC WITHDRAWALS") sets money in / out for
+            # the rows under it, across pages, until the next title.
+            if not amounts and not _parse_date_start(text):
+                found_section = _section_of(text)
+                if found_section:
+                    section = found_section
+                    last_row = None
+                    continue
+            # "Checks paid" rows start with the check number: "1043  ^  01/05  500.00".
+            if section == "out" and len(words) > 2 and re.fullmatch(r"\d{3,7}\*?", words[0].text) \
+                    and not _parse_date_start(text):
+                k = 1 + (1 if words[1].text in ("^", "*", "#") else 0)
+                after = _parse_date_start(" ".join(w.text for w in words[k:k + 4]))
+                if after and _amounts_on(words):
+                    number = words[0].text.rstrip("*")
+                    rest = words[k:]
+                    n = len(after.text.split())
+                    words = rest[:n] + [Word(f"Check #{number}", rest[n].left if len(rest) > n else rest[0].left, rest[0].top, rest[n].left + 1 if len(rest) > n else rest[0].right, rest[0].bottom)] + rest[n:]
+                    text = " ".join(w.text for w in words)
+                    amounts = _amounts_on(words)
             # A column header has no amounts and does not start with a date ("Dec 23 Mobile Banking
             # Payment To Credit Card ... 150.00-" names "Payment" and "Credit" but is a transaction).
             head = None if amounts or _parse_date_start(text) else _header_columns(line)
@@ -369,7 +416,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                         and all(w.text.isdigit() for w in words[:amounts[0][0]])):
                     desc, left, right, _ = description(p_words, cols)
                     last_row = Row(p_rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
-                                   bottom=max(w.bottom for w in words))
+                                   bottom=max(w.bottom for w in words), section=section)
                     rows.append(last_row)
                     continue
             # Printed totals ("TOTAL MOVEMENTS  90,870.90  88,493.80") let the reading be checked when
@@ -408,7 +455,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                     left = right = words[0].right
                     right = left + 1
                 last_row = Row(rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
-                               bottom=max(w.bottom for w in words))
+                               bottom=max(w.bottom for w in words), section=section)
                 rows.append(last_row)
                 continue
             # A dated row with no amounts under Debit / Credit headers: its amounts may be on the next line.
@@ -523,6 +570,10 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
             r.money_out = a.value
         else:
             r.money_in = a.value
+        return
+    if r.section and not card:
+        # A sectioned statement: the section title says which way the money went.
+        (r.__setattr__("money_in", a.value) if r.section == "in" else r.__setattr__("money_out", a.value))
         return
     r.money_out = a.value          # provisional; the balance check decides
     if not card:                   # an unmarked amount on a card statement is a charge

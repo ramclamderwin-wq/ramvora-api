@@ -271,3 +271,30 @@ def test_website_checks_card_statements_with_the_card_formula():
     assert 's.document_type === "credit_card_statement"' in html
     assert "open + t.tout - t.tin" in html                       # previous + purchases − payments = new
     assert 'acctType.value = s.document_type === "credit_card_statement" ? "credit_card" : "bank"' in html
+
+
+def test_sectioned_statement_reads_deposits_as_money_in():
+    """Regression (tester, Dec 15): a statement with DEPOSITS AND ADDITIONS / CHECKS PAID /
+    WITHDRAWALS sections and one Amount column read every row as money out (153 rows flagged,
+    'Off by 62,198.26'). The section title now decides money in or out."""
+    import threading
+    data, key = ss.layout_sections()
+    st, _, _ = bs.read_pdf(data, max_pages=50, max_scanned=15, lock=threading.Lock(), render_scan=None, ocr_words=None)
+    got = [(t["date"], t["money_out"], t["money_in"]) for t in st["transactions"]]
+    want = [(r["date"], r["money_out"] and f"{float(r['money_out']):.2f}", r["money_in"] and f"{float(r['money_in']):.2f}")
+            for r in key["rows"]]
+    assert sorted(got) == sorted(want)
+    assert st["check"]["balance_matches"] is True and st["flagged_count"] == 0
+    assert st["opening_balance"] == "2006.74" and st["closing_balance"] == key["closing"]
+    assert any(t["description"].startswith("Check #1043") for t in st["transactions"])
+    assert (st["period_start"], st["period_end"]) == key["period"]
+
+
+def test_section_titles_are_recognised_but_sentences_are_not():
+    for text, want in [("DEPOSITS AND ADDITIONS", "in"), ("*start*deposits and additions", "in"),
+                       ("Deposits and Additions (continued)", "in"), ("Deposits / Credits", "in"),
+                       ("CHECKS PAID", "out"), ("ATM & DEBIT CARD WITHDRAWALS", "out"),
+                       ("ELECTRONIC WITHDRAWALS", "out"), ("Fees", "out"), ("Other Withdrawals", "out"),
+                       ("Add to your register balance any deposits or other credits", None),
+                       ("Total Deposits and Additions", None), ("Account Summary", None)]:
+        assert bs._section_of(text) == want, text

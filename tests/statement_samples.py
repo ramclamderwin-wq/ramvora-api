@@ -402,3 +402,93 @@ def numbered_export(total_out: str | None = None) -> tuple[bytes, dict]:
     c.drawString(200, 50, "Example Bank 2026 / All rights reserved")
     c.save()
     return buf.getvalue(), {"rows": rows, "total_out": f"{tout:.2f}", "total_in": f"{tin:.2f}", "currency": "USD"}
+
+
+# Layout S: a sectioned US checking statement (invented). Money in and money out are in separate
+# sections, each with one "AMOUNT" column and no running balance; checks paid start with the check
+# number; a section carries on to the next page; dates have no year (the period gives it).
+ROWS_S_IN = [("2024-01-02", "Remote Online Deposit 1", None, "27.99"),
+             ("2024-01-02", "Zelle Payment From Example Person", None, "500.00"),
+             ("2024-01-16", "Orig CO Name:Acme Payroll Direct Dep", None, "2150.00"),
+             ("2024-01-30", "Remote Online Deposit 2", None, "310.00")]
+ROWS_S_CHECKS = [("2024-01-05", "Check #1043", "120.00", None)]
+ROWS_S_CARD = [("2024-01-03", "Card Purchase 01/02 Corner Hardware Anytown", "46.12", None),
+               ("2024-01-09", "Card Purchase 01/08 Sunny Cafe Anytown", "12.75", None)]
+ROWS_S_ELEC = [("2024-01-10", "Zelle Payment To Example Landlord", "1400.00", None),
+               ("2024-01-22", "Online Transfer To Sav Account", "300.00", None)]
+ROWS_S_FEES = [("2024-01-31", "Monthly Service Fee", "12.00", None)]
+
+
+def layout_sections() -> tuple[bytes, dict]:
+    opening = "2006.74"
+    printed = ROWS_S_IN + ROWS_S_CHECKS + ROWS_S_CARD + ROWS_S_ELEC + ROWS_S_FEES
+    rows, closing = _key(opening, printed)
+    for r in rows:
+        r["balance"] = None
+    total = lambda rr, k: sum(D(r[k]) for r in rr)  # noqa: E731
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    c.setFont("Helvetica", 9)
+    c.drawString(40, 750, "Example Community Bank")
+    c.drawString(380, 750, "December 30, 2023 through January 31, 2024")
+    c.drawString(380, 738, "Account Number: 000000000001133")
+    y = 700
+    c.drawString(40, y, "CHECKING SUMMARY"); c.drawString(420, y, "AMOUNT"); y -= 14
+    for label, value in (("Beginning Balance", "$" + _money(opening)),
+                         ("Deposits and Additions", _money(total(ROWS_S_IN, 3))),
+                         ("Checks Paid", "-" + _money(total(ROWS_S_CHECKS, 2))),
+                         ("ATM & Debit Card Withdrawals", "-" + _money(total(ROWS_S_CARD, 2))),
+                         ("Electronic Withdrawals", "-" + _money(total(ROWS_S_ELEC, 2))),
+                         ("Fees", "-" + _money(total(ROWS_S_FEES, 2))),
+                         ("Ending Balance", "$" + _money(closing))):
+        c.drawString(40, y, label); c.drawRightString(470, y, value); y -= 14
+    y -= 10
+
+    def head(title, y, checks=False):
+        c.drawString(40, y, title); y -= 14
+        if checks:
+            c.drawString(40, y, "CHECK NO."); c.drawString(110, y, "DESCRIPTION"); c.drawString(380, y, "DATE PAID")
+        else:
+            c.drawString(40, y, "DATE"); c.drawString(90, y, "DESCRIPTION")
+        c.drawString(520, y, "AMOUNT")
+        return y - 14
+
+    def row(day, desc, amount, y, first=False):
+        c.drawString(40, y, f"{day[5:7]}/{day[8:10]}"); c.drawString(90, y, desc)
+        c.drawRightString(570, y, ("$" if first else "") + _money(amount))
+        return y - 13
+
+    y = head("*start*deposits and additions", y)
+    for n, (day, desc, _, amt) in enumerate(ROWS_S_IN[:2]):
+        y = row(day, desc, amt, y, first=n == 0)
+    c.drawString(40, 60, "Page 1 of 2")
+    c.showPage(); c.setFont("Helvetica", 9); y = 740
+    y = head("DEPOSITS AND ADDITIONS (continued)", y)
+    for day, desc, _, amt in ROWS_S_IN[2:]:
+        y = row(day, desc, amt, y)
+    c.drawString(90, y, "Total Deposits and Additions"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_IN, 3))); y -= 22
+    y = head("CHECKS PAID", y, checks=True)
+    for day, desc, amt, _ in ROWS_S_CHECKS:
+        c.drawString(40, y, desc.split("#")[1]); c.drawString(80, y, "^"); c.drawString(380, y, f"{day[5:7]}/{day[8:10]}")
+        c.drawRightString(570, y, "$" + _money(amt)); y -= 13
+    c.drawString(90, y, "Total Checks Paid"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_CHECKS, 2))); y -= 22
+    y = head("ATM & DEBIT CARD WITHDRAWALS", y)
+    for n, (day, desc, amt, _) in enumerate(ROWS_S_CARD):
+        y = row(day, desc, amt, y, first=n == 0)
+    c.drawString(90, y, "Total ATM & Debit Card Withdrawals"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_CARD, 2))); y -= 22
+    y = head("ELECTRONIC WITHDRAWALS", y)
+    for n, (day, desc, amt, _) in enumerate(ROWS_S_ELEC):
+        y = row(day, desc, amt, y, first=n == 0)
+    c.drawString(90, y, "Total Electronic Withdrawals"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_ELEC, 2))); y -= 22
+    y = head("FEES", y)
+    for day, desc, amt, _ in ROWS_S_FEES:
+        y = row(day, desc, amt, y, first=True)
+    c.drawString(90, y, "Total Fees"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_FEES, 2))); y -= 22
+    c.drawString(40, y, "DAILY ENDING BALANCE"); y -= 14
+    c.drawString(40, y, "DATE"); c.drawString(120, y, "AMOUNT"); y -= 14
+    c.drawString(40, y, "01/02"); c.drawRightString(200, y, "2,534.73"); y -= 13
+    c.drawString(40, y, "01/31"); c.drawRightString(200, y, "$" + _money(closing))
+    c.drawString(40, 60, "Page 2 of 2")
+    c.save()
+    return buf.getvalue(), {"opening": opening, "closing": closing, "rows": rows, "currency": "USD",
+                            "period": ("2023-12-30", "2024-01-31")}
