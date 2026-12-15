@@ -207,7 +207,7 @@ _SYMBOL_CODES = {"TT$": "TTD", "J$": "JMD", "EC$": "XCD", "BDS$": "BBD", "BZ$": 
 # amounts but are not transactions.
 _BAL_TABLE = re.compile(r"^(daily\s+)?(ending\s+|ledger\s+|closing\s+|collected\s+)?balances?\s+(summary|by\s+date)\b"
                         r"|^daily\s+(ending\s+|ledger\s+|closing\s+|account\s+)?balances?\b", re.I)
-_TABLE_WORDS = re.compile(r"^(date|dates|ending|balance|balances|amount|ledger|daily|\$|-|–)$", re.I)
+_TABLE_WORDS = re.compile(r"^(date|dates|ending|balance|balances|amount|ledger|daily|\$|-|–|\(\$\)|\(\$\)|\$\)|\(\$)$", re.I)
 _PERIOD_LABEL = re.compile(r"\bstatement\s+(period|dates?)\b|\bbilling\s+(period|cycle)\b|\bperiod\s+(covered|ending)\b"
                            r"|\bfor\s+the\s+period\b|\bstatement\s+(closing|ending)\s+date\b", re.I)
 _RANGE_SEP = re.compile(r"^(–|—|-|to|through|thru|until)$", re.I)
@@ -246,6 +246,7 @@ class Columns:
     in_x: float | None = None
     bal_x: float | None = None
     ref_x: float | None = None      # left edge of a "Reference" column: its numbers are not description
+    date_x: float | None = None     # centre of a "Date" column that is not the first one (TD: after the amounts)
 
     def known(self) -> bool:
         return self.out_x is not None or self.in_x is not None or self.bal_x is not None
@@ -268,6 +269,19 @@ def _header_columns(line: Line) -> Columns | None:
     segs = {}
     for text, left, right, seg in spans:
         centre = (left + right) / 2
+        # A heading of a few words in its own block ("Cheques & Debits ($)"): the column is under the
+        # whole heading, not under its first word.
+        block = line.segments[seg].words
+        if 1 < len(block) <= 4:
+            centre = (block[0].left + block[-1].right) / 2
+        # "CHEQUE/DEBIT", "Deposits & Credits": every part names the same direction.
+        parts = [t for t in re.split(r"\s*[/&]\s*", text) if t]
+        if len(parts) > 1 and " " not in text and not _OUT_HEAD.match(text) and not _IN_HEAD.match(text):
+            outs = any(_OUT_HEAD.match(t) for t in parts)
+            ins = any(_IN_HEAD.match(t) for t in parts)
+            if outs != ins:
+                text = parts[0] if (_OUT_HEAD.match(parts[0]) if outs else _IN_HEAD.match(parts[0])) else \
+                    next(t for t in parts if (_OUT_HEAD if outs else _IN_HEAD).match(t))
         if _OUT_HEAD.match(text) and cols.out_x is None:
             cols.out_x, segs["out"] = centre, seg
         elif _IN_HEAD.match(text) and cols.in_x is None:
@@ -276,6 +290,8 @@ def _header_columns(line: Line) -> Columns | None:
             cols.bal_x, segs["bal"] = centre, seg
         elif _REF_HEAD.match(text) and cols.ref_x is None:
             cols.ref_x = left          # reference numbers are printed from here up to the amount columns
+        elif re.fullmatch(r"date|posting\s+date|trans(action)?\s+date", text, re.I) and cols.date_x is None and seg > 0:
+            cols.date_x = centre       # a Date column after the description
     # Each header heads its own column: "Payments and credits" in one block is a section title.
     found = len(set(segs.values()))
     return cols if found >= 2 and (cols.out_x is not None or cols.in_x is not None) else None
@@ -290,6 +306,10 @@ def _amounts_on(words: list[Word]) -> list[tuple[int, Amount]]:
     for i, w in enumerate(words):
         a = _amount(w, words[i + 1] if i + 1 < len(words) else None)
         if a:
+            # A minus printed apart from the amount ("- $3,846.20"): the amount is negative.
+            if a.sign is None and i > 0 and words[i - 1].text in ("-", "\u2212", "\u2013") \
+                    and w.left - words[i - 1].right < 3 * max(1.0, w.bottom - w.top):
+                a.sign, a.mark = -1, "minus"
             found.append((i, a))
     return found
 
@@ -312,6 +332,32 @@ def _dates_in(words: list[Word]) -> list[RawDate]:
         if found[j].year is None and found[j + 1].year:
             found[j] = RawDate(found[j].kind, found[j].a, found[j].b, found[j + 1].year, found[j].text)
     return found
+
+
+def _side_by_side(words: list[Word], rd: RawDate, amounts: list[tuple[int, Amount]]):
+    """Split a line holding two transactions side by side ("09/14/26 3318 -950.00   09/20/26 3319 -120.00",
+    checks in two columns) into its parts: [(date, words, amounts), ...]. None for an ordinary line."""
+    starts = [0]
+    for k in range(1, len(words)):
+        if k - 1 not in {i for i, _ in amounts}:
+            continue                        # a second transaction starts right after an amount
+        rd2 = _parse_date_start(" ".join(w.text for w in words[k:k + 3]))
+        if rd2 and rd2.kind == rd.kind and any(i >= k + len(rd2.text.split()) for i, _ in amounts):
+            starts.append(k)
+    if len(starts) < 2:
+        return None
+    parts = []
+    for a, b in zip(starts, starts[1:] + [len(words)]):
+        chunk = words[a:b]
+        rd_c = _parse_date_start(" ".join(w.text for w in chunk[:3]))
+        found = _amounts_on(chunk)
+        if not rd_c or not found:
+            return None
+        # A chunk with a description (check number, payee) is a transaction; date + amount alone is a balance.
+        if not any(not _amount(w, None) for w in chunk[len(rd_c.text.split()):found[0][0]]):
+            return None
+        parts.append((rd_c, chunk, found))
+    return parts
 
 
 def _only_dates_and_amounts(words: list[Word]) -> bool:
@@ -348,6 +394,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     warnings: list[str] = []
     printed: tuple[Decimal, Decimal] | None = None   # money out, money in from a printed totals line
     section: str | None = None      # direction of the section being read (sectioned statements)
+    in_bal_table = False            # inside a table of daily balances (it can run onto the next page)
     section_key: str | None = None
     # The statement's own summary ("Deposits and Additions  23  29,404.94"): key -> label, amount, count.
     summary_lines: dict[str, dict[str, Any]] = {}
@@ -368,7 +415,6 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     for page_no, lines in enumerate(pages, start=1):
         last_row: Row | None = None
         pending_row: tuple[RawDate, list[Word]] | None = None   # a dated line whose amounts wrapped below
-        in_bal_table = False
         period_window = 0
         pending_closing: float | None = None
         for line in lines:
@@ -381,6 +427,16 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 after = _parse_date_start(" ".join(w.text for w in words[1:5]))
                 if after and after.year:
                     words = words[1:]
+            # The date printed in its own column after the description and amounts ("DESCRIPTION
+            # CHEQUE/DEBIT DEPOSIT/CREDIT DATE BALANCE"): read the row as if the date came first.
+            if cols.date_x is not None and len(words) > 1 and not _parse_date_start(" ".join(w.text for w in words[:3])):
+                for k in range(1, len(words)):
+                    if abs((words[k].left + words[k].right) / 2 - cols.date_x) < 30:
+                        moved = _parse_date_start(" ".join(w.text for w in words[k:k + 3]))
+                        if moved:
+                            n = len(moved.text.split())
+                            words = words[k:k + n] + words[:k] + words[k + n:]
+                        break
             text = " ".join(w.text for w in words)
             all_text.extend(seg.text for seg in line.segments)
             for code in _CODES:
@@ -415,6 +471,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 if found_section:
                     section = found_section
                     section_key = _section_key(text)
+                    in_bal_table = False
                     last_row = None
                     continue
             # A summary line: a section's name, maybe how many transactions, and its total. No date.
@@ -458,6 +515,9 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
             if in_bal_table:
                 if _only_dates_and_amounts(words):
                     continue
+                # The page's own heading, or the table's column names, on a page the table runs onto.
+                if not amounts and not _parse_date_start(text):
+                    continue
                 in_bal_table = False
             # The amounts of a long row printed on the line below it (only a reference number before them).
             if pending_row is not None:
@@ -497,24 +557,58 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                     pending_closing = words[0].left
                 last_row = None
                 continue
-            if rd and amounts and not _NOT_A_ROW.search(text):
-                # A sectioned statement has one Amount column and no running balance: the amount is the
-                # last one on the line, and an amount before it belongs to the description
-                # ("Overdraft Fee For A $1,932.56 Item ... $34.00": the fee is 34.00).
-                if section and not cols.known() and len(amounts) > 1:
-                    amounts = amounts[-1:]
-                # Description: words after the date and before the first amount.
-                desc, left, right, desc_words = description(words[len(rd.text.split()):amounts[0][0]], cols)
-                if not desc and len(on_line) >= 2 and _only_dates_and_amounts(words):
-                    last_row = None            # a stray balance-by-date line, not a transaction
+            # A row with no date right under another row, in a table with money columns: the same day
+            # (some banks print the date only on the first transaction of each day).
+            if (not rd and amounts and cols.known() and last_row is not None and last_row.page == page_no
+                    and not _NOT_A_ROW.search(text) and last_row.bottom is not None
+                    and min(w.top for w in words) - last_row.bottom < 1.6 * max(w.bottom - w.top for w in words)
+                    and any(_amount(w, None) is None and not w.text.isdigit() for w in words[:amounts[0][0]])):
+                first_col = min(x for x in (cols.out_x, cols.in_x, cols.bal_x) if x is not None)
+                if all(a.right > first_col - 45 for _, a in amounts) or len(amounts) > 1:
+                    kept = [(i, a) for i, a in amounts if a.right > first_col - 45] or amounts
+                    desc, left, right, _ = description(words[:kept[0][0]], cols)
+                    last_row = Row(last_row.raw_date, desc, [a for _, a in kept], page_no, left, right, cols=cols,
+                                   bottom=max(w.bottom for w in words), section=section, section_key=section_key)
+                    rows.append(last_row)
                     continue
-                if not desc_words:
-                    left = right = words[0].right
-                    right = left + 1
-                last_row = Row(rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
-                               bottom=max(w.bottom for w in words), section=section,
+            if rd and amounts and not _NOT_A_ROW.search(text):
+                if not _parse_date_start(" ".join(w.text for w in words[len(rd.text.split()):][:3])) \
+                        and len(on_line) >= 2 and _only_dates_and_amounts(words) and len(amounts) >= 2 \
+                        and not any(_amount(w, None) is None and not w.text.isdigit()
+                                    for w in words[len(rd.text.split()):amounts[0][0]]):
+                    # Daily balances printed side by side ("09/01 21,818.27  09/05 22,856.76"): not transactions.
+                    if not _side_by_side(words, rd, amounts):
+                        last_row = None
+                        continue
+                # Two transactions printed side by side ("09/14/26 3318 -950.00   09/20/26 3319 -120.00").
+                parts = _side_by_side(words, rd, amounts) or [(rd, words, amounts)]
+                for rd_p, words_p, amounts_p in parts:
+                    # A sectioned statement has one Amount column and no running balance: the amount is the
+                    # last one on the line, and an amount before it belongs to the description
+                    # ("Overdraft Fee For A $1,932.56 Item ... $34.00": the fee is 34.00).
+                    if section and not cols.known() and len(amounts_p) > 1:
+                        amounts_p = amounts_p[-1:]
+                    # With money columns, an amount printed well left of them is part of the description
+                    # ("Overdraft Fee For A $628.35 Item" in the description column, 34.00 under Debits).
+                    if cols.known() and len(amounts_p) > 1:
+                        first_col = min(x for x in (cols.out_x, cols.in_x, cols.bal_x) if x is not None)
+                        in_cols = [(i, a) for i, a in amounts_p if a.right > first_col - 45]
+                        if in_cols and len(in_cols) < len(amounts_p):
+                            amounts_p = in_cols
+                    # Description: words after the date and before the first amount.
+                    desc, left, right, desc_words = description(words_p[len(rd_p.text.split()):amounts_p[0][0]], cols)
+                    if not desc and len(on_line) >= 2 and _only_dates_and_amounts(words_p) and len(parts) == 1:
+                        last_row = None            # a stray balance-by-date line, not a transaction
+                        break
+                    if not desc_words:
+                        left = right = words_p[0].right
+                        right = left + 1
+                    last_row = Row(rd_p, desc, [a for _, a in amounts_p], page_no, left, right, cols=cols,
+                                   bottom=max(w.bottom for w in words_p), section=section,
                                    section_key=section_key)
-                rows.append(last_row)
+                    rows.append(last_row)
+                if len(parts) > 1:
+                    last_row = None
                 continue
             # A dated row with no amounts under Debit / Credit headers: its amounts may be on the next line.
             if rd and rd.year and not amounts and cols.known() and not _NOT_A_ROW.search(text):

@@ -342,3 +342,26 @@ def test_a_missed_section_title_is_named_and_its_rows_highlighted(monkeypatch):
 def test_statements_without_a_section_summary_get_no_section_check():
     data, _ = ss.layout_a()
     assert _read(data)["section_checks"] == []
+
+
+import pytest  # noqa: E402
+
+from tests import bank_layouts as bl  # noqa: E402
+
+
+@pytest.mark.parametrize("layout", sorted(bl.ALL))
+@pytest.mark.parametrize("seed", [1, 7, 13])
+def test_common_bank_layouts_read_exactly(layout, seed):
+    """Made-up statements in the layouts of common banks (sections with one Amount column, checks two
+    to a line, money columns with a balance only on the last row of a day, a date only on the first
+    row of a day, the date after the amounts, card payments printed '- $1,234.56', overdraft fees
+    naming the item, balances below zero, daily balance tables over pages): every transaction, its
+    date and direction, and the balance check must come out exactly."""
+    from collections import Counter
+    data, key = bl.ALL[layout](seed=seed)
+    st = _read(data)
+    got = Counter((t["date"], t["money_out"], t["money_in"]) for t in st["transactions"])
+    assert got == Counter(key["rows"])
+    assert st["opening_balance"] == key["opening"] and st["closing_balance"] == key["closing"]
+    assert st["check"]["balance_matches"] is True and st["flagged_count"] == 0
+    assert all(c["matches"] for c in st["section_checks"])
