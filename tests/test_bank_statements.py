@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import shutil
+import re
 import threading
 from decimal import Decimal
 
@@ -306,3 +307,38 @@ def test_section_titles_are_recognised_but_sentences_are_not():
                        ("*start*electronicwithdrawal", "out"), ("*start*deposits and additions", "in"),
                        ("*end*atmdebit withdrawal", None), ("Total ATM & Debit Card Withdrawals 2 6 5", None)]:
         assert bs._section_of(text) == want, text
+
+
+def _read(data):
+    return bs.read_pdf(data, max_pages=50, max_scanned=15, lock=threading.Lock(), render_scan=None, ocr_words=None)[0]
+
+
+def test_sections_are_checked_against_the_statements_own_summary():
+    data, key = ss.layout_sections()
+    st = _read(data)
+    checks = {c["section"]: c for c in st["section_checks"]}
+    assert set(checks) == {"deposits", "checks", "card", "electronic", "fees"}
+    assert all(c["matches"] for c in checks.values())
+    assert checks["fees"]["printed"] == "80.00" and checks["fees"]["read_count"] == 3
+    assert not any("summary says" in w for w in st["warnings"])
+
+
+def test_a_missed_section_title_is_named_and_its_rows_highlighted(monkeypatch):
+    """Regression (tester's March statement): a section title the reader did not recognise left card
+    purchases under 'Deposits' as money in, and the customer only saw 'Off by 9,984.04'. Now the
+    statement's own summary says which sections are off, and their rows are highlighted."""
+    data, _ = ss.layout_sections()
+    real = bs._section_of
+    monkeypatch.setattr(bs, "_section_of", lambda t: None if re.search(r"CHECKS PAID|ATM & DEBIT CARD", t) else real(t))
+    st = _read(data)
+    assert st["check"]["balance_matches"] is False
+    bad = {c["label"] for c in st["section_checks"] if c["matches"] is False}
+    assert "Deposits and Additions" in bad and "ATM & Debit Card Withdrawals" in bad
+    assert any(w.startswith("ATM & Debit Card Withdrawals: the statement's summary says") for w in st["warnings"])
+    flagged = [t for t in st["transactions"] if "its section does not match the statement's summary" in t["notes"]]
+    assert flagged and all(t["needs_review"] for t in flagged)
+
+
+def test_statements_without_a_section_summary_get_no_section_check():
+    data, _ = ss.layout_a()
+    assert _read(data)["section_checks"] == []

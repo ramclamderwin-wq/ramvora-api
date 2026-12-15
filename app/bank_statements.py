@@ -180,6 +180,25 @@ def _section_of(text: str) -> str | None:
     return None
 
 
+def _section_key(text: str) -> str | None:
+    """Which section a title, hidden marker or summary label names ("ATM & DEBIT CARD WITHDRAWALS",
+    "*start*atmdebitwithdrawal" and "ATM & Debit Card Withdrawals 64" are all "card"). None if not a title."""
+    direction = _section_of(text)
+    if direction is None:
+        return None
+    letters = re.sub(r"[^a-z]", "", _SECTION_NOISE.sub(" ", text.lower()))
+    if direction == "out":
+        for key, pattern in (("checks", r"check|cheque"), ("card", r"atm|card"), ("fees", r"fee|charge"),
+                             ("electronic", r"electronic|online"), ("other_out", r"other")):
+            if re.search(pattern, letters):
+                return key
+        return "withdrawals"
+    for key, pattern in (("electronic_in", r"electronic"), ("interest", r"interest"), ("refunds", r"refund")):
+        if re.search(pattern, letters):
+            return key
+    return "deposits"
+
+
 _BAL_HEAD = re.compile(r"^(balance|running\s*balance|ledger\s*balance|available\s*balance)$", re.I)
 _PERIOD = re.compile(r"(?:statement\s+)?(?:period|from|for)\b[^\n]{0,40}", re.I)
 _CODES = ("USD", "TTD", "JMD", "XCD", "BBD", "BSD", "KYD", "BZD", "CAD", "EUR", "GBP", "DOP", "GYD", "BMD", "AWG", "ANG", "HTG", "SRD")
@@ -218,6 +237,7 @@ class Row:
     balance: Decimal | None = None
     notes: list[str] = field(default_factory=list)
     section: str | None = None      # "in" / "out": the statement section the row was printed under
+    section_key: str | None = None  # which section ("card", "deposits", ...), to check against the summary
 
 
 @dataclass
@@ -328,6 +348,9 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     warnings: list[str] = []
     printed: tuple[Decimal, Decimal] | None = None   # money out, money in from a printed totals line
     section: str | None = None      # direction of the section being read (sectioned statements)
+    section_key: str | None = None
+    # The statement's own summary ("Deposits and Additions  23  29,404.94"): key -> label, amount, count.
+    summary_lines: dict[str, dict[str, Any]] = {}
 
     def description(words_after: list[Word], cols: Columns) -> tuple[str, float, float, list[Word]]:
         dw = list(words_after)
@@ -391,6 +414,21 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 found_section = _section_of(text)
                 if found_section:
                     section = found_section
+                    section_key = _section_key(text)
+                    last_row = None
+                    continue
+            # A summary line: a section's name, maybe how many transactions, and its total. No date.
+            if amounts and not _parse_date_start(text) and not _NOT_A_ROW.search(text):
+                last_i, last_a = amounts[-1]
+                label_words = [w.text for w in words[:last_i] if w.text != "$"]
+                count = None
+                while label_words and re.fullmatch(r"\d{1,4}", label_words[-1]):
+                    count = int(label_words.pop())
+                label = " ".join(label_words)
+                key = _section_key(label) if label and not re.match(r"total\b", label, re.I) else None
+                if key and key not in summary_lines and len(amounts) - (1 if count is not None and any(
+                        a.value == count for _, a in amounts[:-1]) else 0) <= 1:
+                    summary_lines[key] = {"label": re.sub(r"\s+", " ", label).strip(), "amount": last_a.value, "count": count}
                     last_row = None
                     continue
             # "Checks paid" rows start with the check number: "1043  ^  01/05  500.00".
@@ -429,7 +467,8 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                         and all(w.text.isdigit() for w in words[:amounts[0][0]])):
                     desc, left, right, _ = description(p_words, cols)
                     last_row = Row(p_rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
-                                   bottom=max(w.bottom for w in words), section=section)
+                                   bottom=max(w.bottom for w in words), section=section,
+                                   section_key=section_key)
                     rows.append(last_row)
                     continue
             # Printed totals ("TOTAL MOVEMENTS  90,870.90  88,493.80") let the reading be checked when
@@ -473,7 +512,8 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                     left = right = words[0].right
                     right = left + 1
                 last_row = Row(rd, desc, [a for _, a in amounts], page_no, left, right, cols=cols,
-                               bottom=max(w.bottom for w in words), section=section)
+                               bottom=max(w.bottom for w in words), section=section,
+                                   section_key=section_key)
                 rows.append(last_row)
                 continue
             # A dated row with no amounts under Debit / Credit headers: its amounts may be on the next line.
@@ -508,6 +548,7 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 r.money_in, r.money_out = r.money_out, None
                 r.notes.remove("direction guessed")
     _apply_balances(rows, opening, card)
+    section_checks = _section_checks(rows, summary_lines, opening, closing, warnings) if not card else []
     txs = []
     prev_day: date | None = None
     for r in rows:
@@ -528,7 +569,51 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     if card:
         warnings.append("This looks like a credit card statement: money out is purchases and charges, money in "
                         "is payments and refunds. The balance is the amount owed.")
-    return _summarise(txs, opening, closing, currency, order, warnings, card, period, printed)
+    result = _summarise(txs, opening, closing, currency, order, warnings, card, period, printed)
+    result["section_checks"] = section_checks
+    return result
+
+
+def _section_checks(rows: list[Row], summary: dict[str, dict[str, Any]], opening: Decimal | None,
+                    closing: Decimal | None, warnings: list[str]) -> list[dict[str, Any]]:
+    """Compare each section's rows with the statement's own summary on page 1. When the totals do not
+    add up, this says which section is off, and the rows of that section are highlighted."""
+    keyed = [r for r in rows if r.section_key]
+    if len(summary) < 2 or not keyed:
+        return []
+    read: dict[str, tuple[Decimal, int]] = {}
+    for r in keyed:
+        amount = r.money_out if r.money_out is not None else (r.money_in or Decimal("0"))
+        total, n = read.get(r.section_key, (Decimal("0"), 0))
+        read[r.section_key] = (total + amount, n + 1)
+    checks = []
+    for key, printed in summary.items():
+        total, n = read.get(key, (Decimal("0"), 0))
+        ok = total == printed["amount"] and (printed["count"] is None or printed["count"] == n)
+        checks.append({"section": key, "label": printed["label"], "printed": _fmt(printed["amount"]),
+                       "printed_count": printed["count"], "read": _fmt(total), "read_count": n, "matches": ok})
+    # Rows in a section the summary does not list at all.
+    for key, (total, n) in read.items():
+        if key not in summary:
+            checks.append({"section": key, "label": key.replace("_", " ").capitalize(), "printed": None,
+                           "printed_count": None, "read": _fmt(total), "read_count": n, "matches": None})
+    tin = sum((r.money_in or Decimal("0") for r in rows), Decimal("0"))
+    tout = sum((r.money_out or Decimal("0") for r in rows), Decimal("0"))
+    totals_off = opening is not None and closing is not None and opening + tin - tout != closing
+    for c in checks:
+        if c["matches"] is False:
+            counts = (f" ({c['printed_count']} transactions)" if c["printed_count"] is not None else "")
+            if c["read_count"]:
+                warnings.append(f"{c['label']}: the statement's summary says {Decimal(c['printed']):,.2f}{counts}, but RAMVORA "
+                                f"read {Decimal(c['read']):,.2f} ({c['read_count']} transactions). Check the rows in that section.")
+            else:
+                warnings.append(f"{c['label']}: the statement's summary says {Decimal(c['printed']):,.2f}{counts}, but RAMVORA "
+                                "did not find this section. Its transactions were probably put in another section.")
+            if totals_off:
+                for r in keyed:
+                    if r.section_key == c["section"] and "its section does not match the statement's summary" not in r.notes:
+                        r.notes.append("its section does not match the statement's summary")
+    return checks
 
 
 def _period(found: list[RawDate], order: str) -> tuple[date | None, date] | None:

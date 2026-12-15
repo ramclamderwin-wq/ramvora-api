@@ -114,6 +114,7 @@ pre.code{font-family:var(--mono);font-size:12.5px;background:var(--ink);color:#D
 @media(max-width:560px){.qb-acc{grid-template-columns:minmax(0,1fr)}}
 .side .foot a.feedback{display:none}@media(max-width:560px){#feedback{display:none}.side .foot a.feedback{display:inline}}
 .side .foot a.feedback{color:#AAB4C3;text-decoration:none}.side .foot a.feedback:hover{color:#fff}
+.sections-check{margin-top:10px}.sections-check ul{list-style:none;padding:0;margin:6px 0 0;display:grid;gap:4px}.sections-check li.ok{color:#137A4B}.sections-check li.bad{color:#9A3412;font-weight:600}
 </style></head>
 <body>
 <div class="shell">
@@ -1493,6 +1494,19 @@ function stTotals(rows) {
   let tin = 0, tout = 0; rows.forEach(r => { tin += Number(r.money_in || 0); tout += Number(r.money_out || 0); });
   return {tin: Math.round(tin * 100) / 100, tout: Math.round(tout * 100) / 100};
 }
+// The statement's own summary on page 1, section by section, next to what was read: shows which
+// section to look at when the totals do not add up.
+function sectionChecks(s, cur) {
+  const checks = (s.section_checks || []).filter(c => c.printed !== null);
+  if (!checks.length) return null;
+  const count = n => n == null ? "" : ` (${n} ${n === 1 ? "transaction" : "transactions"})`;
+  return h("div", {class: "sections-check"},
+    h("p", {class: "small"}, h("strong", {}, "Compared with the statement's own summary:")),
+    h("ul", {class: "plain small"}, checks.map(c => h("li", {class: c.matches ? "ok" : "bad"},
+      c.matches ? `✓ ${c.label}: ${money(c.printed, cur)}${count(c.read_count)} matches`
+                : !c.read_count ? `✗ ${c.label}: the statement says ${money(c.printed, cur)}${count(c.printed_count)}, but RAMVORA did not find this section. Its transactions were probably put in another section: look in the one marked ✗ above or below, and add any that are missing.`
+                : `✗ ${c.label}: the statement says ${money(c.printed, cur)}${count(c.printed_count)}, RAMVORA read ${money(c.read, cur)}${count(c.read_count)}. Check the highlighted rows in this section.`))));
+}
 function statementResult() {
   const s = STATEMENT, cur = s.currency || "";
   const summary = h("div", {class: "card"});
@@ -1519,7 +1533,8 @@ function statementResult() {
         : diff === 0 ? h("div", {class: "banner ok"}, card ? "The totals add up: previous balance + money out (purchases) − money in (payments) = new balance."
                                                           : "The totals add up: opening balance + money in − money out = closing balance.")
         : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
-      ...(s.warnings || []).filter(w => !/off by|not found, so/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
+      diff !== 0 ? sectionChecks(s, cur) : null,
+      ...(s.warnings || []).filter(w => !/off by|not found, so|summary says/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
   };
   // On a saved statement every correction is kept (saved a moment after the last change).
   const saveState = h("span", {class: "muted small"}, s.id ? "Corrections are saved automatically." : "");
