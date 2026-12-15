@@ -250,3 +250,24 @@ def test_a_receipt_number_line_is_not_taken_as_the_shop_name():
         assert _supplier(lines, "Sunny Corner Cafe")[0] == "Sunny Corner Cafe", label
     # A real store header with a store number still wins (chains such as "SHELL #675").
     assert _supplier(["SHELL #675", "Receipt #1001"], None) == ("SHELL", "header")
+
+
+def test_a_receipt_that_starts_with_its_shop_address_is_its_own_receipt():
+    # Owner's 11-receipt scan on the live server (2026-12-15): the slower server missed the total
+    # on one receipt and the shop name on the next, and the two were joined as one. A receipt
+    # page that opens with the shop's address or phone is a new receipt. Made-up receipts.
+    first = ("Big Box Supercenter\nStore 1234\nGroceries\nMILK 3.49\nBREAD 2.99\nCOFFEE 8.99\n"
+             "SUBTOTAL 15.47\nVISA TEND 15.47\nCHANGE DUE 0.00\nThank you for shopping\n")
+    second = ("Circus Lounge\n100 Example Avenue\nSpringfield, FL 33000\n(555) 010-0199\nServer: Ann\n"
+              "Table 4   Guest count: 2\n12/05/2026 9:10 PM\nWings 12.00\nSoda 3.00\nSubtotal 15.00\n"
+              "Tax 1.05\nTotal 16.05\nVISA CARDHOLDER\nTip:\nThank you for visiting\n")
+    unnamed_second = "\n".join(ln for ln in second.splitlines() if ln != "Circus Lounge")
+    assert split_pages([first, unnamed_second], extract_invoice_fields).ranges == [(1, 1), (2, 2)]
+
+
+def test_a_long_receipt_on_two_pages_stays_one_receipt():
+    top = ("Big Box Supercenter\n100 Example Road\nSpringfield, FL 33000\n(555) 010-0100\n"
+           "12/05/2026 10:00 AM\nMILK 3.49\nBREAD 2.99\nEGGS 4.29\nAPPLES 5.10\nRICE 6.00\n")
+    rest = ("BEANS 1.99\nSOAP 4.50\nSUBTOTAL 28.36\nTAX 1.20\nTOTAL 29.56\nVISA TEND 29.56\n"
+            "CHANGE DUE 0.00\nApproval code 00123\nThank you for shopping\n")
+    assert split_pages([top, rest], extract_invoice_fields).ranges == [(1, 2)]

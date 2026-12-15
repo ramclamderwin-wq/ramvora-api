@@ -28,6 +28,16 @@ from app.receipts import is_receipt
 
 _CONTINUED = re.compile(r"\(\s*continued\s*\)|\bcontinued\s+from\b|\bcont(?:inued|'d|\.)\s+(?:from\s+)?(?:page|p\.)", re.I)
 _PAGE_OF = re.compile(r"\bpage\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
+# The top of a till receipt: the shop's "City, ST 12345" line or its phone number. The middle or
+# end of a long receipt never starts like this.
+_TOP_ADDRESS = re.compile(r"[A-Za-z]{3,}[,.]?\s+[A-Z]{2}\.?\s+\d{5}(?:-\d{4})?\b")
+_TOP_PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[\s.-]{0,2}\d{3}[\s.-]\d{4}(?!\d)")
+_TOP_LINES = 8
+
+
+def starts_like_a_receipt(text: str) -> bool:
+    top = [ln for ln in text.splitlines() if ln.strip()][:_TOP_LINES]
+    return any(_TOP_ADDRESS.search(ln) or _TOP_PHONE.search(ln) for ln in top)
 _STATEMENT = re.compile(r"\bstatement\s+of\s+account\b|\baccount\s+statement\b|^\s*statement\b", re.I | re.M)
 
 
@@ -43,6 +53,7 @@ class PageFacts:
     statement: bool
     receipt: bool = False   # a till receipt (fuel stop, shop): one per page, finished once it shows a total
     blank: bool = False     # nothing readable on the page
+    shop_top: bool = False  # starts with the shop's address or phone (the top of a receipt)
 
 
 @dataclass
@@ -79,6 +90,7 @@ def page_facts(text: str, extractor: Callable[[str], dict[str, Any]]) -> PageFac
         receipt=is_receipt(text),
         blank=not (fields.get("invoice_number") or fields.get("supplier_name") or fields.get("invoice_date")
                    or fields.get("total")),
+        shop_top=starts_like_a_receipt(text),
     )
 
 
@@ -127,6 +139,11 @@ def split_pages(page_texts: list[str], extractor: Callable[[str], dict[str, Any]
         elif f.receipt and (f.has_header or f.total) and (current_blank or (
                 f.supplier and current.supplier and f.supplier.lower() != current.supplier.lower())):
             # A receipt from another shop, or one after an unreadable page, starts its own document.
+            new = True
+        elif f.receipt and current.receipt and f.shop_top and not f.page_of and text_on[i]:
+            # Another receipt that starts with its shop's address or phone, after a receipt whose
+            # total (or this one's shop name) could not be read: still its own receipt
+            # (owner's 11-receipt scan on the live server, 2026-12-15: pages 8 and 9 were joined).
             new = True
         elif f.page_of and f.page_of[0] == 1 and (f.has_header or f.total) and totals_in_current:
             # "Page 1 of N" after a finished invoice: a new document even without a readable number.
