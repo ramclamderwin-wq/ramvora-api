@@ -22,10 +22,10 @@ def test_owner_page_is_hidden_from_everyone_but_the_owner(env, monkeypatch):
 
 
 def test_owner_sees_signups_visitors_and_use(env, monkeypatch):
-    monkeypatch.setenv("OWNER_EMAILS", " Boss@Ramvora.test , other@x.test")
-    boss = register(env, "boss@ramvora.test")
-    customer = register(env, "customer@acme.test")
-    register(env, "second@acme.test")
+    monkeypatch.setenv("OWNER_EMAILS", " Boss@Ramvora-owner.com , other@x.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    customer = register(env, "customer@acmeshop.com")
+    register(env, "second@acmeshop.com")
     assert upload(customer).status_code == 200
     visitor = env.client
     for path, headers in [("/", BROWSER), ("/", BROWSER), ("/pricing?ref=facebook", BROWSER),
@@ -37,20 +37,123 @@ def test_owner_sees_signups_visitors_and_use(env, monkeypatch):
     r = boss.get("/web/api/owner/summary")
     assert r.status_code == 200, r.text
     d = r.json()
-    assert d["signups"]["today"] == 3 and d["signups"]["total"] == 3 and d["signups"]["verified"] == 3
+    # The owner's own account is a test account: left out unless asked for.
+    assert d["signups"]["today"] == 2 and d["signups"]["total"] == 2 and d["signups"]["verified"] == 2
+    assert d["tests_left_out"] == {"accounts": 1, "sign_ups": 1}
     assert d["visitors"]["today"]["views"] == 4
     assert d["visitors"]["today"]["visitors"] == 1            # same browser, same day: one visitor
     pages = {p["path"]: p["views"] for p in d["visitors"]["top_pages"]}
     assert pages == {"/": 3, "/pricing": 1}
     sources = {s["source"]: s["views"] for s in d["visitors"]["sources"]}
     assert sources == {"direct": 2, "facebook": 1, "reddit.com": 1}
-    assert d["activity"]["30d"]["saved"] >= 1 and d["activity"]["30d"]["pages_read"] >= 1
-    assert d["activity"]["30d"]["active_accounts"] == 1
-    assert sum(p["accounts"] for p in d["plans"]) == 3
+    assert d["activity"]["30d"]["saved"] >= 1 and d["activity"]["30d"]["web_pages"] >= 1
+    assert d["activity"]["30d"]["web_active"] == 1 and d["accounts"]["web"] == 2
+    assert sum(p["accounts"] for p in d["plans"]) == 2
     newest = {x["email"]: x for x in d["recent"]}
-    assert newest["customer@acme.test"]["saved"] >= 1
-    assert newest["customer@acme.test"]["email_masked"] == "cu••••@acme.test"
+    assert set(newest) == {"customer@acmeshop.com", "second@acmeshop.com"}
+    assert newest["customer@acmeshop.com"]["saved"] >= 1
+    assert newest["customer@acmeshop.com"]["email_masked"] == "cu••••@acmeshop.com"
     assert len(d["visitors"]["series"]) == 30 and d["visitors"]["series"][-1]["views"] == 4
+
+    everything = boss.get("/web/api/owner/summary?include_tests=true").json()
+    assert everything["signups"]["total"] == 3 and everything["tests_left_out"] is None
+    assert {x["email"]: x["test"] for x in everything["recent"]}["boss@ramvora-owner.com"] is True
+
+
+def test_active_accounts_never_exceed_the_accounts_they_are_part_of(env, monkeypatch):
+    """Regression: '25 accounts used it' was shown next to '20 accounts in total' because API-only
+    keys were counted as users of the website."""
+    from app.security import create_api_key, record_usage
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    customer = register(env, "customer@acmeshop.com")
+    assert upload(customer).status_code == 200
+    for i in range(3):
+        _, rec = create_api_key(f"Partner {i}")
+        record_usage(int(rec["id"]))
+    d = boss.get("/web/api/owner/summary").json()
+    acc, a30 = d["accounts"], d["activity"]["30d"]
+    assert acc["web"] == 1 and acc["api_only"] == 3
+    assert a30["web_active"] == 1 <= acc["web"] and a30["api_active"] == 3 <= acc["api_only"]
+    assert a30["web_active"] <= d["signups"]["verified"]
+    assert len(d["api_only"]) == 3 and all(x["pages_this_period"] == 1 for x in d["api_only"])
+
+
+def test_test_accounts_are_recognised_and_can_be_marked(env, monkeypatch):
+    import app.owner as owner
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    for email, test in [("boss@ramvora-owner.com", True), ("boss+decline@ramvora-owner.com", True),
+                        ("derwin+chrome@ramvora.io", True), ("delivered+x@resend.dev", True),
+                        ("tester@example.test", True), ("a@example.com", True),
+                        ("jane@gmail.com", False), ("books@acmeshop.com", False), ("x@notramvora.io", False)]:
+        assert owner.looks_like_test(email) is test, email
+
+    boss = register(env, "boss@ramvora-owner.com")
+    register(env, "jane@acmeshop.com")
+    d = boss.get("/web/api/owner/summary").json()
+    jane = [x for x in d["recent"] if x["email"] == "jane@acmeshop.com"][0]
+    assert jane["test"] is False and d["signups"]["total"] == 1
+
+    # Changing a mark needs the page's CSRF token, and only the owner may do it.
+    no_csrf = boss.post("/web/api/owner/test-mark", json={"subject": jane["subject"], "test": True}, headers={"X-CSRF-Token": ""})
+    assert no_csrf.status_code == 403
+    assert boss.post("/web/api/owner/test-mark", json={"subject": jane["subject"], "test": True}).status_code == 200
+    d = boss.get("/web/api/owner/summary").json()
+    assert d["signups"]["total"] == 0 and d["recent"] == []
+    assert boss.post("/web/api/owner/test-mark", json={"subject": jane["subject"], "test": False}).status_code == 200
+    assert boss.get("/web/api/owner/summary").json()["signups"]["total"] == 1
+    assert boss.post("/web/api/owner/test-mark", json={"subject": "account:1; DROP", "test": True}).status_code == 422
+    customer = register(env, "real@acmeshop.com")
+    assert customer.post("/web/api/owner/test-mark", json={"subject": jane["subject"], "test": True}).status_code == 404
+    with _connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM admin_audit_log WHERE action='owner_mark_test'").fetchone()[0] == 2
+
+
+def test_owner_and_test_visits_are_not_counted_as_visitors(env, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    real = register(env, "jane@acmeshop.com")
+    boss.get("/", headers=BROWSER)
+    boss.get("/app", headers=BROWSER)
+    real.get("/pricing", headers=BROWSER)
+    with _connect() as conn:
+        assert [tuple(r) for r in conn.execute("SELECT path, views FROM site_page_views")] == [("/pricing", 1)]
+
+
+def test_near_limit_uses_each_accounts_own_billing_period(env, monkeypatch):
+    from app.security import record_usage
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    register(env, "jane@acmeshop.com")
+    with _connect() as conn:
+        acc = conn.execute("SELECT account_id FROM users WHERE email='jane@acmeshop.com'").fetchone()[0]
+    me = boss.get("/web/api/owner/summary").json()
+    limit = [x for x in me["recent"] if x["email"] == "jane@acmeshop.com"][0]["monthly_limit"]
+    for _ in range(int(limit * 0.8)):
+        record_usage(int(acc))
+    d = boss.get("/web/api/owner/summary").json()
+    jane = [x for x in d["recent"] if x["email"] == "jane@acmeshop.com"][0]
+    assert jane["near_limit"] is True and jane["pages_this_period"] == int(limit * 0.8)
+    assert d["accounts"]["near_limit"] == 1
+
+
+def test_paid_plans_paid_with_stripe_test_cards_are_marked_as_test_payments(env, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_dummy")
+    boss = register(env, "boss@ramvora-owner.com")
+    register(env, "jane@acmeshop.com")
+    register(env, "sam@acmeshop.com")
+    with _connect() as conn:
+        conn.execute("""UPDATE api_keys SET plan='starter', subscription_id='sub_123' WHERE id=
+                        (SELECT account_id FROM users WHERE email='jane@acmeshop.com')""")
+        conn.execute("""UPDATE api_keys SET plan='business' WHERE id=
+                        (SELECT account_id FROM users WHERE email='sam@acmeshop.com')""")
+    d = boss.get("/web/api/owner/summary").json()
+    assert d["payments_mode"] == "test"
+    by = {x["email"]: x["payment"] for x in d["recent"]}
+    assert by["jane@acmeshop.com"] == "test_payment" and by["sam@acmeshop.com"] == "set_by_admin"
+    plans = {p["plan"]: p for p in d["plans"]}
+    assert plans["Starter"]["test_payment"] == 1 and plans["Business"]["set_by_admin"] == 1
 
 
 def test_robots_api_calls_and_files_are_not_counted_and_no_address_is_stored(env, monkeypatch):

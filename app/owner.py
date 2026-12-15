@@ -10,7 +10,11 @@ Visitors are counted on our own server, without cookies or outside trackers:
   same person counts once a day and nobody can be traced back from what is stored.
 Counting must never break a page: every failure here is swallowed.
 
-Everything the summary shows is read-only: it changes no customer data.
+Our own and testing accounts are left out of the numbers (see looks_like_test); the owner
+can mark any account as test or real, and switch tests back in to see everything.
+
+The summary only reads. The one thing the owner can change here is the test mark, which is
+kept in its own table (owner_test_flags) and never touches customer data.
 """
 from __future__ import annotations
 
@@ -89,9 +93,18 @@ def should_count(request: Request, status: int, content_type: str) -> bool:
     return bool(agent) and not _BOT.search(agent)
 
 
+def _skip_signed_in(request: Request) -> bool:
+    try:
+        return signed_in_test_visitor(request)
+    except Exception:  # never block counting on a lookup problem
+        return False
+
+
 def record_page_view(request: Request) -> None:
     """Count one page view. Called after the page was sent; never raises."""
     try:
+        if _skip_signed_in(request):
+            return  # the owner's and test accounts' own visits are not visitors
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         path = request.url.path.rstrip("/") or "/"
         visitor = hashlib.sha256(
@@ -120,20 +133,121 @@ def mask_email(email: str) -> str:
     return (name[:2] + "•" * max(1, min(len(name) - 2, 4)) + "@" + domain) if domain else "•••"
 
 
+# --------------------------------------------------------------------------- test accounts
+# Our own and testing accounts are left out of the numbers (the page has a switch to include them).
+# Automatic: the owner's emails and their "+" aliases, our own @ramvora.io addresses, and the
+# reserved test domains. The owner can mark any account as test / not test on the page.
+_TEST_DOMAINS = ("resend.dev", "example.com", "example.org", "example.net", "ramvora.io")
+_TEST_ENDINGS = (".test", ".example", ".invalid", ".localhost")
+
+
+def looks_like_test(email: str | None) -> bool:
+    email = str(email or "").strip().lower()
+    name, _, domain = email.partition("@")
+    if not domain:
+        return False
+    if email in owner_emails() or f"{name.split('+')[0]}@{domain}" in owner_emails():
+        return True
+    return domain in _TEST_DOMAINS or domain.endswith(tuple("." + d for d in _TEST_DOMAINS)) \
+        or domain.endswith(_TEST_ENDINGS)
+
+
+def _ensure_flags(conn) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS owner_test_flags (
+        subject TEXT PRIMARY KEY, test INTEGER NOT NULL, updated_at TEXT NOT NULL)""")
+
+
+def _flags(conn) -> dict[str, bool]:
+    _ensure_flags(conn)
+    return {r[0]: bool(r[1]) for r in conn.execute("SELECT subject, test FROM owner_test_flags").fetchall()}
+
+
+def set_test_flag(subject: str, test: bool, client_hash: str = "") -> None:
+    """subject is "account:<id>" or "user:<id>" (a sign-up that never confirmed its email)."""
+    if not re.fullmatch(r"(account|user):\d{1,12}", subject):
+        raise ValueError("unknown account")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        _ensure_flags(conn)
+        conn.execute("""INSERT INTO owner_test_flags(subject,test,updated_at) VALUES (?,?,?)
+                        ON CONFLICT(subject) DO UPDATE SET test=excluded.test, updated_at=excluded.updated_at""",
+                     (subject, 1 if test else 0, now))
+        conn.execute("""INSERT INTO admin_audit_log(created_at,actor,action,target,detail,client_hash,success)
+                        VALUES (?,?,?,?,?,?,1)""", (now, "owner", "owner_mark_test", subject, "test" if test else "not test", client_hash))
+
+
+def _test_sets(conn) -> tuple[set[int], set[int], dict[str, bool]]:
+    """(test account ids, test user ids, flags). A manual mark always wins over the automatic rule."""
+    flags = _flags(conn)
+    accounts: set[int] = set()
+    users: set[int] = set()
+    for u in conn.execute("SELECT id, email, account_id FROM users").fetchall():
+        subject = f"account:{u['account_id']}" if u["account_id"] else f"user:{u['id']}"
+        test = flags.get(subject, looks_like_test(u["email"]))
+        if test:
+            users.add(int(u["id"]))
+            if u["account_id"]:
+                accounts.add(int(u["account_id"]))
+    for k in conn.execute("""SELECT id FROM api_keys k WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.account_id=k.id)""").fetchall():
+        if flags.get(f"account:{k['id']}"):
+            accounts.add(int(k["id"]))
+    return accounts, users, flags
+
+
+def signed_in_test_visitor(request: Request) -> bool:
+    """True when the browser is signed in as the owner or a test account: those visits aren't counted.
+    Read-only lookup (does not extend the session)."""
+    raw = request.cookies.get("rv_session", "")
+    if not raw:
+        return False
+    from app.security import hash_key
+    with _connect() as conn:
+        row = conn.execute("""SELECT u.id, u.email, u.account_id FROM sessions s JOIN users u ON u.id=s.user_id
+                              WHERE s.token_hash=? AND s.expires_at>?""",
+                           (hash_key(raw), datetime.now(timezone.utc).isoformat())).fetchone()
+        if not row:
+            return False
+        subject = f"account:{row['account_id']}" if row["account_id"] else f"user:{row['id']}"
+        flags = _flags(conn)
+    return flags.get(subject, looks_like_test(row["email"]))
+
+
+def payments_mode() -> str:
+    key = os.getenv("STRIPE_SECRET_KEY", "")
+    return "test" if key.startswith(("sk_test_", "rk_test_")) else ("live" if key else "off")
+
+
+# --------------------------------------------------------------------------- summary
+
 def _days(now: datetime, n: int) -> list[str]:
     return [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(n - 1, -1, -1)]
 
 
-def summary(now: datetime | None = None) -> dict[str, Any]:
+def summary(now: datetime | None = None, include_tests: bool = False) -> dict[str, Any]:
+    from app.platform import quota_for
+    from app.security import get_account, key_usage
+
     now = now or datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     series_days = _days(now, 30)
     first = series_days[0]
-    since = {n: (now - timedelta(days=n)).isoformat() for n in (1, 7, 30)}
-    pid = default_product().id
+    since = {n: (now - timedelta(days=n)).isoformat() for n in (7, 30)}
+    product = default_product()
+    plan_names = {p.id: p.name for p in product.plans}
+    free_ids = {p.id for p in product.plans if p.is_free}
+    mode = payments_mode()
     with _connect() as conn:
         _ensure(conn)
         _prune(conn, now)
+        test_accounts, test_users, flags = _test_sets(conn)
+        skip_acc = set() if include_tests else test_accounts
+        skip_usr = set() if include_tests else test_users
+
+        def not_in(col: str, ids: set[int]) -> tuple[str, list[int]]:
+            if not ids:
+                return "", []
+            return f" AND {col} NOT IN ({','.join('?' * len(ids))})", sorted(ids)
+
         one = lambda sql, *a: int(conn.execute(sql, a).fetchone()[0] or 0)  # noqa: E731
 
         def per_day(sql: str, *args) -> dict[str, int]:
@@ -141,7 +255,8 @@ def summary(now: datetime | None = None) -> dict[str, Any]:
 
         views = per_day("SELECT day, SUM(views) FROM site_page_views WHERE day>=? GROUP BY day", first)
         visitors = per_day("SELECT day, COUNT(*) FROM site_visitors WHERE day>=? GROUP BY day", first)
-        signups = per_day("SELECT substr(created_at,1,10) d, COUNT(*) FROM users WHERE created_at>=? GROUP BY d", first)
+        uf, ua = not_in("id", skip_usr)
+        signups = per_day(f"SELECT substr(created_at,1,10) d, COUNT(*) FROM users WHERE created_at>=?{uf} GROUP BY d", first, *ua)
 
         def total(series: dict[str, int], n: int) -> int:
             return sum(series.get(d, 0) for d in series_days[-n:])
@@ -153,48 +268,127 @@ def summary(now: datetime | None = None) -> dict[str, Any]:
             "SELECT source, SUM(views) v FROM site_sources WHERE day>=? GROUP BY source ORDER BY v DESC LIMIT 10",
             (first,)).fetchall()]
 
-        users_total = one("SELECT COUNT(*) FROM users")
-        users_verified = one("SELECT COUNT(*) FROM users WHERE email_verified_at IS NOT NULL")
+        users_total = one(f"SELECT COUNT(*) FROM users WHERE 1=1{uf}", *ua)
+        users_verified = one(f"SELECT COUNT(*) FROM users WHERE email_verified_at IS NOT NULL{uf}", *ua)
+
+        # Accounts, split by kind. Website = has a sign-in; API-only = an API key with no sign-in.
+        live_key = "k.active=1 AND k.revoked_at IS NULL"
+        has_user = "EXISTS (SELECT 1 FROM users u WHERE u.account_id=k.id)"
+        accounts = {"web": [], "api": []}
+        for k in conn.execute(f"""SELECT k.id, k.label, k.plan, k.subscription_id, k.key_hint, {has_user} AS web
+                                 FROM api_keys k WHERE {live_key}""").fetchall():
+            if int(k["id"]) in skip_acc:
+                continue
+            accounts["web" if k["web"] else "api"].append(k)
+        ids = {kind: {int(k["id"]) for k in rows} for kind, rows in accounts.items()}
+
+        def used(kind: str, n: int) -> tuple[int, int]:
+            """(accounts that used it, pages read) in the last n days, for one kind of account."""
+            if not ids[kind]:
+                return 0, 0
+            marks = ",".join("?" * len(ids[kind]))
+            row = conn.execute(f"""SELECT COUNT(DISTINCT api_key_id), COUNT(*) FROM api_usage
+                                   WHERE used_at>=? AND api_key_id IN ({marks})""", (since[n], *sorted(ids[kind]))).fetchone()
+            return int(row[0] or 0), int(row[1] or 0)
+
+        df, da = not_in("account_id", skip_acc)
         activity = {}
         for n in (7, 30):
+            web_active, web_pages = used("web", n)
+            api_active, api_pages = used("api", n)
             s = since[n]
             activity[f"{n}d"] = {
-                "pages_read": one("SELECT COUNT(*) FROM api_usage WHERE used_at>=?", s),
-                "active_accounts": one("SELECT COUNT(DISTINCT api_key_id) FROM api_usage WHERE used_at>=?", s),
-                "saved": one("SELECT COUNT(*) FROM invoice_documents WHERE status='done' AND created_at>=?", s),
-                "flagged": one("SELECT COUNT(*) FROM invoice_documents WHERE status='done' AND review_count>0 AND created_at>=?", s),
-                "failed": one("SELECT COUNT(*) FROM invoice_documents WHERE status='failed' AND created_at>=?", s),
-                "statements": one("SELECT COUNT(*) FROM bank_statements WHERE created_at>=?", s),
+                "web_active": web_active, "api_active": api_active,
+                "pages_read": web_pages + api_pages, "web_pages": web_pages, "api_pages": api_pages,
+                "saved": one(f"SELECT COUNT(*) FROM invoice_documents WHERE status='done' AND created_at>=?{df}", s, *da),
+                "flagged": one(f"SELECT COUNT(*) FROM invoice_documents WHERE status='done' AND review_count>0 AND created_at>=?{df}", s, *da),
+                "failed": one(f"SELECT COUNT(*) FROM invoice_documents WHERE status='failed' AND created_at>=?{df}", s, *da),
+                "statements": one(f"SELECT COUNT(*) FROM bank_statements WHERE created_at>=?{df}", s, *da),
             }
 
-        plan_names = {p.id: p.name for p in default_product().plans}
-        plans = [{"plan": plan_names.get(r[0], (r[0] or "custom").title()), "accounts": int(r[1])} for r in conn.execute(
-            """SELECT k.plan, COUNT(*) FROM api_keys k WHERE k.active=1 AND k.revoked_at IS NULL
-               AND EXISTS (SELECT 1 FROM users u WHERE u.account_id=k.id) GROUP BY k.plan ORDER BY COUNT(*) DESC""").fetchall()]
-        api_only = one("""SELECT COUNT(*) FROM api_keys k WHERE k.active=1 AND k.revoked_at IS NULL
-                          AND NOT EXISTS (SELECT 1 FROM users u WHERE u.account_id=k.id)""")
+        def paid_kind(k) -> str | None:
+            if (k["plan"] or "free") in free_ids:
+                return None
+            if not k["subscription_id"]:
+                return "set_by_admin"
+            if mode == "test" or str(k["key_hint"] or "").startswith("iia_test_"):
+                return "test_payment"
+            return "paid"
 
-        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-        recent = []
-        for r in conn.execute(
-                """SELECT u.email, u.created_at, u.email_verified_at, k.plan, k.monthly_limit, k.id AS kid,
-                          (SELECT COUNT(*) FROM api_usage a WHERE a.api_key_id=k.id AND a.used_at>=?) AS pages,
-                          (SELECT COUNT(*) FROM invoice_documents d WHERE d.account_id=k.id AND d.status='done') AS docs,
-                          (SELECT MAX(a.used_at) FROM api_usage a WHERE a.api_key_id=k.id) AS last_used
-                   FROM users u LEFT JOIN api_keys k ON k.id=u.account_id
-                   ORDER BY u.created_at DESC LIMIT 25""", (month_start,)).fetchall():
-            limit = int(r["monthly_limit"] or 0)
-            recent.append({
-                "email": r["email"], "email_masked": mask_email(r["email"]), "signed_up": r["created_at"],
-                "verified": bool(r["email_verified_at"]),
-                "plan": plan_names.get(r["plan"], (r["plan"] or "—").title()) if r["kid"] else "—",
-                "pages_this_month": int(r["pages"] or 0), "monthly_limit": limit, "saved": int(r["docs"] or 0),
-                "last_active": r["last_used"],
-                "near_limit": bool(limit) and int(r["pages"] or 0) >= 0.8 * limit,
-            })
+        plan_rows: dict[str, dict[str, int]] = {}
+        for k in accounts["web"]:
+            name = plan_names.get(k["plan"], (k["plan"] or "custom").title())
+            row = plan_rows.setdefault(name, {"accounts": 0, "test_payment": 0, "set_by_admin": 0})
+            row["accounts"] += 1
+            kind = paid_kind(k)
+            if kind in ("test_payment", "set_by_admin"):
+                row[kind] += 1
+        plans = sorted(({"plan": n, **v} for n, v in plan_rows.items()), key=lambda r: -r["accounts"])
+
+        recent_rows = conn.execute(
+            """SELECT u.id AS uid, u.email, u.created_at, u.email_verified_at, k.id AS kid, k.plan, k.subscription_id, k.key_hint,
+                      (SELECT COUNT(*) FROM invoice_documents d WHERE d.account_id=k.id AND d.status='done') AS docs,
+                      (SELECT MAX(a.used_at) FROM api_usage a WHERE a.api_key_id=k.id) AS last_used
+               FROM users u LEFT JOIN api_keys k ON k.id=u.account_id
+               ORDER BY u.created_at DESC LIMIT 40""").fetchall()
+        api_rows = conn.execute(
+            f"""SELECT k.id AS kid, k.label, k.plan, k.subscription_id, k.key_hint, k.created_at,
+                       (SELECT MAX(a.used_at) FROM api_usage a WHERE a.api_key_id=k.id) AS last_used
+                FROM api_keys k WHERE {live_key} AND NOT {has_user} ORDER BY k.created_at DESC LIMIT 40""").fetchall()
+
+    # Usage this billing period, counted the same way the customer's own page counts it
+    # (each account's own reset date, not the calendar month).
+    def period_usage(account_id: int) -> dict[str, int]:
+        acc = get_account(account_id)
+        if not acc:
+            return {"used": 0, "monthly_limit": 0}
+        u = key_usage(account_id, quota_for(acc, product.id), product.id)
+        return {"used": int(u.get("used", 0)), "monthly_limit": int(u.get("monthly_limit", 0))}
+
+    near_limit = 0
+    for kind in ("web", "api"):
+        for account_id in ids[kind]:
+            u = period_usage(account_id)
+            if u["monthly_limit"] and u["used"] >= 0.8 * u["monthly_limit"]:
+                near_limit += 1
+
+    def plan_label(k) -> str:
+        return plan_names.get(k["plan"], (k["plan"] or "—").title())
+
+    recent = []
+    for r in recent_rows:
+        subject = f"account:{r['kid']}" if r["kid"] else f"user:{r['uid']}"
+        is_test = (int(r["kid"]) in test_accounts) if r["kid"] else (int(r["uid"]) in test_users)
+        if is_test and not include_tests:
+            continue
+        u = period_usage(int(r["kid"])) if r["kid"] else {"used": 0, "monthly_limit": 0}
+        recent.append({
+            "subject": subject, "email": r["email"], "email_masked": mask_email(r["email"]),
+            "signed_up": r["created_at"], "verified": bool(r["email_verified_at"]),
+            "plan": plan_label(r) if r["kid"] else "—", "payment": paid_kind(r) if r["kid"] else None,
+            "pages_this_period": u["used"], "monthly_limit": u["monthly_limit"], "saved": int(r["docs"] or 0),
+            "last_active": r["last_used"], "test": is_test, "test_marked": subject in flags,
+            "near_limit": bool(u["monthly_limit"]) and u["used"] >= 0.8 * u["monthly_limit"],
+        })
+        if len(recent) >= 25:
+            break
+
+    api_only = []
+    for r in api_rows:
+        is_test = int(r["kid"]) in test_accounts
+        if is_test and not include_tests:
+            continue
+        u = period_usage(int(r["kid"]))
+        api_only.append({
+            "subject": f"account:{r['kid']}", "label": r["label"], "created": r["created_at"], "plan": plan_label(r),
+            "payment": paid_kind(r), "pages_this_period": u["used"], "monthly_limit": u["monthly_limit"],
+            "last_active": r["last_used"], "test": is_test,
+        })
 
     return {
-        "generated_at": now.isoformat(), "today": today, "product": pid,
+        "generated_at": now.isoformat(), "today": today, "include_tests": include_tests,
+        "payments_mode": mode,
+        "tests_left_out": {"accounts": len(test_accounts), "sign_ups": len(test_users)} if not include_tests else None,
         "visitors": {
             "today": {"views": views.get(today, 0), "visitors": visitors.get(today, 0)},
             "7d": {"views": total(views, 7), "visitors": total(visitors, 7)},
@@ -207,7 +401,9 @@ def summary(now: datetime | None = None) -> dict[str, Any]:
             "total": users_total, "verified": users_verified,
             "series": [{"day": d, "signups": signups.get(d, 0)} for d in series_days],
         },
+        "accounts": {"web": len(ids["web"]), "api_only": len(ids["api"]), "near_limit": near_limit},
         "activity": activity,
-        "plans": plans, "api_only_accounts": api_only,
+        "plans": plans,
         "recent": recent,
+        "api_only": api_only,
     }

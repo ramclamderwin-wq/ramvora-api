@@ -281,12 +281,31 @@ def _is_owner(me: WebSession) -> bool:
 
 
 @router.get("/owner/summary")
-def owner_summary(me: WebSession = Depends(current)) -> dict[str, Any]:
+def owner_summary(include_tests: bool = Query(default=False), me: WebSession = Depends(current)) -> dict[str, Any]:
     """Website numbers for the owner only (OWNER_EMAILS). Everyone else gets "not found"."""
     from app import owner
     if not _is_owner(me):
         raise ApiError(404, "not_found", "Not found.")
-    return owner.summary()
+    return owner.summary(include_tests=include_tests)
+
+
+class TestMarkBody(BaseModel):
+    subject: str = Field(min_length=6, max_length=40)
+    test: bool
+
+
+@router.post("/owner/test-mark")
+def owner_test_mark(body: TestMarkBody, request: Request, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """The owner marks an account as a test account (left out of the numbers) or as a real one."""
+    from app import owner
+    from app.net import client_fingerprint
+    if not _is_owner(me):
+        raise ApiError(404, "not_found", "Not found.")
+    try:
+        owner.set_test_flag(body.subject, body.test, client_fingerprint(request))
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    return {"subject": body.subject, "test": body.test}
 
 
 def _chosen_currency(code: str) -> str | None:

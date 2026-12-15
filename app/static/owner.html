@@ -32,6 +32,8 @@ th{font-size:12px;color:var(--steel);font-weight:650;text-transform:uppercase;le
 button.reveal{background:none;border:0;padding:0;font:inherit;color:var(--accent-ink);cursor:pointer;text-decoration:underline dotted}
 .row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .btn{font:inherit;font-size:14px;font-weight:600;border-radius:10px;padding:8px 14px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+.btn.small{padding:5px 10px;font-size:12.5px}.switch{display:flex;gap:8px;align-items:center;font-weight:600;color:var(--ink);font-size:14.5px}
+.switch input{width:18px;height:18px}.note p{margin:6px 0 0}tr.is-test td{color:var(--steel)}
 .msg{padding:14px 16px;border-radius:12px;background:var(--warn-bg);color:#6B4100}
 .list{display:grid;gap:6px}.list .it{display:flex;justify-content:space-between;gap:10px;font-size:14px}
 .list .it span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -83,10 +85,47 @@ function list(items, label, value, nameOf) {
     h("div", {class: "hbar"}, Object.assign(h("span", {}), {style: `width:${Math.round(i[value] / max * 100)}%`})))));
 }
 
+let CSRF = "", INCLUDE_TESTS = false;
+try { INCLUDE_TESTS = localStorage.getItem("rv-owner-tests") === "1"; } catch (e) {}
+const PAY = {test_payment: "test payment", set_by_admin: "set by admin", paid: "paid"};
+
+function testButton(r) {
+  const b = h("button", {class: "btn small", type: "button", title: r.test ? "Count this account in the numbers" : "Leave this account out of the numbers"},
+    r.test ? "Not a test" : "Mark as test");
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try {
+      const res = await fetch("/web/api/owner/test-mark", {method: "POST", credentials: "same-origin",
+        headers: {"content-type": "application/json", "x-csrf-token": CSRF}, body: JSON.stringify({subject: r.subject, test: !r.test})});
+      if (!res.ok) throw new Error();
+      await load();
+    } catch (e) { b.disabled = false; b.textContent = "Try again"; }
+  });
+  return b;
+}
+
+function usageCell(r) {
+  return h("td", {class: "n"}, fmt(r.pages_this_period) + (r.monthly_limit ? " / " + fmt(r.monthly_limit) : ""),
+    r.near_limit ? " " : null, r.near_limit ? h("span", {class: "badge warn"}, "near limit") : null);
+}
+
+function planCell(r) {
+  return h("td", {}, r.plan, r.payment && r.payment !== "paid" ? " " : null,
+    r.payment && r.payment !== "paid" ? h("span", {class: "badge grey"}, PAY[r.payment]) : null);
+}
+
 function render(d) {
-  const v = d.visitors, s = d.signups, a7 = d.activity["7d"], a30 = d.activity["30d"];
+  const v = d.visitors, s = d.signups, a7 = d.activity["7d"], a30 = d.activity["30d"], acc = d.accounts;
   $("when").textContent = "Updated " + when(d.generated_at) + " · times in your time zone, days in UTC";
+  const switchBox = h("label", {class: "switch"}, h("input", {type: "checkbox", id: "tests"}), " Include test accounts");
+  switchBox.querySelector("input").checked = d.include_tests;
+  switchBox.querySelector("input").addEventListener("change", e => { INCLUDE_TESTS = e.target.checked; try { localStorage.setItem("rv-owner-tests", INCLUDE_TESTS ? "1" : "0"); } catch (_) {} load(); });
+  const notes = [];
+  if (d.tests_left_out) notes.push(`Left out as tests: ${fmt(d.tests_left_out.accounts)} account(s) and ${fmt(d.tests_left_out.sign_ups)} sign-up(s): yours, @ramvora.io addresses, test email domains and any you marked. Your own visits while signed in aren't counted as visitors.`);
+  else notes.push("Showing everything, test accounts included.");
+  if (d.payments_mode === "test") notes.push("Stripe is in test mode: paid plans here were paid with test cards, not real money.");
   const out = [
+    h("div", {class: "card note"}, switchBox, notes.map(n => h("p", {class: "muted"}, n))),
     h("section", {}, h("h2", {}, "Visitors"),
       h("div", {class: "grid g4"},
         metric(v.today.visitors, "Visitors today", fmt(v.today.views) + " page views"),
@@ -105,35 +144,51 @@ function render(d) {
       h("div", {class: "card"}, h("h2", {}, "Where visitors came from (30 days)"),
         list(v.sources, "source", "views", x => x === "direct" ? "Typed the address / bookmark / app" : x),
         h("p", {class: "muted"}, "Tip: add ?ref=facebook (or reddit, linkedin…) to links you post, and each one shows up here by name."))),
-    h("section", {}, h("h2", {}, "Accounts and use"),
+    h("section", {}, h("h2", {}, "Website accounts"),
       h("div", {class: "grid g4"},
-        metric(s.total, "Accounts in total", fmt(s.verified) + " confirmed their email"),
-        metric(a30.active_accounts, "Accounts that used it (30 days)", fmt(a7.active_accounts) + " in the last 7 days"),
-        metric(a30.pages_read, "Pages read (30 days)", fmt(a7.pages_read) + " in the last 7 days"),
+        metric(s.total, "Sign-ups in total", fmt(s.verified) + " confirmed their email"),
+        metric(a30.web_active, "Used it in the last 30 days", "of " + fmt(acc.web) + " accounts · " + fmt(a7.web_active) + " in the last 7 days"),
+        metric(a30.web_pages, "Pages read on the website (30 days)", fmt(a7.web_pages) + " in the last 7 days"),
         metric(a30.saved, "Invoices & receipts saved (30 days)", fmt(a30.flagged) + " flagged to check · " + fmt(a30.statements) + " bank statements"))),
+    h("section", {}, h("h2", {}, "API-only accounts"),
+      h("div", {class: "grid g4"},
+        metric(acc.api_only, "API-only accounts", "an API key, no website sign-in"),
+        metric(a30.api_active, "Used it in the last 30 days", "of " + fmt(acc.api_only) + " · " + fmt(a7.api_active) + " in the last 7 days"),
+        metric(a30.api_pages, "Pages read through the API (30 days)", fmt(a7.api_pages) + " in the last 7 days"),
+        metric(a30.pages_read, "All pages read (30 days)", "website and API together"))),
     h("div", {class: "grid g2"},
-      h("div", {class: "card"}, h("h2", {}, "Plans"),
-        d.plans.length ? h("div", {class: "list"}, d.plans.map(p => h("div", {class: "it"}, h("span", {}, p.plan), h("span", {}, fmt(p.accounts) + (p.accounts === 1 ? " account" : " accounts")))))
-          : h("p", {class: "muted"}, "No accounts yet."),
-        d.api_only_accounts ? h("p", {class: "muted"}, fmt(d.api_only_accounts) + " more use the API only (no website login).") : null),
+      h("div", {class: "card"}, h("h2", {}, "Plans (website accounts)"),
+        d.plans.length ? h("div", {class: "list"}, d.plans.map(p => h("div", {class: "it"},
+          h("span", {}, p.plan, p.test_payment ? h("span", {class: "muted"}, ` · ${fmt(p.test_payment)} test payment`) : null,
+            p.set_by_admin ? h("span", {class: "muted"}, ` · ${fmt(p.set_by_admin)} set by admin`) : null),
+          h("span", {}, fmt(p.accounts) + (p.accounts === 1 ? " account" : " accounts")))))
+          : h("p", {class: "muted"}, "No accounts yet.")),
       h("div", {class: "card"}, h("h2", {}, "Problems (30 days)"),
         h("div", {class: "list"},
           h("div", {class: "it"}, h("span", {}, "Uploads that failed"), h("span", {class: "badge " + (a30.failed ? "bad" : "ok")}, fmt(a30.failed))),
           h("div", {class: "it"}, h("span", {}, "Results flagged for a person to check"), h("span", {class: "badge " + (a30.flagged ? "warn" : "ok")}, fmt(a30.flagged))),
-          h("div", {class: "it"}, h("span", {}, "Accounts near their monthly limit"), h("span", {class: "badge " + (d.recent.some(r => r.near_limit) ? "warn" : "ok")}, fmt(d.recent.filter(r => r.near_limit).length)))))),
+          h("div", {class: "it"}, h("span", {}, "Accounts at 80% or more of their monthly pages"), h("span", {class: "badge " + (acc.near_limit ? "warn" : "ok")}, fmt(acc.near_limit)))),
+        h("p", {class: "muted"}, "Monthly pages are counted from each account's own reset date, the same as on their Account page."))),
     h("div", {class: "card"}, h("h2", {}, "Newest sign-ups"),
-      h("p", {class: "muted"}, "Emails are partly hidden. Click one to show it in full."),
+      h("p", {class: "muted"}, "Emails are partly hidden. Click one to show it in full. \"Mark as test\" leaves an account out of every number above."),
       d.recent.length ? h("div", {class: "wrap"}, h("table", {},
-        h("thead", {}, h("tr", {}, ["Email", "Signed up", "Email confirmed", "Plan", "Pages this month", "Saved", "Last active"].map((t, i) => h("th", {class: i >= 4 && i <= 5 ? "n" : null}, t)))),
+        h("thead", {}, h("tr", {}, ["Email", "Signed up", "Confirmed", "Plan", "Pages this period", "Saved", "Last active", ""].map((t, i) => h("th", {class: i === 4 || i === 5 ? "n" : null}, t)))),
         h("tbody", {}, d.recent.map(r => {
           const b = h("button", {class: "reveal", type: "button", title: "Show the full email"}, r.email_masked);
           b.addEventListener("click", () => { b.textContent = b.textContent === r.email_masked ? r.email : r.email_masked; });
-          return h("tr", {}, h("td", {}, b), h("td", {}, when(r.signed_up)),
+          return h("tr", {class: r.test ? "is-test" : null}, h("td", {}, b, r.test ? " " : null, r.test ? h("span", {class: "badge grey"}, "test") : null),
+            h("td", {}, when(r.signed_up)),
             h("td", {}, h("span", {class: "badge " + (r.verified ? "ok" : "grey")}, r.verified ? "Yes" : "Not yet")),
-            h("td", {}, r.plan), h("td", {class: "n"}, fmt(r.pages_this_month) + (r.monthly_limit ? " / " + fmt(r.monthly_limit) : ""), r.near_limit ? " " : null, r.near_limit ? h("span", {class: "badge warn"}, "near limit") : null),
-            h("td", {class: "n"}, fmt(r.saved)), h("td", {}, when(r.last_active)));
+            planCell(r), usageCell(r), h("td", {class: "n"}, fmt(r.saved)), h("td", {}, when(r.last_active)), h("td", {}, testButton(r)));
         })))) : h("p", {class: "muted"}, "No sign-ups yet.")),
-    h("p", {class: "muted"}, "How visitors are counted: only on RAMVORA's own server, with no cookies and no outside tracker. Robots and search engines are left out. A visitor counts once a day, so \"visitors in 7 days\" adds up each day's visitors. Counting started when this page was added."),
+    h("div", {class: "card"}, h("h2", {}, "API-only accounts"),
+      d.api_only.length ? h("div", {class: "wrap"}, h("table", {},
+        h("thead", {}, h("tr", {}, ["Name", "Created", "Plan", "Pages this period", "Last active", ""].map((t, i) => h("th", {class: i === 3 ? "n" : null}, t)))),
+        h("tbody", {}, d.api_only.map(r => h("tr", {class: r.test ? "is-test" : null},
+          h("td", {}, r.label || "—", r.test ? " " : null, r.test ? h("span", {class: "badge grey"}, "test") : null),
+          h("td", {}, when(r.created)), planCell(r), usageCell(r), h("td", {}, when(r.last_active)), h("td", {}, testButton(r)))))))
+        : h("p", {class: "muted"}, d.include_tests ? "None." : "None, apart from ones marked as tests.")),
+    h("p", {class: "muted"}, "How visitors are counted: only on RAMVORA's own server, with no cookies and no outside tracker. Robots and search engines are left out, and so are your own visits while signed in. A visitor counts once a day, so \"visitors in 7 days\" adds up each day's visitors. Counting started on Dec 15, 2026."),
   ];
   $("out").replaceChildren(...out);
 }
@@ -141,7 +196,8 @@ function render(d) {
 async function load() {
   $("refresh").disabled = true;
   try {
-    const r = await fetch("/web/api/owner/summary", {credentials: "same-origin", cache: "no-store"});
+    if (!CSRF) { const me = await fetch("/web/api/me", {credentials: "same-origin", cache: "no-store"}); if (me.status === 401) { location.href = "/login"; return; } if (me.ok) CSRF = (await me.json()).csrf; }
+    const r = await fetch("/web/api/owner/summary" + (INCLUDE_TESTS ? "?include_tests=true" : ""), {credentials: "same-origin", cache: "no-store"});
     if (r.status === 401) { location.href = "/login"; return; }
     if (!r.ok) { $("when").textContent = ""; $("out").replaceChildren(h("div", {class: "msg"}, r.status === 404 ? "This page is only for the site owner." : "Couldn't load the numbers. Try Refresh in a minute.")); return; }
     render(await r.json());
