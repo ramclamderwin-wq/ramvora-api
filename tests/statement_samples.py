@@ -475,6 +475,8 @@ def layout_sections() -> tuple[bytes, dict]:
         c.drawString(40, y, desc.split("#")[1]); c.drawString(80, y, "^"); c.drawString(380, y, f"{day[5:7]}/{day[8:10]}")
         c.drawRightString(570, y, "$" + _money(amt)); y -= 13
     c.drawString(90, y, "Total Checks Paid"); c.drawRightString(570, y, "$" + _money(total(ROWS_S_CHECKS, 2))); y -= 22
+    # Stray small numbers on the title's line, as the tester's March statement has (regression).
+    c.drawString(560, y, "2 6 5")
     y = head("ATM & DEBIT CARD WITHDRAWALS", y)
     for n, (day, desc, amt, _) in enumerate(ROWS_S_CARD):
         y = row(day, desc, amt, y, first=n == 0)

@@ -155,9 +155,22 @@ _SECTION_OUT = re.compile(r"^(checks?\s+paid|cheques?\s+paid|checks?|withdrawals
 _SECTION_NOISE = re.compile(r"\*?\s*(start|end)\s*\*|\(?\s*continued\s*\)?|:$", re.I)
 
 
+_MARKER = re.compile(r"^\*\s*start\s*\*\s*(.+)$", re.I)
+
+
 def _section_of(text: str) -> str | None:
     """'in' / 'out' when the line is a section title of a sectioned statement, else None."""
+    # Some banks print a hidden marker where each section starts ("*start*atmdebitwithdrawal").
+    marker = _MARKER.match(text.strip())
+    if marker:
+        word = re.sub(r"[^a-z]", "", marker.group(1).lower())
+        if re.search(r"withdraw|checkspaid|debit|fee|charge", word):
+            return "out"
+        if re.search(r"deposit|addition|credit", word):
+            return "in"
     norm = re.sub(r"\s+", " ", _SECTION_NOISE.sub(" ", text)).strip(" *-–:")
+    # Small stray numbers printed on the title's line ("ATM & DEBIT CARD WITHDRAWALS  2 6 5").
+    norm = re.sub(r"(\s+\d{1,3})+$", "", norm)
     if not norm or len(norm) > 48:
         return None
     if _SECTION_IN.match(norm):

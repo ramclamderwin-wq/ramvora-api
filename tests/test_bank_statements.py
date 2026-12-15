@@ -300,5 +300,9 @@ def test_section_titles_are_recognised_but_sentences_are_not():
                        ("CHECKS PAID", "out"), ("ATM & DEBIT CARD WITHDRAWALS", "out"),
                        ("ELECTRONIC WITHDRAWALS", "out"), ("Fees", "out"), ("Other Withdrawals", "out"),
                        ("Add to your register balance any deposits or other credits", None),
-                       ("Total Deposits and Additions", None), ("Account Summary", None)]:
+                       ("Total Deposits and Additions", None), ("Account Summary", None),
+                       # Regression (tester's March statement): stray numbers on the title line, hidden markers.
+                       ("ATM & DEBIT CARD WITHDRAWALS 2 6 5", "out"), ("*start*atmdebitwithdrawal", "out"),
+                       ("*start*electronicwithdrawal", "out"), ("*start*deposits and additions", "in"),
+                       ("*end*atmdebit withdrawal", None), ("Total ATM & Debit Card Withdrawals 2 6 5", None)]:
         assert bs._section_of(text) == want, text
