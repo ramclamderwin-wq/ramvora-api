@@ -446,6 +446,11 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
                 last_row = None
                 continue
             if rd and amounts and not _NOT_A_ROW.search(text):
+                # A sectioned statement has one Amount column and no running balance: the amount is the
+                # last one on the line, and an amount before it belongs to the description
+                # ("Overdraft Fee For A $1,932.56 Item ... $34.00": the fee is 34.00).
+                if section and not cols.known() and len(amounts) > 1:
+                    amounts = amounts[-1:]
                 # Description: words after the date and before the first amount.
                 desc, left, right, desc_words = description(words[len(rd.text.split()):amounts[0][0]], cols)
                 if not desc and len(on_line) >= 2 and _only_dates_and_amounts(words):

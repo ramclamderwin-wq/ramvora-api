@@ -287,6 +287,10 @@ def test_sectioned_statement_reads_deposits_as_money_in():
     assert st["check"]["balance_matches"] is True and st["flagged_count"] == 0
     assert st["opening_balance"] == "2006.74" and st["closing_balance"] == key["closing"]
     assert any(t["description"].startswith("Check #1043") for t in st["transactions"])
+    # Regression (tester's July statement): the fee is 34.00, not the $1,932.56 item it names.
+    od = [t for t in st["transactions"] if t["description"].startswith("Overdraft Fee")]
+    assert [t["money_out"] for t in od] == ["34.00", "34.00"]
+    assert "$1,932.56" in od[0]["description"]
     assert (st["period_start"], st["period_end"]) == key["period"]
 
 

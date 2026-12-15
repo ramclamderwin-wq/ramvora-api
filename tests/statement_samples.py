@@ -416,7 +416,10 @@ ROWS_S_CARD = [("2024-01-03", "Card Purchase 01/02 Corner Hardware Anytown", "46
                ("2024-01-09", "Card Purchase 01/08 Sunny Cafe Anytown", "12.75", None)]
 ROWS_S_ELEC = [("2024-01-10", "Zelle Payment To Example Landlord", "1400.00", None),
                ("2024-01-22", "Online Transfer To Sav Account", "300.00", None)]
-ROWS_S_FEES = [("2024-01-31", "Monthly Service Fee", "12.00", None)]
+# Overdraft fees name the amount of the item that caused them: that amount is description, not the fee.
+ROWS_S_FEES = [("2024-01-23", "Overdraft Fee For A $1,932.56 Item - Details: Orig CO Name:Example Lender", "34.00", None),
+               ("2024-01-23", "Overdraft Fee For A $65.69 Item - Details: Orig CO Name:Example Shop", "34.00", None),
+               ("2024-01-31", "Monthly Service Fee", "12.00", None)]
 
 
 def layout_sections() -> tuple[bytes, dict]:
