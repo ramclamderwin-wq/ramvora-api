@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -371,11 +372,19 @@ def _web_result(text: str) -> dict[str, Any]:
     if found:
         result["bill_to"] = found     # used if the customer says this is an invoice they sent
     result["line_item_issues"] = [i for i in (ci.get("issues") or []) if str(i.get("field", "")).startswith("line_items")]
-    from app.receipts import is_receipt
+    from app.receipts import is_receipt, receipt_items
     if is_receipt(text):
         # A till receipt has no quantity/price table header; saying so is noise, not something to check.
         result["line_item_issues"] = [i for i in result["line_item_issues"]
                                       if not str(i.get("message", "")).startswith("No line-item table header")]
+        if not result["line_items"]:
+            # Read the receipt's own item lines ("2x margarita  $24.72") instead.
+            f = result.get("fields") or {}
+            items, issues = receipt_items(text, f.get("subtotal"), f.get("total"), f.get("tax"), f.get("tip"))
+            if items:
+                result["line_items"] = items
+                result["line_items_total"] = f"{sum(Decimal(i['line_total']) for i in items):.2f}"
+                result["line_item_issues"] = issues
     if result["line_item_issues"] or any(item.get("fields_needing_review") for item in result["line_items"]):
         result["fields_needing_review"] = sorted(set(result.get("fields_needing_review") or []) | {"line_items"})
     return result

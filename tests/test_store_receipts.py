@@ -282,3 +282,46 @@ def test_scanned_pages_get_enough_reading_time_on_the_live_server():
         assert name not in os.environ
     assert main.OCR_SECONDS_PER_EXTRA_PAGE >= 35
     assert main.OCR_REQUEST_BUDGET_SECONDS + 10 * main.OCR_SECONDS_PER_EXTRA_PAGE <= main.OCR_MAX_REQUEST_BUDGET_SECONDS
+
+
+# Owner report 2026-12-15: receipts showed no item lines. Till receipts have no table header, so
+# their own item lines are read: name, optional quantity, price, checked against the subtotal.
+_DINER = ("Corner Diner\n100 Example Ave\nSpringfield, FL 33000\nServer: Ann   Check #12\nTable 4   Guest count: 2\n"
+          "12/05/2026 9:30 AM\n2 Coffee   $6.56\n1 Veggie Bowl\n$14.99\n2x margarita   $24.72\n"
+          "2 x shot   514.42\nSubtotal   $60.69\nTax   $4.25\nTotal   $64.94\nVISA CARDHOLDER\nThank you for visiting\n")
+
+
+def test_receipt_item_lines_are_read_and_add_up():
+    from app.web import _web_result
+    r = _web_result(_DINER)
+    items = [(i["quantity"], i["description"], i["unit_price"], i["line_total"]) for i in r["line_items"]]
+    assert items == [("2", "Coffee", "3.28", "6.56"), ("1", "Veggie Bowl", "14.99", "14.99"),
+                     ("2", "margarita", "12.36", "24.72"), ("2", "shot", "7.21", "14.42")]
+    assert r["line_items_total"] == "60.69"
+    # "$14.42" read as "514.42" is corrected only because that makes the items add up, and said so.
+    assert any("514.42" in i["message"] for i in r["line_item_issues"])
+
+
+def test_receipt_items_that_do_not_add_up_are_marked_for_checking():
+    from app.web import _web_result
+    r = _web_result(_DINER.replace("$14.99", "$19.99").replace("514.42", "$14.42"))
+    assert len(r["line_items"]) == 4 and all(i["fields_needing_review"] == ["line_total"] for i in r["line_items"])
+    assert "line_items" in r["fields_needing_review"]
+    assert "add up to 65.69 but the subtotal is 60.69" in r["line_item_issues"][0]["message"]
+
+
+def test_receipt_with_only_scraps_readable_shows_no_items():
+    from app.web import _web_result
+    faded = _DINER.replace("2 Coffee   $6.56\n1 Veggie Bowl\n$14.99\n2x margarita   $24.72\n", "")
+    faded = faded.replace("2 x shot   514.42\n", "a RY asp Nk 4.99\n")
+    r = _web_result(faded)
+    assert r["line_items"] == [] and r["line_item_issues"] == []
+
+
+def test_walmart_style_items_drop_barcodes_and_tax_letters():
+    from app.receipts import receipt_items
+    text = ("Big Box Supercenter\nSpringfield, FL 33000\nGV MILK 078742351870 F   3.49 N\n"
+            "BREAD 007225003712 F   2.99 N\nSUBTOTAL   6.48\nTAX1 7.000 %   0.45\nTOTAL   6.93\nDEBIT TEND   6.93\n")
+    items, issues = receipt_items(text, "6.48", "6.93", "0.45")
+    assert [(i["description"], i["line_total"]) for i in items] == [("GV MILK", "3.49"), ("BREAD", "2.99")]
+    assert issues == [] and all(i["fields_needing_review"] == [] for i in items)

@@ -402,3 +402,116 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
                     if sub + a + extra == total or sub + a == total:
                         fix.tax = str(a)
                         return
+
+
+# --------------------------------------------------------------------------- receipt item lines
+# Till receipts have no table header ("Description  Qty  Price"), so the invoice table reader finds
+# nothing on them. Here an item is a line above the Subtotal/Total that ends with a price:
+# "fajita a la plancha   $22.66", "2x margarita   $24.72", "REFRIGERANT 080319027790   12.97 X".
+_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2}\b)?\s*[|\]]?\s*$")
+_ONLY_PRICE = re.compile(r"^\W{0,3}\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2})?\s*[|\]]?\s*$")
+# The items end at the first Subtotal / Total / Tax / payment line, wherever OCR put stray marks.
+_ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total|\bbalance\b|\bamount\s+due|\btotal\b|"
+                        r"(?<![A-Za-z])[a-z]?ota[l\]1](?![a-z])|^\W{0,6}(?:\w{1,2}\W{1,6})?ta[xy]\d?\b|\btend\b|"
+                        r"^\W{0,6}(?:\w{1,2}\W{1,6})?(?:debit|credit|visa|cash)\b", re.I)
+# Lines above the items that also end in a number but are not things bought.
+_NOT_ITEM = re.compile(r"\b(?:cashier|server|table|guest|check\s*#|ref\b|ref#|auth|order\s*#|ticket|terminal|"
+                       r"transaction|trans\b|station|register|lane|store\s*#|tel\b|phone|change|tend|cash\s*back|"
+                       r"tip\b|gratuity|discount\s+total|savings|you\s+saved|points|balance|regular\s+price|reg\.?\s+price|"
+                       r"return\s+value|was\s+\$?\d)", re.I)
+_DATE_LIKE = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}")
+_QTY_FIRST = re.compile(r"^(\d{1,2})\s*(x\s*|@\s*|\s)(?=[A-Za-z*])", re.I)
+_BARCODE = re.compile(r"\s\d{8,14}\b")
+
+
+def _to_dec(value: str | None) -> Decimal | None:
+    try:
+        return Decimal(str(value)) if value not in (None, "") else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _clean_description(text: str) -> str:
+    text = re.sub(r"^[^A-Za-z0-9*]+", "", text)                 # margin marks: "™ ", "| ", ": "
+    text = re.sub(r"^(?:[A-Za-z]{1,2}|\d)\s+(?=\d{1,2}\s*x\s)", "", text, flags=re.I)   # "™ 2x" read as "m 2x"
+    text = re.sub(r"^[A-Za-z]\s+(?=\S{2,})", "", text)          # one stray letter from the margin: "a IGERANT"
+    text = _BARCODE.sub(" ", text)
+    text = re.sub(r"(?:\s+(?:[A-Z]|[=|]))+\s*$", "", text)        # Walmart tax letters "F", "X", "N" and stray marks
+    return re.sub(r"\s{2,}", " ", text).strip(" -|:*=")
+
+
+def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax: str | None = None,
+                  tip: str | None = None) -> tuple[list[dict], list[dict]]:
+    """(items, issues) in the same shape as the invoice table reader. Items are kept only when at
+    least one was found; they are marked for checking unless they add up to the subtotal."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    stop = next((i for i, ln in enumerate(lines) if _ITEM_STOP.search(ln)), None)
+    if not stop:
+        return [], []
+    rows: list[tuple[str, Decimal]] = []
+    pending = ""                                                   # a name whose price is on the next line
+    for ln in lines[:stop]:
+        only = _ONLY_PRICE.match(ln)
+        if only and pending:
+            rows.append((pending, Decimal(f"{only.group(1)}.{only.group(2)}")))
+            pending = ""
+            continue
+        m = _ITEM_PRICE.search(ln)
+        name = _clean_description(ln[:m.start()]) if m else ""
+        if m and len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(name):
+            rows.append((name, Decimal(f"{m.group(1)}.{m.group(2)}")))
+            pending = ""
+        elif not m and re.match(r"^\W{0,3}\d{1,2}\s+[A-Za-z]", ln) and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(ln):
+            pending = _clean_description(ln)                       # "1 Veggie Tater Tot Bowl" / "$14.99"
+        else:
+            pending = ""
+    if not rows:
+        return [], []
+
+    expected = _to_dec(subtotal)
+    if expected is None and _to_dec(total) is not None:
+        expected = _to_dec(total) - (_to_dec(tax) or Decimal(0)) - (_to_dec(tip) or Decimal(0))
+    amounts = [a for _, a in rows]
+    misread: set[int] = set()
+    if expected is not None and abs(sum(amounts) - expected) > Decimal("0.02"):
+        # "$14.42" read as "514.42": the dollar sign became a digit. Fix it only when that makes it add up.
+        for i, a in enumerate(amounts):
+            s = f"{a:.2f}"
+            if s[0] in "589" and len(s) >= 6:            # "$" read as 5, 8 or 9
+                fixed = Decimal(s[1:])
+                if abs(sum(amounts) - a + fixed - expected) <= Decimal("0.05"):
+                    amounts[i] = fixed
+                    misread.add(i)
+                    break
+    # Worked out from total - tax (no subtotal was read): allow a few cents of rounding.
+    slack = Decimal("0.02") if _to_dec(subtotal) is not None else Decimal("0.05")
+    adds_up = expected is not None and abs(sum(amounts) - expected) <= slack
+    if not adds_up and (expected is None or sum(amounts) < expected / 2):
+        # Only scraps were read (a faded or crumpled receipt): showing them would mislead.
+        return [], []
+
+    items: list[dict] = []
+    for i, ((name, _), amount) in enumerate(zip(rows, amounts), start=1):
+        qty = None
+        q = _QTY_FIRST.match(name)
+        # "2x margarita" / "4 Michelob": a quantity. A bare number above 9 is part of the name
+        # ("12 Eggs with Meat" is OCR for "1 2 Eggs with Meat").
+        if q and (1 <= int(q.group(1)) <= 9 or (q.group(2).strip() and int(q.group(1)) <= 50)):
+            qty, name = q.group(1), name[q.end():].strip()
+        unit = (amount / int(qty)).quantize(Decimal("0.01")) if qty else amount
+        review = [] if adds_up else ["line_total"]
+        if (i - 1) in misread:
+            review.append("line_total")
+        items.append({"line_no": i, "description": name, "quantity": qty or "1",
+                      "unit_price": f"{unit:.2f}", "line_total": f"{amount:.2f}",
+                      "fields_needing_review": sorted(set(review))})
+    issues: list[dict] = []
+    if not adds_up:
+        msg = (f"The item lines add up to {sum(amounts):.2f} but the subtotal is {expected:.2f}: some items may be "
+               "missing or misread." if expected is not None else
+               "The item lines could not be checked against a subtotal.")
+        issues.append({"severity": "warning", "field": "line_items", "message": msg})
+    for i in sorted(misread):
+        issues.append({"severity": "warning", "field": f"line_items[{i + 1}]",
+                       "message": f"The price was read as {rows[i][1]:.2f}; {amounts[i]:.2f} makes the items add up."})
+    return items, issues
