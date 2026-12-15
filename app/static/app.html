@@ -668,14 +668,19 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
   if (all) all.addEventListener("change", () => { boxes.forEach(([b, id]) => { b.checked = all.checked; all.checked ? sel.add(id) : sel.delete(id); }); onSel(); });
   const rows = items.map(d => {
     let box = null;
-    if (selectable && d.status === "done") { box = h("input", {type: "checkbox", "aria-label": "Select " + (d.supplier_name || d.filename)}); box.addEventListener("change", () => { box.checked ? sel.add(d.id) : sel.delete(d.id); onSel(); }); boxes.push([box, d.id]); }
+    // Failed rows can be selected too, so they can be moved or deleted (exports skip them).
+    if (selectable && (d.status === "done" || d.status === "failed")) { box = h("input", {type: "checkbox", "aria-label": "Select " + (d.supplier_name || d.filename)}); box.addEventListener("change", () => { box.checked ? sel.add(d.id) : sel.delete(d.id); onSel(); }); boxes.push([box, d.id]); }
     const title = d.supplier_name || d.filename || "Invoice";
     return h("tr", {},
       selectable ? h("td", {}, box) : null,
       h("td", {}, d.status === "done" ? h("a", {class: "rowlink", href: "#invoice/" + d.id}, title) : h("span", {}, title), h("div", {class: "muted small"}, d.filename || ""),
         d.direction === "sent" ? h("div", {class: "small"}, h("span", {class: "badge info"}, "Sent"), " ", d.customer_name ? "To " + d.customer_name : h("span", {class: "muted"}, "Customer not found")) : null,
         d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
-        d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null),
+        d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null,
+        d.status === "failed" ? h("button", {class: "btn danger small", style: "margin-top:6px", onclick: async () => {
+          if (!confirmBox(`Delete this failed upload (${d.filename || "file"})? Nothing was read from it, so nothing else is lost.`)) return;
+          try { await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); refreshHere(); }
+          catch (e) { toast(e.message); } }}, "Delete") : null),
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
       h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d)),

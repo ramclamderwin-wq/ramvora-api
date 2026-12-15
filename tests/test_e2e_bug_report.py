@@ -472,3 +472,21 @@ def test_statement_upload_page_matches_the_invoice_upload_page():
     assert html.count('h("h2", {}, "What you get")') == 2 and html.count('h("h2", {}, "Always review")') == 2
     # The top button follows the section: statements pages upload statements.
     assert 'id="top-upload"' in html and '"Upload bank statements" : "Upload invoices & receipts"' in html
+
+
+def test_failed_uploads_can_be_selected_and_deleted():
+    """Owner report 2026-12-15: failed rows had no tick box and could not be opened, so they could not be deleted."""
+    html = open("app/static/app.html").read()
+    assert 'if (selectable && (d.status === "done" || d.status === "failed")) { box' in html
+    assert 'Delete this failed upload' in html
+
+
+def test_a_failed_upload_can_be_deleted(env):
+    from PIL import Image
+    c = register(env)
+    blank = io.BytesIO(); Image.new("L", (800, 1000), 255).save(blank, "PNG")
+    assert c.post("/web/api/invoices", files={"file": ("blank.png", blank.getvalue(), "image/png")}).status_code == 422
+    failed = c.get("/web/api/invoices", params={"status": "failed"}).json()["items"]
+    assert [d["filename"] for d in failed] == ["blank.png"]
+    assert c.post("/web/api/invoices/delete", json={"ids": [failed[0]["id"]]}).json()["deleted"] == 1
+    assert c.get("/web/api/invoices", params={"status": "failed"}).json()["items"] == []
