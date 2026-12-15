@@ -405,86 +405,127 @@ function dropzone(compact) {
   return h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker(), uploadCurrencyPicker(), uploadDirectionPicker()), zone, sample, input, queue);
 }
 
+// One file at a time for the whole page, whichever button or drop added it: a file picked while
+// another is being read waits its turn here instead of being sent and refused.
+let UPLOAD_CHAIN = Promise.resolve();
+const WAIT_AGAIN = /still being processed|busy reading other files/i;
+const pause = ms => new Promise(r => setTimeout(r, ms));
+async function waitUntilFree(status, meter, prog) {
+  for (let i = 0; i < 400; i++) {             // about 20 minutes at most, then send anyway
+    let busy = false; try { busy = (await api("/web/api/uploads/busy")).busy; } catch (e) {}
+    if (!busy) return;
+    status.textContent = "Waiting its turn"; meter.classList.remove("hidden"); meter.classList.add("busy"); prog.classList.remove("hidden");
+    prog.textContent = "Another file from your account is still being read (maybe in another tab). This one starts right after it. Nothing is charged while it waits.";
+    await pause(3000);
+  }
+}
 async function process(files, queue) {
   if (!files.length) return;
+  // Folder, currency and type are taken when the files are picked: choosing another folder for
+  // the next files does not move these.
+  const opts = {folder: UPLOAD_FOLDER, currency: UPLOAD_CURRENCY, direction: UPLOAD_DIRECTION};
   for (const file of files) {
-    const status = h("span", {class: "badge info"}, "Waiting"), sp = h("span", {class: "spin hidden"});
+    const status = h("span", {class: "badge info"}, "Waiting its turn"), sp = h("span", {class: "spin hidden"});
     const item = h("div", {class: "qitem"}, sp, h("span", {class: "name"}, file.name),
-      UPLOAD_FOLDER ? h("span", {class: "muted small"}, "→ " + folderName(UPLOAD_FOLDER)) : null, status,
+      opts.folder ? h("span", {class: "muted small"}, "→ " + folderName(opts.folder)) : null, status,
       h("div", {class: "meter hidden", style: "flex-basis:100%"}, h("span", {style: "width:0%"})),
-      h("span", {class: "muted small hidden prog", style: "flex-basis:100%"}));
+      h("span", {class: "muted small prog", style: "flex-basis:100%"}, "Starts as soon as the file before it is done. Nothing is charged while it waits."));
     queue.prepend(item);
   }
   const items = [...queue.children].slice(0, files.length).reverse();
   // On a phone the list sits below the drop box: bring it into view so the progress bar is seen.
   try { items[0].scrollIntoView({behavior: "smooth", block: "center"}); } catch (e) {}
-  for (let i = 0; i < files.length; i++) {
-    const item = items[i], status = item.querySelector(".badge"), sp = item.querySelector(".spin");
-    status.className = "badge info"; status.textContent = "Processing"; sp.classList.remove("hidden");
-    const meter = item.querySelector(".meter"), prog = item.querySelector(".prog");
-    const pid = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join("");
-    const fd = new FormData(); fd.append("file", files[i]); fd.append("progress_id", pid);
-    if (UPLOAD_FOLDER) fd.append("folder_id", UPLOAD_FOLDER);
-    if (UPLOAD_CURRENCY) fd.append("currency", UPLOAD_CURRENCY);
-    if (UPLOAD_DIRECTION) fd.append("direction", UPLOAD_DIRECTION);
-    const isPdf = /\.pdf$/i.test(files[i].name);
-    if (files[i].size > BIG_FILE_MAX) {
-      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
-      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, `This file is ${size(files[i].size)}. Files can be up to 200 MB: split it and try again.`));
-      continue;
-    }
-    if (!isPdf && files[i].size > SMALL_FILE_MAX) {
-      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
-      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
-      continue;
-    }
-    // The blue bar: upload first, then the server says which page it is reading ("page 3 of 11").
-    meter.classList.remove("hidden");
-    const bar = pct => { meter.classList.remove("busy"); meter.firstChild.style.width = pct + "%"; };
-    let started = 0, polling = null, stopped = false;  // stopped: a check still on its way must not undo "Done"
-    const poll = async () => {
-      let p = {}; try { p = await api("/web/api/progress/" + pid); } catch (e) {}
-      if (stopped) return;
-      const secs = Math.round((Date.now() - started) / 1000);
-      prog.classList.remove("hidden");
-      if (p.stage === "waiting") { status.textContent = "Waiting its turn"; meter.classList.add("busy"); prog.textContent = "Another file is being read first. It starts in a moment."; }
-      else if (p.total > 1) {
-        const left = p.done ? Math.round((secs / p.done) * (p.total - p.done)) : null;
-        status.textContent = p.done >= p.total ? "Finishing up" : `Reading page ${p.done + 1} of ${p.total}`; bar(Math.max(3, Math.round(100 * p.done / p.total)));
-        prog.textContent = `${p.done} of ${p.total} pages read` + (left != null ? (left < 60 ? " · under a minute left" : ` · about ${Math.round(left / 60)} min left`) : "") + " · you can keep using the site in another tab";
-      } else { status.textContent = "Reading"; meter.classList.add("busy"); prog.textContent = `Reading… ${secs} s`; }
-      polling = setTimeout(poll, 1500);
-    };
-    try {
-      const doc = await apiUpload(isPdf && files[i].size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices", fd,
-        pct => { if (pct < 100) { status.textContent = `Uploading ${pct}%`; bar(pct); }
-                 else if (!started) { started = Date.now(); status.textContent = "Reading"; meter.classList.add("busy"); polling = setTimeout(poll, 800); } });
-      stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
-      sp.classList.add("hidden");
-      if (doc.job) {
-        // Too big to read while you wait: it is read in the background (see "Large files" below).
-        // This line is not updated later, so it only says what stays true; progress is in the card.
-        status.className = "badge info"; status.textContent = `Sent to be read in the background · ${fmt(doc.job.pages_total)} pages`;
-        item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Follow its progress under \"Large files\" below. Invoices appear in your history as they are found; we'll email you when it's done."));
-        refreshJobs();
-      } else if (doc.bundle && doc.bundle.length > 1) {
-        // Several invoices in one file: one saved result per invoice.
-        status.className = "badge warn"; status.textContent = `Done · ${doc.bundle.length} invoices found in this file`;
-        doc.bundle.forEach(b => item.append(b.status === "done"
-          ? h("a", {class: "btn light small", href: "#invoice/" + b.id}, `${pagesLabel(b)}: ${b.supplier_name || b.invoice_number || "View"}`)
-          : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
-      } else {
-        status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
-        item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
-      }
-    } catch (err) {
-      stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
-      sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
-      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
-      if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); break; }
-    }
-  }
+  const batch = {quota: false};
+  const turns = items.map((item, i) => (UPLOAD_CHAIN = UPLOAD_CHAIN.then(() => uploadOne(files[i], item, opts, batch)).catch(() => {})));
+  await Promise.all(turns);
   await loadMe();
+}
+async function uploadOne(file, item, opts, batch) {
+  const status = item.querySelector(".badge"), sp = item.querySelector(".spin");
+  const meter = item.querySelector(".meter"), prog = item.querySelector(".prog");
+  if (batch.quota) {
+    status.className = "badge bad"; status.textContent = "Not sent";
+    item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Your monthly page limit was reached by an earlier file. Nothing was charged for this one."));
+    return;
+  }
+  sp.classList.remove("hidden"); prog.classList.add("hidden");
+  const pid = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join("");
+  const fd = new FormData(); fd.append("file", file); fd.append("progress_id", pid);
+  if (opts.folder) fd.append("folder_id", opts.folder);
+  if (opts.currency) fd.append("currency", opts.currency);
+  if (opts.direction) fd.append("direction", opts.direction);
+  const isPdf = /\.pdf$/i.test(file.name);
+  if (file.size > BIG_FILE_MAX) {
+    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+    item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, `This file is ${size(file.size)}. Files can be up to 200 MB: split it and try again.`));
+    return;
+  }
+  if (!isPdf && file.size > SMALL_FILE_MAX) {
+    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+    item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
+    return;
+  }
+  // The blue bar: upload first, then the server says which page it is reading ("page 3 of 11").
+  meter.classList.remove("hidden");
+  const bar = pct => { meter.classList.remove("busy"); meter.firstChild.style.width = pct + "%"; };
+  let started = 0, polling = null, stopped = false;  // stopped: a check still on its way must not undo "Done"
+  const poll = async () => {
+    let p = {}; try { p = await api("/web/api/progress/" + pid); } catch (e) {}
+    if (stopped) return;
+    const secs = Math.round((Date.now() - started) / 1000);
+    prog.classList.remove("hidden");
+    if (p.stage === "waiting") { status.textContent = "Waiting its turn"; meter.classList.add("busy"); prog.textContent = "Another file is being read first. It starts in a moment."; }
+    else if (p.total > 1) {
+      const left = p.done ? Math.round((secs / p.done) * (p.total - p.done)) : null;
+      status.textContent = p.done >= p.total ? "Finishing up" : `Reading page ${p.done + 1} of ${p.total}`; bar(Math.max(3, Math.round(100 * p.done / p.total)));
+      prog.textContent = `${p.done} of ${p.total} pages read` + (left != null ? (left < 60 ? " · under a minute left" : ` · about ${Math.round(left / 60)} min left`) : "") + " · you can keep using the site in another tab";
+    } else { status.textContent = "Reading"; meter.classList.add("busy"); prog.textContent = `Reading… ${secs} s`; }
+    polling = setTimeout(poll, 1500);
+  };
+  const path = isPdf && file.size > SMALL_FILE_MAX ? "/web/api/jobs" : "/web/api/invoices";
+  try {
+    let doc;
+    for (let tries = 0; ; tries++) {
+      if (path === "/web/api/invoices") await waitUntilFree(status, meter, prog);
+      stopped = false; started = 0;
+      try {
+        doc = await apiUpload(path, fd,
+          pct => { if (pct < 100) { status.textContent = `Uploading ${pct}%`; bar(pct); }
+                   else if (!started) { started = Date.now(); status.textContent = "Reading"; meter.classList.add("busy"); polling = setTimeout(poll, 800); } });
+        break;
+      } catch (err) {
+        // Refused only because another file is being read: nothing was charged, so wait and send again.
+        if (!(err.status === 429 || err.status === 503) || !WAIT_AGAIN.test(err.message) || tries >= 60) throw err;
+        stopped = true; clearTimeout(polling);
+        status.textContent = "Waiting its turn"; meter.classList.add("busy"); prog.classList.remove("hidden");
+        prog.textContent = "Another file from your account is still being read. This one starts right after it. Nothing is charged while it waits.";
+        await pause(10000);
+      }
+    }
+    stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
+    sp.classList.add("hidden");
+    if (doc.job) {
+      // Too big to read while you wait: it is read in the background (see "Large files" below).
+      // This line is not updated later, so it only says what stays true; progress is in the card.
+      status.className = "badge info"; status.textContent = `Sent to be read in the background · ${fmt(doc.job.pages_total)} pages`;
+      item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Follow its progress under \"Large files\" below. Invoices appear in your history as they are found; we'll email you when it's done."));
+      refreshJobs();
+    } else if (doc.bundle && doc.bundle.length > 1) {
+      // Several invoices in one file: one saved result per invoice.
+      status.className = "badge warn"; status.textContent = `Done · ${doc.bundle.length} invoices found in this file`;
+      doc.bundle.forEach(b => item.append(b.status === "done"
+        ? h("a", {class: "btn light small", href: "#invoice/" + b.id}, `${pagesLabel(b)}: ${b.supplier_name || b.invoice_number || "View"}`)
+        : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
+    } else {
+      status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
+      item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
+    }
+  } catch (err) {
+    stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
+    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
+    item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
+    if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); batch.quota = true; }
+  }
 }
 
 const SMALL_FILE_MAX = 25 * 1024 * 1024, BIG_FILE_MAX = 200 * 1024 * 1024;

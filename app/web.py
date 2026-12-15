@@ -393,6 +393,14 @@ def upload_progress(progress_id: str, me: WebSession = Depends(current)) -> dict
     return {k: p[k] for k in ("stage", "done", "total") if k in p}
 
 
+@router.get("/uploads/busy")
+def uploads_busy(me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Is a file from this account being read right now (this tab or another)? The page waits
+    for "busy": false before sending the next file, instead of sending it to be refused."""
+    from app import main as core
+    return {"busy": core._FILE_JOBS_BY_KEY.get(int(me.account["id"]), 0) >= core.MAX_FILE_JOBS_PER_KEY}
+
+
 @router.post("/invoices")
 async def upload_invoice(file: UploadFile = File(...), folder_id: str = Form("", max_length=64),
                          currency: str = Form("", max_length=8), direction: str = Form("", max_length=16),

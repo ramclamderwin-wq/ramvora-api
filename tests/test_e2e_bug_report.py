@@ -531,10 +531,39 @@ def test_app_shows_a_progress_bar_and_a_short_large_files_list():
     assert "Reading page ${p.done + 1} of ${p.total}" in html and '"Finishing up"' in html
     # A progress check still on its way when the upload ends must not turn "Done" back into "Reading"
     # (seen in a browser check: the row said "Reading… 120 s" after the file had finished).
-    assert "if (stopped) return;" in html and html.count("stopped = true; clearTimeout(polling)") == 2
+    assert "if (stopped) return;" in html and html.count("stopped = true; clearTimeout(polling)") == 3
     # On a phone the row sits under the drop box: it is scrolled into view so the bar is seen.
     assert 'items[0].scrollIntoView({behavior: "smooth", block: "center"})' in html
     assert ".meter.busy span" in html                                   # moving bar while the total is unknown
     assert "Date.now() - Date.parse(j.finished_at) < 10 * 60 * 1000" in html   # finished files leave the list
     assert '"Hide")' in html
     assert '.top .long{display:none}.top .short{display:inline}' in html        # phone header fits
+
+
+# Owner report 2026-12-15 (phone screenshot): a second file picked while the first was still being
+# read failed with "Another file from this account is still being processed". The page now queues
+# every upload one after another and asks /uploads/busy before sending, so it waits instead.
+def test_the_page_can_ask_whether_a_file_is_being_read(env, monkeypatch):
+    from app import main as core
+    c = register(env)
+    assert c.get("/web/api/uploads/busy").json() == {"busy": False}
+    monkeypatch.setattr(core, "MAX_FILE_JOBS_PER_KEY", 0)       # as if a file were being read now
+    assert c.get("/web/api/uploads/busy").json() == {"busy": True}
+    refused = upload(c)
+    assert refused.status_code == 429
+    # The page recognises this refusal and sends the file again later instead of failing it.
+    import re
+    html = (ROOT / "app/static/app.html").read_text()
+    pattern = re.search(r"const WAIT_AGAIN = /(.+?)/i;", html).group(1)
+    assert re.search(pattern, refused.text, re.I)
+
+
+def test_uploads_wait_their_turn_instead_of_failing():
+    html = (ROOT / "app/static/app.html").read_text()
+    assert "UPLOAD_CHAIN = UPLOAD_CHAIN.then(() => uploadOne(files[i], item, opts, batch))" in html
+    assert 'await waitUntilFree(status, meter, prog);' in html and '"/web/api/uploads/busy"' in html
+    assert "(err.status === 429 || err.status === 503) || !WAIT_AGAIN.test(err.message)" in html
+    # Folder, currency and type are fixed when the files are picked, not when their turn comes.
+    assert "const opts = {folder: UPLOAD_FOLDER, currency: UPLOAD_CURRENCY, direction: UPLOAD_DIRECTION};" in html
+    assert 'if (opts.folder) fd.append("folder_id", opts.folder);' in html
+    assert "Starts as soon as the file before it is done." in html

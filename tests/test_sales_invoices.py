@@ -171,7 +171,7 @@ def test_old_database_gets_the_new_column(tmp_path, monkeypatch):
 def test_upload_page_and_invoice_page_offer_the_choice():
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
     assert 'h("option", {value: ""}, "Bills I received (expenses)")' in html            # default first
-    assert '"Invoices I sent (sales to my customers)"' in html and 'fd.append("direction", UPLOAD_DIRECTION)' in html
+    assert '"Invoices I sent (sales to my customers)"' in html and 'if (opts.direction) fd.append("direction", opts.direction);' in html
     assert "/direction`" in html and '"Customer"' in html and '"Invoices I sent (sales)"' in html
 
 
