@@ -322,6 +322,28 @@ def _strip_tax_marks(text: str) -> str:
     return _BAR_BETWEEN_AMOUNTS.sub("   ", text)   # a column rule read as "|" between rate and amount
 
 
+# Online order invoices: "3 of: Wireless Mouse, Black   $44.67" (the price is per item).
+_ORDER_LINE = re.compile(r"^(\d{1,4})\s+of\s*:\s*(.+?)\s+\$?\s?(\d{1,3}(?:,\d{3})*\.\d{2})$", re.I)
+
+
+def _order_lines(lines: list[str], currency: str | None, expected_total: Decimal | None) -> list[dict[str, Any]]:
+    """Items of an online order, kept only when they add up to the item subtotal printed."""
+    items = []
+    for line in lines:
+        m = _ORDER_LINE.match(line)
+        if not m:
+            continue
+        qty = Decimal(m.group(1))
+        unit = Decimal(m.group(3).replace(",", ""))
+        items.append({"description": m.group(2).strip(), "sku": None, "hs_code_as_printed": None,
+                      "quantity": format(qty.normalize(), "f"), "unit_of_measure": None,
+                      "unit_price": f"{unit:.2f}", "line_total": f"{qty * unit:.2f}", "currency": currency,
+                      "country_of_origin": None, "fields_needing_review": []})
+    if not items or expected_total is None or sum(Decimal(i["line_total"]) for i in items) != expected_total:
+        return []
+    return items
+
+
 def extract_line_items(text: str, currency: str | None = None, expected_total: Decimal | None = None
                        ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Rows of the line-item table. Without a readable column header (a scan that lost the header
@@ -331,6 +353,10 @@ def extract_line_items(text: str, currency: str | None = None, expected_total: D
     issues: list[dict[str, str]] = []
     header_index = _find_table_header(lines)
     headerless = header_index is None
+    if headerless:
+        ordered = _order_lines(lines, currency, expected_total)
+        if ordered:
+            return ordered, issues
     if headerless and expected_total is None:
         issues.append({"severity": "warning", "field": "line_items",
                        "message": "No line-item table header (quantity and price/amount columns) was found."})

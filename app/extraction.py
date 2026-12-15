@@ -36,7 +36,8 @@ _CURRENCY_SYMBOLS = {"BZ$": "BZD", "$": None, "€": "EUR", "£": "GBP"}
 # Numeric tokens are intentionally strict: malformed OCR such as 1O5.00
 # must fail as a whole rather than silently becoming 1.00.
 _AMOUNT_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9.,])(?:BZ\$\s*|(?:" + _CODES + r")\s*|N\$\s*|US\$\s*|R\s?(?=[(-]?\d)|K\s?(?=[(-]?\d)|[$€£]\s*)?"
+    # "-$242.49" / "($242.49)": a credit memo's minus or bracket printed before the dollar sign.
+    r"(?<![A-Za-z0-9.,])(?:[-(](?=[$€£]))?(?:BZ\$\s*|(?:" + _CODES + r")\s*|N\$\s*|US\$\s*|R\s?(?=[(-]?\d)|K\s?(?=[(-]?\d)|[$€£]\s*)?"
     # Groups: 1,234 / 1.234 / 1 234 / 1'234 (Swiss) / 1,23,456 (Indian lakh)
     r"\(?-?(?:\d{1,3}(?:[,. '\u2019]\d{3})+|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:[,.]\d{1,2})?-?\)?"
     r"(?![A-Za-z0-9%])(?!(?:[.,]\d))",
@@ -77,6 +78,9 @@ def _normalise_amount(value: str | None) -> str | None:
     original = value.strip()
     negative = original.startswith("(") and original.endswith(")")
     value = original.strip("()").strip()
+    if re.match(r"^-\s*[$€£]", value):       # "-$242.49"
+        negative = True
+        value = value[1:].lstrip()
     # SAP and many ERPs print credits with a trailing minus: "50.00-" is -50.00.
     if value.endswith("-") and not value.startswith("-"):
         negative = True
@@ -151,7 +155,7 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
     # This prevents "Total Tax" and "Tax ID" from being mistaken for
     # monetary labels just because they begin with "Total" or "Tax".
     label_re = re.compile(
-        rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:[:.]?\s*\((?:[^\n)]*%|[\d.,:\s]{{1,8}})\))?\s*(?:[:;?#\-]\s*|\s+)"
+        rf"^\s*(?:{labels})(?![A-Za-z0-9])\s*(?:[:.]?\s*\((?:[^\n)]*%|[\d.,:\s]{{1,8}})\))?\s*(?:(?:[:;?#]|-(?![\d$€£(]))\s*|\s+)"
         rf"(?=(?:BZ\$|{_CODES})\s*(?:N\$|US\$|R|K|[$€£])?\s*[(+-]?\d|(?:N\$\s?|US\$\s?|R\s?|K\s?)[(-]?\d|[(€£$-]|\d)"
         rf"((?:.*?))\s*$", re.I
     )
@@ -451,7 +455,8 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
     """Return (iso_date, label_found, guessed). Labels may sit in any column of a line."""
     hint, strong = _order_hint(text)
     found_label = False
-    for line in text.splitlines():
+    all_lines = text.splitlines()
+    for line_no, line in enumerate(all_lines):
         segs = re.split(r"\s{3,}", line.strip())
         for idx, seg in enumerate(segs):
             m = _DATE_LABEL.match(seg)
@@ -460,6 +465,12 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
             value = seg[m.end():]
             if not value.strip(" :#-.") and idx + 1 < len(segs):
                 value = segs[idx + 1]          # "Date :   03/14/2024": the value is in the next column
+            elif not value.strip(" :#-.") and line_no + 1 < len(all_lines):
+                # "Billed to     Date of issue" over "Riverside Group     Oct 19, 2025": the value is
+                # under the label, in the same column of the next line.
+                below = re.split(r"\s{3,}", all_lines[line_no + 1].strip())
+                if len(below) == len(segs):
+                    value = below[idx]
             token = _DATE_TOKEN.search(value)
             if not token:
                 continue
@@ -474,6 +485,15 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
             iso, guessed = _resolve_numeric(raw, seg_hint, text, strong)
             if iso or guessed:
                 return iso, True, guessed
+    # Online orders print only the order date ("Order Placed: October 19, 2025"); used when no
+    # invoice date is printed at all.
+    if not found_label:
+        m = re.search(r"^\s*(?:order\s+placed|order\s+date|date\s+ordered)\s*[:#\-.]?\s*(.+)$", text, re.I | re.M)
+        token = _DATE_TOKEN.search(m.group(1)) if m else None
+        if token:
+            iso = _normalise_date_strict(token.group(1))
+            if iso:
+                return iso, True, False
     return None, found_label, False
 
 
@@ -497,7 +517,7 @@ _SUPPLIER_LABEL = re.compile(
     r"vendedor|proveedor|exportador|emisor|remitente)\s*[:\-]\s*(.+)$", re.I
 )
 _PARTY_LABEL = re.compile(
-    r"^\s*(?:buyer|importer|consignee|bill\s+to|sold\s+to|ship\s+to|customer|notify|"
+    r"^\s*(?:buyer|importer|consignee|bill(?:ed)?\s+to|sold\s+to|ship\s+to|customer|notify|"
     r"comprador|importador|consignatario|cliente)\b", re.I
 )
 
@@ -623,9 +643,15 @@ def _looks_like_address_or_contact(seg: str) -> bool:
 _NAME_JOINERS = {"and", "of", "de", "the", "du", "des", "la", "le", "y", "et", "und", "for", "&", "van", "von", "da", "di"}
 
 
+# One capitalised word ending in .com ("Cartwell.com"): a brand, not a web address line.
+_BRAND_DOMAIN = re.compile(r"^[A-Z][A-Za-z0-9-]{2,30}\.com$")
+
+
 def _looks_like_a_name(cand: str) -> bool:
     """A company or person name: capitalised words, no digits or codes, no web/e-mail text,
     not a fragment ('EN Y', 'DO At'), not form labels ('BILL_TO'), not OCR noise ('YA 4 ¡PJ')."""
+    if _BRAND_DOMAIN.match(cand):
+        return True       # "Cartwell.com": an online shop's brand, written as its web address
     if re.search(r"_|@|www\.?|\.(?:com|org|net|io|co)\b|\b(?:ID|GSTIN|VAT|TIN|EIN|ABN)\b", cand, re.I):
         return False
     if not _plausible_text(cand):
@@ -658,7 +684,8 @@ def _looks_like_a_name(cand: str) -> bool:
 def _plausible_text(cand: str) -> bool:
     """Never web/e-mail text, ID codes or OCR noise, and at least one real word of 3+ letters
     before any company ending - even when the candidate ends like a company."""
-    if re.search(r"@|www\.?|\.(?:com|org|net|io)\b|\b(?:ID|GSTIN)\b|\d{3,}[-/]\d", cand, re.I):
+    if re.search(r"@|www\.?|\.(?:com|org|net|io)\b|\b(?:ID|GSTIN)\b|\d{3,}[-/]\d", cand, re.I) \
+            and not _BRAND_DOMAIN.match(cand):
         return False
     # address pieces ("... Apt. 384", "Springfield, MD 2... US") and a cut-off title ("COMMERCIAL INV")
     if re.search(r"\b(?:apt|suite|unit|ste)\.?\s*\d|,\s*[A-Z]{2}\b[^,]*\bUS$|\bINV\b", cand):
@@ -672,8 +699,10 @@ def _plausible_text(cand: str) -> bool:
 
 def _supplier_raw(lines: list[str]) -> str | None:
     # 1. An explicitly labelled supplier ("Seller: X", "Vendedor: X") wins, label removed.
-    for line in lines[:15]:
+    for index, line in enumerate(lines[:15]):
         labelled = _SUPPLIER_LABEL.match(line)
+        if labelled and re.match(r"\s*sold\s+by", line, re.I) and index and re.match(r"\s*\d+\s+of\s*:", lines[index - 1]):
+            continue    # online order: "2 of: Mouse" / "Sold by: X" names one item's seller, not the shop
         if labelled:
             value = _segments(labelled.group(1))[0] if _segments(labelled.group(1)) else ""
             # Two-column layouts OCR as "Seller: Client:"; the value is a label, not a name.
@@ -715,7 +744,8 @@ def _supplier_raw(lines: list[str]) -> str | None:
                     break
 
     # 3. Score every remaining segment near the top: the letterhead company name wins.
-    domains = {re.sub(r"[^a-z0-9]", "", d.lower()) for d in re.findall(r"[\w.+-]+@([\w-]+)\.", "\n".join(lines[:30]))}
+    # OCR often puts a space beside the "@" ("office @clearwater.example").
+    domains = {re.sub(r"[^a-z0-9]", "", d.lower()) for d in re.findall(r"[\w.+-]+ ?@ ?([\w-]+)\.", "\n".join(lines[:30]))}
     best: tuple[float, str] | None = None
     first_seen = False
     for i, line in enumerate(lines[:25]):
@@ -959,6 +989,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     invoice_number = credit_number or _first_match([
         r"\b(?:(?:tax\s+)?invoice\s*" + _no + r"|inv\s*" + _no + r"|factura\s*(?:" + _no + r"|n[uú]mero)|"
         r"n[uú]mero\s+de\s+factura|rechnungs(?:nummer|nr\.?)|facture\s*" + _no + r"|document\s*" + _no + r")" + _value,
+    ], text) or _first_match([
+        # Online orders print no invoice number: "Final Details for Order #112-3456789-0123456".
+        r"\border\s*(?:#|number|no\.?)\s*:?\s*((?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})",
     ], text)
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
@@ -974,10 +1007,14 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     def _amount(labels: str) -> str | None:
         return _label_amount(text, labels) or _label_amount(segment_text, labels)
 
-    subtotal = _amount(r"(?:sub[\s_\-]*total|sous[\s_\-]*total|zwischensumme|net\s+(?:amount|total))")
+    subtotal = _amount(r"(?:sub[\s_\-]*total|sous[\s_\-]*total|zwischensumme|net\s+(?:amount|total)|"
+                       # US shops and online orders: "MERCHANDISE SUBTOTAL", "Merchandise Total", "Item(s) Subtotal"
+                       r"merchandise\s+(?:sub[\s_\-]*)?total|items?\s*(?:\(s\))?\s+sub[\s_\-]*total)")
     # Prefer a plain tax line; fall back to "Total Tax"/"Total VAT" only when no
     # plain line exists. (The total label never matches "Total Tax".)
-    tax = _amount(TAX_LABELS) or _amount(r"(?:total\s+(?:tax|vat|gst|iva|tva|mwst|ust|btw)|(?:tax|vat|gst)\s+total)")
+    tax = _amount(TAX_LABELS) or _amount(r"(?:total\s+(?:tax|vat|gst|iva|tva|mwst|ust|btw)|(?:tax|vat|gst)\s+total)") \
+        or _amount(r"estimated\s+(?:sales\s+)?tax(?:\s+to\s+be\s+collected)?") \
+        or _amount(r"(?:state|county|city|local|municipal)\s+(?:sales\s+)?tax")      # "State Sales Tax 4%  $9.57"
     discount = _amount(r"(?:less\s+discount|discount|descuento|rebate)")
     shipping = _label_amount(
         text, r"(?:shipping(?:\s+(?:and|&)\s+handling)?|freight|delivery(?:\s+charge)?|handling|env[ií]o|flete)"

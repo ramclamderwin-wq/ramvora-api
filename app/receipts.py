@@ -23,7 +23,12 @@ _RECEIPT_WORDS = re.compile(
     r"contactless|cardholder|pin\s+verified|entry\s+method|approval\s+code|application\s+(?:id|label)|"
     r"card\s+reader|aid\s*:?\s*a0{4}|us\s+debit|cash\s*back|items?\s+sold|guest\s+count|server\s*:|"
     r"check\s*#|table\s*(?:\d|#|$)|surcharge|suggested\s+tip|tip\s+amount|thank\s+you\s+for\s+(?:shopping|visiting)|"
-    r"take-?out|transaction\s+type|tend\b|tender\b|survey\b)", re.I)
+    r"take-?out|transaction\s+type|tend\b|tender\b|survey\b|"
+    # Supermarket and big-box tills (grocery test layouts, 2026-12-15).
+    r"store\s+card|card\s+savings|you\s+saved|total\s+savings|coupons?\b|ebt\b|snap\b|bottle\s+deposit|"
+    r"\b(?:tc|st|op|te|tr)#|change\s+\$?\d|number\s+of\s+items|member\s+\d{6,}|"
+    # Hardware and other shops: "SALE Receipt # 123", "RETURN POLICY", "DEBIT  152.92".
+    r"sale\s+receipt|return\s+policy|returns?\s+with(?:in)?\b|(?:^|\n)\W*(?:debit|charge)\s+\$?\d)", re.I)
 
 # Chains seen on US fuel/truck-stop and shop receipts. Matched loosely because their names are
 # often in a logo that OCR reads with noise ("VY Loves", "S/ Loves.", "H ove's Rewards").
@@ -85,7 +90,7 @@ _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|
                         r"visa|mastercard|cash|contactless|method|purchase)\b", re.I)
 # A scan's margin often adds a stray mark before the label ("7 Total Due", "4 SubTotal"), and OCR
 # reads the "l" as "]" ("Tota]").
-_TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total)(?![a-z])", re.I)
+_TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
 # "Tip Amount $12.75", "Suggested Tip: 22% (Tip $7.38 Total $43.29)": never the total or the payment.
 _SUGGESTED_TIP = re.compile(r"suggest|\d\s*%|\(\s*tip", re.I)
 _TIP_LINE = re.compile(r"\btip\b|\bgratuity\b", re.I)
@@ -150,6 +155,9 @@ def _supplier(lines: list[str], current: str | None) -> tuple[str | None, str | 
         current = None
     buyer_text = " ".join(ln for ln in lines if _BUYER_LINE.search(ln)).lower()
     for ln in seller[:4]:
+        if current and len(re.sub(r"[^A-Za-z]", "", current)) >= 4 and current.lower() in ln.lower() \
+                and not _HEADER_STORE.match(ln) and not _label_only(current):
+            break     # the shop's own name comes first; a "BRANCH #123" line below it is the location
         m = _HEADER_STORE.match(ln)
         if m:
             name = re.sub(r"\s{2,}", " ", m.group(1)).strip(" .-")
@@ -396,12 +404,17 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
     if tax is None and sub is not None:
         tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
         extra = tips[0] if len(tips) == 1 else Decimal("0")
+        taxes = []
         for ln in lines:
             if _TAX_LINE.search(ln) and not _INFO_TAX.search(ln):
                 for a in _amounts(ln)[-1:]:
+                    taxes.append(a)
                     if sub + a + extra == total or sub + a == total:
                         fix.tax = str(a)
                         return
+        # "TAX 1  7.000 %  1.35" and "TAX 2  2.000 %  0.20": two rates, both charged.
+        if len(taxes) >= 2 and sub + sum(taxes) + extra == total:
+            fix.tax = f"{sum(taxes):.2f}"
 
 
 # --------------------------------------------------------------------------- receipt item lines
