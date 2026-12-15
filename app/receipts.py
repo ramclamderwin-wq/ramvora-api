@@ -123,6 +123,20 @@ def _amounts(line: str) -> list[Decimal]:
     return out
 
 
+# Words that label a number on a receipt ("Receipt #1001", "Sales Receipt # 22", "Invoice No #5",
+# "Check #29", "Register #3"). A header made only of these is not the shop's name.
+_LABEL_WORDS = frozenset("""
+    store stope stofe no nr num number unit check chk table order guest server ticket tkt seat ref reference
+    trans transaction txn trx tran terminal register reg lane ks receipt rcpt reciept invoice inv bill sale
+    sales doc document folio cashier tab station pos till id job account acct customer cust member visit
+""".split())
+
+
+def _label_only(name: str) -> bool:
+    words = re.findall(r"[a-z]+", name.lower())
+    return bool(words) and all(w in _LABEL_WORDS for w in words)
+
+
 def _seller_lines(lines: list[str]) -> list[str]:
     """Everything before the buyer details start (the shop's own part of the receipt)."""
     return [ln for ln in lines if not _BUYER_LINE.search(ln)]
@@ -139,8 +153,7 @@ def _supplier(lines: list[str], current: str | None) -> tuple[str | None, str | 
         m = _HEADER_STORE.match(ln)
         if m:
             name = re.sub(r"\s{2,}", " ", m.group(1)).strip(" .-")
-            if len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not re.match(r"(?i)^(?:store|stope|stofe|no|unit|check|chk|table|order|guest|server|ticket|"
-                                                                    r"seat|ref|trans(?:action)?|terminal|register|lane|ks)$", name):
+            if len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not _label_only(name):
                 return name, "header"
     for pattern, brand in _BRANDS:
         if any(pattern.search(ln) for ln in seller):

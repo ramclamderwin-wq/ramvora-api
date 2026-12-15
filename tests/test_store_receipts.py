@@ -239,3 +239,14 @@ def test_app_shows_tip_and_counts_it_in_other_charges():
     html = open("app/static/app.html").read()
     assert '["tip", "Tip"]' in html
     assert 'amt("insurance") + amt("tip")' in html
+
+
+def test_a_receipt_number_line_is_not_taken_as_the_shop_name():
+    # Live check 2026-12-15: a made-up receipt with "Receipt #1001" under the shop name came out as
+    # shop "Receipt". Lines made only of label words are not the shop's name.
+    from app.receipts import _supplier
+    for label in ("Receipt #1001", "Sales Receipt # 22", "Invoice No #5", "Transaction #88231", "Cashier #12"):
+        lines = ["Sunny Corner Cafe", "123 Example St", label, "Coffee 4.50", "Total 4.82"]
+        assert _supplier(lines, "Sunny Corner Cafe")[0] == "Sunny Corner Cafe", label
+    # A real store header with a store number still wins (chains such as "SHELL #675").
+    assert _supplier(["SHELL #675", "Receipt #1001"], None) == ("SHELL", "header")
