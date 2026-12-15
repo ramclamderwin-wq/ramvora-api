@@ -271,3 +271,14 @@ def test_a_long_receipt_on_two_pages_stays_one_receipt():
     rest = ("BEANS 1.99\nSOAP 4.50\nSUBTOTAL 28.36\nTAX 1.20\nTOTAL 29.56\nVISA TEND 29.56\n"
             "CHANGE DUE 0.00\nApproval code 00123\nThank you for shopping\n")
     assert split_pages([top, rest], extract_invoice_fields).ranges == [(1, 2)]
+
+
+def test_scanned_pages_get_enough_reading_time_on_the_live_server():
+    # Owner's 11-receipt scan (2026-12-15): on the slower live server 20 s per extra page left no
+    # time for the careful second reading, so totals were missed ($172.80 blank, $18.02 as 0.00).
+    # Checked by running the file at live speed: 35 s per page reads them all.
+    import os
+    for name in ("OCR_SECONDS_PER_EXTRA_PAGE", "OCR_MAX_REQUEST_BUDGET_SECONDS"):
+        assert name not in os.environ
+    assert main.OCR_SECONDS_PER_EXTRA_PAGE >= 35
+    assert main.OCR_REQUEST_BUDGET_SECONDS + 10 * main.OCR_SECONDS_PER_EXTRA_PAGE <= main.OCR_MAX_REQUEST_BUDGET_SECONDS

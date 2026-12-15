@@ -100,8 +100,8 @@ OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "30"))
 OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "30"))
 # A PDF with several scanned pages gets more time: each extra scanned page adds this much, up to
 # the maximum. Each page gets a fair share, so one hard page cannot use up the others' time.
-OCR_SECONDS_PER_EXTRA_PAGE = float(os.getenv("OCR_SECONDS_PER_EXTRA_PAGE", "20"))
-OCR_MAX_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_MAX_REQUEST_BUDGET_SECONDS", "240"))
+OCR_SECONDS_PER_EXTRA_PAGE = float(os.getenv("OCR_SECONDS_PER_EXTRA_PAGE", "35"))
+OCR_MAX_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_MAX_REQUEST_BUDGET_SECONDS", "420"))
 # Very large images are scaled down before OCR (faster, bounded memory). 12 MP keeps
 # an A4 page at about 340 dpi, more than OCR needs.
 OCR_MAX_PIXELS = int(os.getenv("OCR_MAX_PIXELS", "12000000"))
