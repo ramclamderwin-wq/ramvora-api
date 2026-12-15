@@ -1352,7 +1352,7 @@ async def add_security_headers(request: Request, call_next):
 
 @app.get("/v1/usage", tags=[ACCOUNT_TAG])
 def usage(key_record: dict[str, Any] = Depends(require_api_key)) -> dict[str, Any]:
-    return key_usage(key_record["id"], key_record["monthly_limit"])
+    return key_usage(key_record["id"], quota_for(key_record, default_product().id))
 
 
 @app.get("/health")
@@ -1497,7 +1497,7 @@ def account(key_record: dict[str, Any] = Depends(require_billing_key)) -> dict[s
         if product.id not in owned or not product.api_enabled:
             continue
         ent = owned[product.id]
-        used = key_usage(int(key_record["id"]), int(ent["monthly_limit"]), product.id)
+        used = key_usage(int(key_record["id"]), quota_for(key_record, product.id), product.id)
         products.append({
             "id": product.id, "name": product.name, "status": product.status, "plan": ent.get("plan"),
             "usage": used, "requests_last_hour": calls.get(product.id, 0),

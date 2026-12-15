@@ -116,7 +116,11 @@ def product_access(product_id: str, scope: str):
 def quota_for(record: dict[str, Any], product_id: str) -> int:
     """Monthly allowance for this product on this account (0 if the customer lacks it)."""
     owned = customer_products(record).get(product_id)
-    return int(owned["monthly_limit"]) if owned else 0
+    if not owned:
+        return 0
+    from app.security import bonus_pages
+    # Plus any free extra pages the owner gave for this month (they lapse at the next reset).
+    return int(owned["monthly_limit"]) + bonus_pages(int(record["id"]), product_id)
 
 
 # --------------------------------------------------------------------------- mounting

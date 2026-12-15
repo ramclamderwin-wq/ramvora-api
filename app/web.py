@@ -308,6 +308,58 @@ def owner_test_mark(body: TestMarkBody, request: Request, me: WebSession = Depen
     return {"subject": body.subject, "test": body.test}
 
 
+class GivePagesBody(BaseModel):
+    subject: str = Field(min_length=6, max_length=40)
+    pages: int = Field(ge=1, le=10_000)
+    note: str = Field(default="", max_length=200)
+
+
+class SubjectBody(BaseModel):
+    subject: str = Field(min_length=6, max_length=40)
+
+
+class FindBody(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+def _owner_only(me: WebSession) -> None:
+    if not _is_owner(me):
+        raise ApiError(404, "not_found", "Not found.")
+
+
+@router.post("/owner/give-pages")
+def owner_give_pages(body: GivePagesBody, request: Request, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Free extra pages for one account, until its next monthly reset. Plans and Stripe are not touched."""
+    from app import owner
+    from app.net import client_fingerprint
+    _owner_only(me)
+    try:
+        return owner.give_pages(body.subject, body.pages, body.note, client_fingerprint(request))
+    except (ValueError, LookupError) as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+
+
+@router.post("/owner/remove-pages")
+def owner_remove_pages(body: SubjectBody, request: Request, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import owner
+    from app.net import client_fingerprint
+    _owner_only(me)
+    try:
+        return {"removed": owner.take_back_pages(body.subject, client_fingerprint(request))}
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+
+
+@router.post("/owner/find")
+def owner_find(body: FindBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    from app import owner
+    _owner_only(me)
+    found = owner.find_account(body.email)
+    if not found:
+        raise ApiError(404, "not_found", "No account with that email.")
+    return found
+
+
 def _chosen_currency(code: str) -> str | None:
     from app import currency_choice
     try:

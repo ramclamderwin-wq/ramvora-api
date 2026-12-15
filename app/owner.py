@@ -212,6 +212,54 @@ def signed_in_test_visitor(request: Request) -> bool:
     return flags.get(subject, looks_like_test(row["email"]))
 
 
+def _audit(action: str, target: str, detail: str, client_hash: str = "") -> None:
+    with _connect() as conn:
+        conn.execute("""INSERT INTO admin_audit_log(created_at,actor,action,target,detail,client_hash,success)
+                        VALUES (?,?,?,?,?,?,1)""", (datetime.now(timezone.utc).isoformat(), "owner", action, target, detail, client_hash))
+
+
+def account_of(subject: str) -> int:
+    m = re.fullmatch(r"account:(\d{1,12})", subject or "")
+    if not m:
+        raise ValueError("Free pages can only be given to an account that has confirmed its email.")
+    return int(m.group(1))
+
+
+def give_pages(subject: str, pages: int, note: str = "", client_hash: str = "") -> dict[str, Any]:
+    from app.security import grant_bonus_pages
+    account_id = account_of(subject)
+    result = grant_bonus_pages(account_id, pages, note)
+    _audit("owner_give_pages", subject, f"{int(pages)} pages" + (f" ({note[:80]})" if note else ""), client_hash)
+    return result
+
+
+def take_back_pages(subject: str, client_hash: str = "") -> int:
+    from app.security import remove_bonus_pages
+    removed = remove_bonus_pages(account_of(subject))
+    _audit("owner_remove_pages", subject, f"{removed} pages", client_hash)
+    return removed
+
+
+def find_account(email: str) -> dict[str, Any] | None:
+    """An account by its sign-in email, with this month's numbers, for the owner's 'give pages' box."""
+    from app.platform import quota_for
+    from app.security import bonus_pages, get_account, key_usage
+    with _connect() as conn:
+        u = conn.execute("SELECT id, email, account_id, email_verified_at FROM users WHERE email=?",
+                         (str(email).strip().lower(),)).fetchone()
+    if not u:
+        return None
+    out = {"email": u["email"], "verified": bool(u["email_verified_at"]),
+           "subject": f"account:{u['account_id']}" if u["account_id"] else f"user:{u['id']}"}
+    if u["account_id"]:
+        acc = get_account(int(u["account_id"]))
+        pid = default_product().id
+        use = key_usage(int(u["account_id"]), quota_for(acc, pid), pid) if acc else {}
+        out.update({"plan": (acc or {}).get("plan"), "pages_this_period": use.get("used", 0),
+                    "monthly_limit": use.get("monthly_limit", 0), "bonus_pages": bonus_pages(int(u["account_id"]), pid)})
+    return out
+
+
 def payments_mode() -> str:
     key = os.getenv("STRIPE_SECRET_KEY", "")
     return "test" if key.startswith(("sk_test_", "rk_test_")) else ("live" if key else "off")
@@ -338,12 +386,15 @@ def summary(now: datetime | None = None, include_tests: bool = False) -> dict[st
 
     # Usage this billing period, counted the same way the customer's own page counts it
     # (each account's own reset date, not the calendar month).
+    from app.security import bonus_pages as _bonus, usage_window
+
     def period_usage(account_id: int) -> dict[str, int]:
         acc = get_account(account_id)
         if not acc:
-            return {"used": 0, "monthly_limit": 0}
+            return {"used": 0, "monthly_limit": 0, "bonus": 0}
         u = key_usage(account_id, quota_for(acc, product.id), product.id)
-        return {"used": int(u.get("used", 0)), "monthly_limit": int(u.get("monthly_limit", 0))}
+        return {"used": int(u.get("used", 0)), "monthly_limit": int(u.get("monthly_limit", 0)),
+                "bonus": _bonus(account_id, product.id), "resets": usage_window(account_id)[1]}
 
     near_limit = 0
     for kind in ("web", "api"):
@@ -361,12 +412,13 @@ def summary(now: datetime | None = None, include_tests: bool = False) -> dict[st
         is_test = (int(r["kid"]) in test_accounts) if r["kid"] else (int(r["uid"]) in test_users)
         if is_test and not include_tests:
             continue
-        u = period_usage(int(r["kid"])) if r["kid"] else {"used": 0, "monthly_limit": 0}
+        u = period_usage(int(r["kid"])) if r["kid"] else {"used": 0, "monthly_limit": 0, "bonus": 0}
         recent.append({
             "subject": subject, "email": r["email"], "email_masked": mask_email(r["email"]),
             "signed_up": r["created_at"], "verified": bool(r["email_verified_at"]),
             "plan": plan_label(r) if r["kid"] else "—", "payment": paid_kind(r) if r["kid"] else None,
-            "pages_this_period": u["used"], "monthly_limit": u["monthly_limit"], "saved": int(r["docs"] or 0),
+            "pages_this_period": u["used"], "monthly_limit": u["monthly_limit"], "bonus_pages": u["bonus"],
+            "resets": u.get("resets"), "saved": int(r["docs"] or 0),
             "last_active": r["last_used"], "test": is_test, "test_marked": subject in flags,
             "near_limit": bool(u["monthly_limit"]) and u["used"] >= 0.8 * u["monthly_limit"],
         })
@@ -382,7 +434,7 @@ def summary(now: datetime | None = None, include_tests: bool = False) -> dict[st
         api_only.append({
             "subject": f"account:{r['kid']}", "label": r["label"], "created": r["created_at"], "plan": plan_label(r),
             "payment": paid_kind(r), "pages_this_period": u["used"], "monthly_limit": u["monthly_limit"],
-            "last_active": r["last_used"], "test": is_test,
+            "bonus_pages": u["bonus"], "resets": u.get("resets"), "last_active": r["last_used"], "test": is_test,
         })
 
     return {

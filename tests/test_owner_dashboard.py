@@ -218,3 +218,86 @@ def test_google_verification_tag_only_when_set(env, monkeypatch):
     monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", 'abc_DEF-123"><script>')
     page = env.client.get("/").text
     assert '<meta name="google-site-verification" content="abc_DEF-123script">' in page
+
+
+def _set_used(account_id: int, pages: int) -> None:
+    from app.security import record_usage
+    for _ in range(pages):
+        record_usage(account_id)
+
+
+def test_owner_can_give_free_pages_that_raise_the_allowance_until_the_reset(env, monkeypatch):
+    """Owner gives extra pages: the customer's allowance goes up now, an upload over the plan's limit
+    goes through, the plan itself is untouched, and the gift is written to the audit log."""
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    customer = register(env, "customer@acmeshop.com")
+    me = customer.get("/web/api/me").json()
+    base = me["usage"]["monthly_limit"]
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users WHERE email='customer@acmeshop.com'").fetchone()[0]
+        plan_before = conn.execute("SELECT plan, monthly_limit FROM api_keys WHERE id=?", (account_id,)).fetchone()
+    _set_used(account_id, base)                                   # plan used up
+    assert upload(customer).status_code == 429
+
+    subject = f"account:{account_id}"
+    assert boss.post("/web/api/owner/give-pages", json={"subject": subject, "pages": 25}, headers={"X-CSRF-Token": ""}).status_code == 403
+    r = boss.post("/web/api/owner/give-pages", json={"subject": subject, "pages": 25, "note": "tester"})
+    assert r.status_code == 200, r.text
+    assert r.json()["pages"] == 25 and r.json()["until"]
+    usage = customer.get("/web/api/me").json()["usage"]
+    assert usage["monthly_limit"] == base + 25 and usage["remaining"] == 25
+    assert upload(customer).status_code == 200                    # now goes through
+
+    with _connect() as conn:
+        assert tuple(conn.execute("SELECT plan, monthly_limit FROM api_keys WHERE id=?", (account_id,)).fetchone()) == tuple(plan_before)
+        assert conn.execute("SELECT COUNT(*) FROM admin_audit_log WHERE action='owner_give_pages' AND target=?", (subject,)).fetchone()[0] == 1
+
+    row = {x["email"]: x for x in boss.get("/web/api/owner/summary").json()["recent"]}["customer@acmeshop.com"]
+    assert row["bonus_pages"] == 25 and row["monthly_limit"] == base + 25 and row["resets"]
+    found = boss.post("/web/api/owner/find", json={"email": "Customer@AcmeShop.com"}).json()
+    assert found["subject"] == subject and found["bonus_pages"] == 25
+    assert boss.post("/web/api/owner/find", json={"email": "nobody@acmeshop.com"}).status_code == 404
+
+    # Taking them back returns the allowance to the plan's limit; pages already used stay used.
+    assert boss.post("/web/api/owner/remove-pages", json={"subject": subject}).json() == {"removed": 25}
+    assert customer.get("/web/api/me").json()["usage"]["monthly_limit"] == base
+    with _connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM admin_audit_log WHERE action='owner_remove_pages'").fetchone()[0] == 1
+
+
+def test_free_pages_end_at_the_next_monthly_reset(env, monkeypatch):
+    from app.security import bonus_pages, grant_bonus_pages
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    register(env, "customer@acmeshop.com")
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users WHERE email='customer@acmeshop.com'").fetchone()[0]
+    grant_bonus_pages(account_id, 40)
+    assert bonus_pages(account_id) == 40
+    with _connect() as conn:                                       # pretend it was given last month
+        conn.execute("UPDATE bonus_pages SET window_end='2000-01-01T00:00:00+00:00'")
+    assert bonus_pages(account_id) == 0
+
+
+def test_only_the_owner_can_give_pages_and_amounts_are_checked(env, monkeypatch):
+    monkeypatch.setenv("OWNER_EMAILS", "boss@ramvora-owner.com")
+    boss = register(env, "boss@ramvora-owner.com")
+    customer = register(env, "customer@acmeshop.com")
+    with _connect() as conn:
+        account_id = conn.execute("SELECT account_id FROM users WHERE email='customer@acmeshop.com'").fetchone()[0]
+    subject = f"account:{account_id}"
+    assert customer.post("/web/api/owner/give-pages", json={"subject": subject, "pages": 100}).status_code == 404
+    assert customer.post("/web/api/owner/remove-pages", json={"subject": subject}).status_code == 404
+    assert customer.post("/web/api/owner/find", json={"email": "boss@ramvora-owner.com"}).status_code == 404
+    for bad in (0, -5, 10_001):
+        assert boss.post("/web/api/owner/give-pages", json={"subject": subject, "pages": bad}).status_code == 422
+    assert boss.post("/web/api/owner/give-pages", json={"subject": "user:3", "pages": 5}).status_code == 422
+    assert boss.post("/web/api/owner/give-pages", json={"subject": "account:999999", "pages": 5}).status_code == 422
+    with _connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM bonus_pages").fetchone()[0] == 0
+    # A customer nobody gave pages to sees exactly what they saw before.
+    from app.platform import quota_for
+    from app.products import default_product
+    from app.security import get_account
+    acc = get_account(account_id)
+    assert quota_for(acc, default_product().id) == int(acc["monthly_limit"])

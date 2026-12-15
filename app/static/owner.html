@@ -36,10 +36,13 @@ button.reveal{background:none;border:0;padding:0;font:inherit;color:var(--accent
 .switch input{width:18px;height:18px}.note p{margin:6px 0 0}tr.is-test td{color:var(--steel)}
 .msg{padding:14px 16px;border-radius:12px;background:var(--warn-bg);color:#6B4100}
 .list{display:grid;gap:6px}.list .it{display:flex;justify-content:space-between;gap:10px;font-size:14px}
-.list .it span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.list .it span:first-child{min-width:0;overflow-wrap:anywhere}.list .it>:last-child{flex-shrink:0}
 .hbar{height:6px;background:var(--accent-soft);border-radius:99px;overflow:hidden;margin-top:2px}.hbar span{display:block;height:100%;background:var(--accent)}
 @media(max-width:860px){.g4{grid-template-columns:repeat(2,minmax(0,1fr))}.g2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:420px){main{padding:16px 12px 40px}.metric .v{font-size:23px}}
+.found{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;font-size:14px;overflow-wrap:anywhere}
+.acts{display:inline-flex;gap:6px;flex-wrap:wrap}.small{font-size:12.5px}
+form.row{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}form.row input{flex:1 1 220px;min-width:0;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:10px}
 </style></head>
 <body>
 <header><strong>RAMVORA</strong><span><a href="/app">&larr; Back to the app</a></span></header>
@@ -104,9 +107,65 @@ function testButton(r) {
   return b;
 }
 
+function day(iso) { try { return new Date(iso).toLocaleDateString(undefined, {month: "short", day: "numeric"}); } catch (e) { return ""; } }
+
+async function post(path, body) {
+  const res = await fetch(path, {method: "POST", credentials: "same-origin",
+    headers: {"content-type": "application/json", "x-csrf-token": CSRF}, body: JSON.stringify(body)});
+  let data = {}; try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((data.error && data.error.message) || data.detail || "That didn't work. Try again.");
+  return data;
+}
+
+async function askAndGive(subject, who) {
+  const raw = prompt(`How many free pages for ${who}?\nThey last until this account's next monthly reset. Their plan and price don't change.`, "50");
+  if (raw === null) return false;
+  const pages = parseInt(String(raw).replace(/[^0-9]/g, ""), 10);
+  if (!(pages >= 1 && pages <= 10000)) { alert("Type a number from 1 to 10,000."); return false; }
+  try { await post("/web/api/owner/give-pages", {subject, pages}); return true; }
+  catch (e) { alert(e.message); return false; }
+}
+
+function pagesButtons(r, who) {
+  if (!String(r.subject || "").startsWith("account:")) return null;
+  const give = h("button", {class: "btn small", type: "button", title: "Give this account free pages until its next monthly reset"}, "Give pages");
+  give.addEventListener("click", async () => { give.disabled = true; if (await askAndGive(r.subject, who)) await load(); else give.disabled = false; });
+  if (!r.bonus_pages) return give;
+  const undo = h("button", {class: "btn small", type: "button", title: "Take back this month's free pages"}, "Take back");
+  undo.addEventListener("click", async () => {
+    if (!confirm(`Take back the ${fmt(r.bonus_pages)} free pages from ${who}? Pages they already used stay used.`)) return;
+    undo.disabled = true;
+    try { await post("/web/api/owner/remove-pages", {subject: r.subject}); await load(); } catch (e) { alert(e.message); undo.disabled = false; }
+  });
+  return h("span", {class: "acts"}, give, undo);
+}
+
 function usageCell(r) {
   return h("td", {class: "n"}, fmt(r.pages_this_period) + (r.monthly_limit ? " / " + fmt(r.monthly_limit) : ""),
-    r.near_limit ? " " : null, r.near_limit ? h("span", {class: "badge warn"}, "near limit") : null);
+    r.near_limit ? " " : null, r.near_limit ? h("span", {class: "badge warn"}, "near limit") : null,
+    r.bonus_pages ? h("div", {class: "muted small"}, `includes +${fmt(r.bonus_pages)} free until ${day(r.resets)}`) : null);
+}
+
+function giveByEmail() {
+  const email = h("input", {type: "email", placeholder: "their sign-in email", autocomplete: "off", "aria-label": "Their sign-in email"});
+  const find = h("button", {class: "btn", type: "submit"}, "Find");
+  const result = h("div", {});
+  const form = h("form", {class: "row"}, email, find);
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault(); find.disabled = true; result.replaceChildren();
+    try {
+      const a = await post("/web/api/owner/find", {email: email.value.trim()});
+      if (!a.subject.startsWith("account:")) { result.replaceChildren(h("p", {class: "muted"}, `${a.email} hasn't confirmed their email yet, so there's no account to give pages to.`)); return; }
+      const btn = h("button", {class: "btn small", type: "button"}, "Give pages");
+      btn.addEventListener("click", async () => { btn.disabled = true; if (await askAndGive(a.subject, a.email)) { email.value = ""; result.replaceChildren(h("p", {class: "muted"}, "Done. The pages are ready for them now.")); load(); } else btn.disabled = false; });
+      result.replaceChildren(h("div", {class: "found"}, h("div", {},
+        h("span", {}, a.email, h("span", {class: "muted"}, ` · ${a.plan || "Free"} · ${fmt(a.pages_this_period)} / ${fmt(a.monthly_limit)} pages this period` + (a.bonus_pages ? ` (includes +${fmt(a.bonus_pages)} free)` : ""))), btn)));
+    } catch (e) { result.replaceChildren(h("p", {class: "muted"}, e.message)); }
+    finally { find.disabled = false; }
+  });
+  return h("div", {class: "card"}, h("h2", {}, "Give someone free pages"),
+    h("p", {class: "muted"}, "Extra pages on top of their plan, until their next monthly reset. Nothing is charged and their plan stays the same. You can also use the Give pages button in the tables below."),
+    form, result);
 }
 
 function planCell(r) {
@@ -169,6 +228,7 @@ function render(d) {
           h("div", {class: "it"}, h("span", {}, "Results flagged for a person to check"), h("span", {class: "badge " + (a30.flagged ? "warn" : "ok")}, fmt(a30.flagged))),
           h("div", {class: "it"}, h("span", {}, "Accounts at 80% or more of their monthly pages"), h("span", {class: "badge " + (acc.near_limit ? "warn" : "ok")}, fmt(acc.near_limit)))),
         h("p", {class: "muted"}, "Monthly pages are counted from each account's own reset date, the same as on their Account page."))),
+    giveByEmail(),
     h("div", {class: "card"}, h("h2", {}, "Newest sign-ups"),
       h("p", {class: "muted"}, "Emails are partly hidden. Click one to show it in full. \"Mark as test\" leaves an account out of every number above."),
       d.recent.length ? h("div", {class: "wrap"}, h("table", {},
@@ -179,14 +239,14 @@ function render(d) {
           return h("tr", {class: r.test ? "is-test" : null}, h("td", {}, b, r.test ? " " : null, r.test ? h("span", {class: "badge grey"}, "test") : null),
             h("td", {}, when(r.signed_up)),
             h("td", {}, h("span", {class: "badge " + (r.verified ? "ok" : "grey")}, r.verified ? "Yes" : "Not yet")),
-            planCell(r), usageCell(r), h("td", {class: "n"}, fmt(r.saved)), h("td", {}, when(r.last_active)), h("td", {}, testButton(r)));
+            planCell(r), usageCell(r), h("td", {class: "n"}, fmt(r.saved)), h("td", {}, when(r.last_active)), h("td", {}, h("span", {class: "acts"}, testButton(r), pagesButtons(r, r.email))));
         })))) : h("p", {class: "muted"}, "No sign-ups yet.")),
     h("div", {class: "card"}, h("h2", {}, "API-only accounts"),
       d.api_only.length ? h("div", {class: "wrap"}, h("table", {},
         h("thead", {}, h("tr", {}, ["Name", "Created", "Plan", "Pages this period", "Last active", ""].map((t, i) => h("th", {class: i === 3 ? "n" : null}, t)))),
         h("tbody", {}, d.api_only.map(r => h("tr", {class: r.test ? "is-test" : null},
           h("td", {}, r.label || "—", r.test ? " " : null, r.test ? h("span", {class: "badge grey"}, "test") : null),
-          h("td", {}, when(r.created)), planCell(r), usageCell(r), h("td", {}, when(r.last_active)), h("td", {}, testButton(r)))))))
+          h("td", {}, when(r.created)), planCell(r), usageCell(r), h("td", {}, when(r.last_active)), h("td", {}, h("span", {class: "acts"}, testButton(r), pagesButtons(r, r.label || "this account"))))))))
         : h("p", {class: "muted"}, d.include_tests ? "None." : "None, apart from ones marked as tests.")),
     h("p", {class: "muted"}, "How visitors are counted: only on RAMVORA's own server, with no cookies and no outside tracker. Robots and search engines are left out, and so are your own visits while signed in. A visitor counts once a day, so \"visitors in 7 days\" adds up each day's visitors. Counting started on Dec 15, 2026."),
   ];

@@ -176,6 +176,7 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_public_rate_limits ON public_rate_limit_events(subject_hash,action,created_at)")
         _migrate_multi_product(conn)
         _migrate_web_accounts(conn)
+        _ensure_bonus_pages(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
@@ -508,6 +509,58 @@ def _usage_window(conn: sqlite3.Connection, key_id: int, now: datetime) -> tuple
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     next_month = (start.replace(day=28) + timedelta(days=4)).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     return start.isoformat(), next_month.isoformat()
+
+
+# --------------------------------------------------------------------------- free extra pages
+# The owner can give an account extra pages. They count until the account's next monthly reset
+# (the end of its current usage window), then lapse. Plans, prices and Stripe are not touched.
+MAX_BONUS_PAGES = 10_000
+
+
+def _ensure_bonus_pages(conn: sqlite3.Connection) -> None:
+    conn.execute("""CREATE TABLE IF NOT EXISTS bonus_pages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, api_key_id INTEGER NOT NULL, product_id TEXT NOT NULL,
+        pages INTEGER NOT NULL, window_end TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL,
+        FOREIGN KEY(api_key_id) REFERENCES api_keys(id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_bonus_pages_key ON bonus_pages(api_key_id, product_id, window_end)")
+
+
+def bonus_pages(key_id: int, product_id: str | None = None) -> int:
+    """Extra pages given to this account for its current monthly window (0 if none)."""
+    pid = product_id or _default_product_id()
+    with _connect() as conn:
+        _ensure_bonus_pages(conn)
+        _, end = _usage_window(conn, key_id, datetime.now(timezone.utc))
+        row = conn.execute("SELECT COALESCE(SUM(pages),0) FROM bonus_pages WHERE api_key_id=? AND product_id=? AND window_end=?",
+                           (key_id, pid, end)).fetchone()
+    return int(row[0] or 0)
+
+
+def grant_bonus_pages(key_id: int, pages: int, note: str = "", product_id: str | None = None) -> dict[str, Any]:
+    if not 1 <= int(pages) <= MAX_BONUS_PAGES:
+        raise ValueError(f"Give between 1 and {MAX_BONUS_PAGES:,} pages.")
+    pid = product_id or _default_product_id()
+    now = datetime.now(timezone.utc)
+    with _connect() as conn:
+        _ensure_bonus_pages(conn)
+        if not conn.execute("SELECT 1 FROM api_keys WHERE id=?", (key_id,)).fetchone():
+            raise LookupError("No such account.")
+        _, end = _usage_window(conn, key_id, now)
+        conn.execute("INSERT INTO bonus_pages(api_key_id,product_id,pages,window_end,note,created_at) VALUES (?,?,?,?,?,?)",
+                     (key_id, pid, int(pages), end, (note or "")[:200], now.isoformat()))
+    return {"pages": bonus_pages(key_id, pid), "until": end}
+
+
+def remove_bonus_pages(key_id: int, product_id: str | None = None) -> int:
+    """Take back this window's extra pages. Pages already used stay used. Returns how many were removed."""
+    pid = product_id or _default_product_id()
+    with _connect() as conn:
+        _ensure_bonus_pages(conn)
+        _, end = _usage_window(conn, key_id, datetime.now(timezone.utc))
+        removed = conn.execute("SELECT COALESCE(SUM(pages),0) FROM bonus_pages WHERE api_key_id=? AND product_id=? AND window_end=?",
+                               (key_id, pid, end)).fetchone()[0]
+        conn.execute("DELETE FROM bonus_pages WHERE api_key_id=? AND product_id=? AND window_end=?", (key_id, pid, end))
+    return int(removed or 0)
 
 
 def key_usage(key_id: int, monthly_limit: int, product_id: str | None = None) -> dict[str, int]:
