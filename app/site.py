@@ -166,7 +166,42 @@ def _preview_tags(title: str, description: str) -> str:
             f'<meta property="og:image" content="{base}/og-image.png"><meta property="og:image:width" content="1200">'
             f'<meta property="og:image:height" content="630"><meta property="og:image:alt" content="RAMVORA: invoices and bank statements, read for you">'
             f'<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{esc(title)}">'
-            f'<meta name="twitter:description" content="{esc(text)}"><meta name="twitter:image" content="{base}/og-image.png">')
+            f'<meta name="twitter:description" content="{esc(text)}"><meta name="twitter:image" content="{base}/og-image.png">'
+            + _search_verification_tag())
+
+
+def _search_verification_tag() -> str:
+    """Google Search Console ownership check, when GOOGLE_SITE_VERIFICATION is set (the code from
+    the "HTML tag" method; not a secret). Lets the owner verify without touching DNS."""
+    code = "".join(ch for ch in os.getenv("GOOGLE_SITE_VERIFICATION", "") if ch.isalnum() or ch in "-_")[:100]
+    return f'<meta name="google-site-verification" content="{code}">' if code else ""
+
+
+# Pages search engines should list. The signed-in app, owner page and API are left out.
+def public_paths() -> list[str]:
+    paths = ["/", "/pricing", "/sample", "/docs", "/signup", "/legal/terms", "/legal/privacy"]
+    if statements_on():
+        paths.insert(2, "/bank-statements")
+    paths += [f"/products/{p.id}" for p in visible_products()]
+    return list(dict.fromkeys(paths))
+
+
+@router.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    from fastapi.responses import PlainTextResponse
+    body = ("User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /owner\nDisallow: /web/api/\nDisallow: /v1/\n"
+            "Disallow: /dashboard\nDisallow: /verify\nDisallow: /reset-password\n"
+            f"\nSitemap: {public_base_url()}/sitemap.xml\n")
+    return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/sitemap.xml", include_in_schema=False)
+def sitemap_xml():
+    from fastapi.responses import Response
+    base = public_base_url()
+    urls = "".join(f"<url><loc>{html.escape(base + p)}</loc></url>" for p in public_paths())
+    xml = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
+    return Response(xml, media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/sample-invoice.pdf", include_in_schema=False)

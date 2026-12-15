@@ -192,3 +192,29 @@ def test_app_shows_the_owner_link_only_to_the_owner():
     from pathlib import Path
     html = (Path(__file__).parent.parent / "app" / "static" / "app.html").read_text()
     assert 'if (ME.is_owner) $("nav").append(' in html and 'href: "/owner"' in html
+
+
+# ------------------------------------------------------------------ search engines
+
+def test_search_engines_get_robots_sitemap_and_the_main_address(env, monkeypatch):
+    monkeypatch.setenv("APP_BASE_URL", "https://ramvora.io")
+    c = env.client
+    robots = c.get("/robots.txt")
+    assert robots.status_code == 200 and "Sitemap: https://ramvora.io/sitemap.xml" in robots.text
+    for private in ("/app", "/owner", "/web/api/", "/v1/"):
+        assert f"Disallow: {private}" in robots.text
+    sm = c.get("/sitemap.xml")
+    assert sm.status_code == 200 and sm.headers["content-type"].startswith("application/xml")
+    assert "<loc>https://ramvora.io/</loc>" in sm.text and "<loc>https://ramvora.io/pricing</loc>" in sm.text
+    assert "/app<" not in sm.text and "/owner" not in sm.text
+    # Every public page names ramvora.io as its main address (the Render address is a copy).
+    assert c.get("/pricing").headers["link"] == '<https://ramvora.io/pricing>; rel="canonical"'
+    assert c.get("/").headers["link"] == '<https://ramvora.io>; rel="canonical"'
+    assert "link" not in c.get("/health").headers
+
+
+def test_google_verification_tag_only_when_set(env, monkeypatch):
+    assert "google-site-verification" not in env.client.get("/").text
+    monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", 'abc_DEF-123"><script>')
+    page = env.client.get("/").text
+    assert '<meta name="google-site-verification" content="abc_DEF-123script">' in page

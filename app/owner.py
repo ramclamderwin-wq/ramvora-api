@@ -39,7 +39,7 @@ VISITOR_DAYS = 90      # daily visitor hashes are kept this long, then deleted
 PAGE_VIEW_DAYS = 400   # daily page counts (no personal data) are kept this long
 
 # Public pages worth counting. Everything else (API, /web/api, files, /health) is not a page view.
-_TRACKED = re.compile(r"^/(?:$|pricing$|bank-statements$|sample$|products/[\w-]+$|docs(?:/[\w-]+)?$|legal/[\w-]+$"
+TRACKED = re.compile(r"^/(?:$|pricing$|bank-statements$|sample$|products/[\w-]+$|docs(?:/[\w-]+)?$|legal/[\w-]+$"
                       r"|signup$|login$|app$|dashboard$)")
 _BOT = re.compile(r"bot|crawl|spider|slurp|preview|monitor|uptime|pingdom|headless|lighthouse|python|curl|wget"
                   r"|httpx|go-http|java/|okhttp|node-fetch|axios|render|facebookexternalhit|scan", re.I)
@@ -87,7 +87,7 @@ def _source(request: Request) -> str:
 def should_count(request: Request, status: int, content_type: str) -> bool:
     if request.method != "GET" or status != 200 or not content_type.startswith("text/html"):
         return False
-    if not _TRACKED.match(request.url.path):
+    if not TRACKED.match(request.url.path):
         return False
     agent = request.headers.get("user-agent", "")
     return bool(agent) and not _BOT.search(agent)

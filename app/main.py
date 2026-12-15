@@ -1293,6 +1293,10 @@ def _inline_script_hashes(html: bytes) -> list[str]:
     return sorted({base64.b64encode(hashlib.sha256(m).digest()).decode() for m in _INLINE_SCRIPT.findall(html)})
 
 
+def is_page_html(response) -> bool:
+    return response.headers.get("content-type", "").startswith("text/html")
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     started = time.monotonic()
@@ -1313,6 +1317,13 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     is_page = response.headers.get("content-type", "").startswith("text/html")
+    if is_page_html(response) and request.method == "GET" and response.status_code == 200 \
+            and owner_stats.TRACKED.match(request.url.path):
+        # Tell search engines the main address is ramvora.io, not the Render address, so the
+        # two copies of each page don't compete in Google.
+        from app.site import public_base_url
+        path = request.url.path.rstrip("/") or "/"
+        response.headers.setdefault("Link", f'<{public_base_url()}{"" if path == "/" else path}>; rel="canonical"')
     if owner_stats.should_count(request, response.status_code, response.headers.get("content-type", "")):
         await run_in_threadpool(owner_stats.record_page_view, request)  # never raises
     if is_page:
