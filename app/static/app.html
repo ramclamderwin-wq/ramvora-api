@@ -1260,9 +1260,13 @@ function stSaved() { try { return JSON.parse(localStorage.getItem(ST_KEY) || "{}
 function stSave(v) { try { localStorage.setItem(ST_KEY, JSON.stringify(v)); } catch (e) { /* private window */ } }
 function dayFirstBrowser() { try { const p = new Intl.DateTimeFormat().formatToParts(new Date(2026, 10, 18)).map(x => x.type); return p.indexOf("day") < p.indexOf("month"); } catch (e) { return false; } }
 function stCheckBadge(d) {
-  if (d.balance_matches === true) return h("span", {class: "badge ok"}, "Totals add up");
-  if (d.balance_matches === false) return h("span", {class: "badge warn"}, "Totals off");
-  return h("span", {class: "badge info"}, "Not checked");
+  const totals = d.balance_matches === true ? h("span", {class: "badge ok"}, "Totals add up")
+    : d.balance_matches === false ? h("span", {class: "badge warn"}, "Totals off") : h("span", {class: "badge info"}, "Not checked");
+  // Totals can add up while some categories are only guesses: say so here too (owner request 2026-12-16).
+  const n = Number(d.categories_to_check || 0), rows = Number(d.flagged_count || 0);
+  const more = [rows ? h("span", {class: "badge warn"}, `${fmt(rows)} row${rows === 1 ? "" : "s"} to check`) : null,
+    n ? h("span", {class: "badge warn", title: "Open the statement: these categories are highlighted in amber."}, `${fmt(n)} categor${n === 1 ? "y" : "ies"} to check`) : null].filter(Boolean);
+  return more.length ? h("div", {style: "display:flex;flex-wrap:wrap;gap:4px"}, totals, ...more) : totals;
 }
 // Long statements read in the background: one line each with a progress bar, refreshed while any is running.
 let ST_WATCH = null, ST_JOBS_TIMER = null;
@@ -1533,8 +1537,16 @@ function statementResult() {
         : diff === 0 ? h("div", {class: "banner ok"}, card ? "The totals add up: previous balance + money out (purchases) − money in (payments) = new balance."
                                                           : "The totals add up: opening balance + money in − money out = closing balance.")
         : h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `Off by ${money(Math.abs(diff), cur)}. `), "Some transactions may be missing or misread. Check the highlighted rows against the statement and correct them below.")),
-      diff !== 0 ? sectionChecks(s, cur) : null,
+      ...(diff !== 0 ? [sectionChecks(s, cur)] : []),   // replaceChildren would print a null as "null"
+      catBanner,
       ...(s.warnings || []).filter(w => !/off by|not found, so|summary says/i.test(w)).map(w => h("div", {class: "banner info small"}, w)));
+  };
+  // Categories that are only guesses, counted live as the customer confirms or changes them.
+  const catBanner = h("div");
+  const paintCatBanner = () => {
+    const n = s.rows.filter(r => r.category_status === "check" || r.category_status === "uncategorised").length;
+    catBanner.replaceChildren(...(n ? [h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${fmt(n)} categor${n === 1 ? "y" : "ies"} to check. `),
+      "They are highlighted in amber in the Category column below. Choose the right one, or click ✓ Correct if the suggestion is right."))] : []));
   };
   // On a saved statement every correction is kept (saved a moment after the last change).
   const saveState = h("span", {class: "muted small"}, s.id ? "Corrections are saved automatically." : "");
@@ -1635,6 +1647,7 @@ function statementResult() {
   // Totals by category
   const cats = h("div", {class: "card", style: "overflow:auto"});
   const paintCats = () => {
+    paintCatBanner();
     const by = {};
     s.rows.forEach(r => { const k = r.category || "uncategorised"; const t = by[k] || (by[k] = {out: 0, in: 0, n: 0}); t.out += Number(r.money_out || 0); t.in += Number(r.money_in || 0); t.n++; });
     const keys = Object.keys(by).sort((a, b) => (by[b].out + by[b].in) - (by[a].out + by[a].in));

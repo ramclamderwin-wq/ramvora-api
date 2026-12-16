@@ -32,9 +32,19 @@ def _money(v: Any) -> Decimal:
         return Decimal("0")
 
 
+_UNSURE = ("check", "uncategorised")
+
+
+def categories_to_check(statement: dict[str, Any]) -> int:
+    """Rows whose category is only a guess (or missing): the list shows them, even when the totals
+    add up, so the customer knows to look (owner request 2026-12-16)."""
+    return sum(1 for r in statement.get("transactions") or [] if r.get("category_status") in _UNSURE)
+
+
 def _summary(statement: dict[str, Any]) -> dict[str, Any]:
     summary = {k: statement.get(k) for k in _SUMMARY_KEYS}
     summary["balance_matches"] = (statement.get("check") or {}).get("balance_matches")
+    summary["categories_to_check"] = categories_to_check(statement)
     return summary
 
 
@@ -103,7 +113,7 @@ def _view(row, names: dict[str, str]) -> dict[str, Any]:
     return {"id": row["id"], "folder_id": row["folder_id"],
             "folder_name": names.get(row["folder_id"]) if row["folder_id"] else None,
             "created_at": row["created_at"], "updated_at": row["updated_at"], "expires_at": row["expires_at"],
-            **{k: summary.get(k) for k in (*_SUMMARY_KEYS, "balance_matches")}}
+            **{k: summary.get(k) for k in (*_SUMMARY_KEYS, "balance_matches", "categories_to_check")}}
 
 
 def _names(account_id: int) -> dict[str, str]:
@@ -123,7 +133,26 @@ def list_statements(account_id: int, *, folder: str = "", limit: int = 50, offse
         rows = conn.execute(sql + " ORDER BY created_at DESC", args).fetchall()
     names = _names(account_id)
     limit = max(1, min(MAX_LIST, limit))
-    return {"total": len(rows), "items": [_view(r, names) for r in rows[offset: offset + limit]]}
+    page = rows[offset: offset + limit]
+    items = [_view(r, names) for r in page]
+    for row, item in zip(page, items):
+        if item.get("categories_to_check") is None:
+            item["categories_to_check"] = _backfill_count(account_id, row)
+    return {"total": len(rows), "items": items}
+
+
+def _backfill_count(account_id: int, row) -> int:
+    """A statement saved before the list showed category checks: counted once, from its rows with the
+    same suggestions it gets when opened, and kept in its summary (nothing else changes)."""
+    from app import transaction_categories
+    statement = _dec(row["result_enc"]) or {}
+    transaction_categories.categorise(statement, account_id, row["folder_id"], only_missing=True)
+    summary = _dec(row["summary_enc"]) or {}
+    summary["categories_to_check"] = count = categories_to_check(statement)
+    with _connect() as conn:
+        conn.execute("UPDATE bank_statements SET summary_enc=? WHERE id=? AND account_id=?",
+                     (_enc(summary), row["id"], account_id))
+    return count
 
 
 def get_statement(account_id: int, sid: str) -> dict[str, Any] | None:
@@ -176,7 +205,7 @@ def set_category(account_id: int, sid: str, index: int, category_id: str, rememb
     if category_id not in tc.BY_ID and not cc.get(account_id, category_id):
         raise ValueError("Unknown category.")
     with _connect() as conn:
-        row = conn.execute("SELECT result_enc, folder_id FROM bank_statements WHERE id=? AND account_id=? AND expires_at>?",
+        row = conn.execute("SELECT result_enc, summary_enc, folder_id FROM bank_statements WHERE id=? AND account_id=? AND expires_at>?",
                            (sid, account_id, _now().isoformat())).fetchone()
         if not row:
             return None
@@ -187,8 +216,10 @@ def set_category(account_id: int, sid: str, index: int, category_id: str, rememb
             raise ValueError("That row does not exist.")
         changed = tc.apply_choice(statement, index, category_id)
         remembered = tc.remember(account_id, rows[index], category_id, row["folder_id"]) if remember else False
-        conn.execute("UPDATE bank_statements SET result_enc=?, updated_at=? WHERE id=? AND account_id=?",
-                     (_enc(statement), _now().isoformat(), sid, account_id))
+        summary = _dec(row["summary_enc"]) if "summary_enc" in row.keys() else None
+        summary = {**(summary or _summary(statement)), "categories_to_check": categories_to_check(statement)}
+        conn.execute("UPDATE bank_statements SET result_enc=?, summary_enc=?, updated_at=? WHERE id=? AND account_id=?",
+                     (_enc(statement), _enc(summary), _now().isoformat(), sid, account_id))
     view = get_statement(account_id, sid)
     if view is not None:
         view["also_changed"], view["remembered"] = changed, remembered
