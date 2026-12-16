@@ -466,12 +466,28 @@ def _row_view(row) -> dict[str, Any]:
     }
 
 
+# The longest a website upload can take: the largest reading budget (10 minutes) plus waiting
+# for a turn. A row still 'processing' after this was interrupted (a restart, a dropped upload).
+STALE_PROCESSING_MINUTES = 20
+
+
+def _fail_stale(conn: Any, account_id: int | None = None) -> None:
+    """A crash or an interrupted upload must not leave a record stuck at 'processing' forever."""
+    stale = (_now() - timedelta(minutes=STALE_PROCESSING_MINUTES)).isoformat()
+    sql = "UPDATE invoice_documents SET status='failed', error='Processing did not finish.' WHERE status='processing' AND created_at<?"
+    if account_id is None:
+        conn.execute(sql, (stale,))
+    else:
+        conn.execute(sql + " AND account_id=?", (stale, account_id))
+
+
 def list_documents(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
                    date_from: str = "", date_to: str = "", folder: str = "", job: str = "", limit: int = 50,
                    offset: int = 0) -> dict[str, Any]:
     """Newest first. Filters run on the decrypted summaries of this account only.
     ``folder``: "" = all, "unfiled" = in no folder, otherwise a folder id."""
     with _connect() as conn:
+        _fail_stale(conn, account_id)     # shown as failed (and selectable) at once, not after the hourly sweep
         rows = conn.execute(
             "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? ORDER BY created_at DESC",
             (account_id, _now().isoformat())).fetchall()
@@ -937,10 +953,7 @@ def purge_expired() -> dict[str, int]:
         # Raw usage rows are only needed for the current period and recent history:
         # keep 400 days so the table cannot grow forever.
         conn.execute("DELETE FROM api_usage WHERE used_at<?", ((_now() - timedelta(days=400)).isoformat(),))
-        # A crash mid-processing must not leave a record stuck at 'processing' forever.
-        stale = (_now() - timedelta(minutes=15)).isoformat()
-        conn.execute("UPDATE invoice_documents SET status='failed', error='Processing did not finish.' "
-                     "WHERE status='processing' AND created_at<?", (stale,))
+        _fail_stale(conn)
     originals = remove_original_files(expired) + sweep_orphan_originals()
     return {"results": int(docs), "statements": int(statements), "sessions": int(sessions), "email_links": int(tokens), "original_files": originals}
 

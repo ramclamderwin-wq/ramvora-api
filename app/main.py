@@ -101,11 +101,13 @@ OCR_TIMEOUT_SECONDS = int(os.getenv("OCR_TIMEOUT_SECONDS", "30"))
 # One wall-clock budget per upload covering EVERY OCR pass (pages, photo clean-up
 # versions, fallbacks). Each Tesseract call gets only the time that is left, and
 # Tesseract runs as a child process that pytesseract kills when its time is up.
-OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "30"))
+# 60 s (was 30): the live server reads about 1.7x slower than a developer machine, and a long
+# or faint receipt used the whole 30 s before its item lines could be re-read (Recheck 20).
+OCR_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_REQUEST_BUDGET_SECONDS", "60"))
 # A PDF with several scanned pages gets more time: each extra scanned page adds this much, up to
 # the maximum. Each page gets a fair share, so one hard page cannot use up the others' time.
-OCR_SECONDS_PER_EXTRA_PAGE = float(os.getenv("OCR_SECONDS_PER_EXTRA_PAGE", "35"))
-OCR_MAX_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_MAX_REQUEST_BUDGET_SECONDS", "420"))
+OCR_SECONDS_PER_EXTRA_PAGE = float(os.getenv("OCR_SECONDS_PER_EXTRA_PAGE", "45"))      # was 35
+OCR_MAX_REQUEST_BUDGET_SECONDS = float(os.getenv("OCR_MAX_REQUEST_BUDGET_SECONDS", "600"))  # was 420
 # Very large images are scaled down before OCR (faster, bounded memory). 12 MP keeps
 # an A4 page at about 340 dpi, more than OCR needs.
 OCR_MAX_PIXELS = int(os.getenv("OCR_MAX_PIXELS", "12000000"))

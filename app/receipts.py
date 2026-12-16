@@ -650,8 +650,10 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
                     amounts[i] = fixed
                     misread.add(i)
                     break
-    # Worked out from total - tax (no subtotal was read): allow a few cents of rounding.
-    slack = Decimal("0.02") if _to_dec(subtotal) is not None else Decimal("0.05")
+    # Item prices on a till receipt add up to its printed subtotal exactly: a 2-cent gap is a
+    # misread price ("6.56" for 6.58, Recheck 20), so it is flagged. Worked out from total - tax
+    # (no subtotal was read): allow a few cents of rounding.
+    slack = Decimal("0") if _to_dec(subtotal) is not None else Decimal("0.05")
     adds_up = expected is not None and abs(sum(amounts) - expected) <= slack
     if not adds_up and (expected is None or sum(amounts) < expected / 2):
         # Only scraps were read (a faded or crumpled receipt): showing them would mislead.

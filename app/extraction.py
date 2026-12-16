@@ -887,6 +887,19 @@ def _no_decimal_amount_fields(segment_text: str) -> list[str]:
 
 _US_STATES = ("AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|"
               "NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY")
+
+def _stray_symbol(symbol: str, amount_context: str, text: str) -> bool:
+    """A lone euro or pound sign that OCR made out of something else (Recheck 20): on a receipt
+    full of '$' amounts, "Tax £2.35" is a misread '$'; in a product name ("GV 101N 50€") or a
+    code line it is no money sign at all. Such a sign does not decide the currency."""
+    sym = re.escape(symbol)
+    money = len(re.findall(sym + r"\s?\d[\d,.']*[.,]\d|\d[.,]\d{2}\s?" + sym, amount_context))
+    dollars = len(re.findall(r"\$\s?\d[\d,]*\.\d{2}", amount_context))
+    lines = sum(1 for line in text.splitlines() if symbol in line)
+    if money == 0:
+        return lines <= 1
+    return money == 1 and lines <= 1 and dollars >= 3
+
 _US_ADDRESS = re.compile(r"\b(?:" + _US_STATES + r")\s+\d{5}(?:-\d{4})?\b|\bUnited States\b|\bU\.?S\.?A\.?\b")
 # Another dollar country on the page (e.g. a Canadian supplier billing a US customer): '$' stays flagged.
 _OTHER_DOLLAR_COUNTRY = re.compile(r"\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b|\b(?:Canada|Australia|New Zealand|Singapore|Hong Kong|"
@@ -1088,9 +1101,9 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             currency = attached.group(1).upper()
         elif local:
             currency = local
-        elif "€" in amount_context:
+        elif "€" in amount_context and not _stray_symbol("€", amount_context, text):
             currency = "EUR"
-        elif "£" in amount_context:
+        elif "£" in amount_context and not _stray_symbol("£", amount_context, text):
             currency = "GBP"
         else:
             # Codes are printed in capitals: case-sensitive, so "Copperline" or "cop" is never COP.
@@ -1117,8 +1130,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     if total is not None:
         seen = {c for c in re.findall(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text)}
         seen |= {code for pattern, code in _LOCAL_SYMBOLS if pattern.search(text)}
-        seen |= {"EUR"} if "€" in text else set()
-        seen |= {"GBP"} if "£" in text else set()
+        seen |= {"EUR"} if "€" in text and not _stray_symbol("€", amount_context, text) else set()
+        seen |= {"GBP"} if "£" in text and not _stray_symbol("£", amount_context, text) else set()
         multi_currency = len(seen) > 1
         for line in text.splitlines():
             if not re.search(r"\b(?:total|amount\s+(?:due|payable)|balance\s+due|payable)\b", line, re.I):

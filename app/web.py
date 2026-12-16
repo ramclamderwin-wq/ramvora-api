@@ -557,6 +557,10 @@ async def _upload_invoice(file: UploadFile, folder_id: str, currency: str, direc
     except Exception:
         invoice_store.fail_document(doc_id, "Processing failed.")
         raise
+    except BaseException:
+        # The upload was cancelled part-way (the browser closed or the connection dropped).
+        invoice_store.fail_document(doc_id, "The upload was interrupted before it finished. Please upload the file again.")
+        raise
     from app import ai_fallback
     if ai_fallback.enabled():
         # Second reader (off unless the owner turned it on): Claude re-reads an invoice whose
