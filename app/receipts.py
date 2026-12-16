@@ -369,6 +369,18 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
             fix.review.add("total")
             fix.notes.append(f"The total was printed faintly (read as {short.normalize():f}); {short} was used. "
                              "Check it against the receipt.")
+            # The subtotal on the same receipt lost its last digit the same way ("Subtotal 9 1" for 9.10).
+            for ln in lines:
+                m = re.search(r"(?<![\d.,])\$?(\d{1,5})[.,\s](\d)\W{0,2}$", ln)
+                if _SUBTOTAL_LINE.search(ln) and m:
+                    sub = Decimal(f"{m.group(1)}.{m.group(2)}0")
+                    tax_now = Decimal(fix.tax or tax or "0")
+                    if sub + tax_now == short and str(sub) != (fix.subtotal or subtotal):
+                        fix.subtotal = str(sub)
+                        fix.review.add("subtotal")
+                        fix.notes.append(f"The subtotal was printed faintly (read as {sub.normalize():f}); {sub} was "
+                                         "used, which with the tax makes the total. Check it against the receipt.")
+                    break
     _sanity(fix, lines)
     return fix
 
@@ -473,7 +485,7 @@ _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total
 _NOT_ITEM = re.compile(r"\b(?:cashier|server|table|guest|check\s*#|ref\b|ref#|auth|order\s*#|ticket|terminal|"
                        r"transaction|trans\b|station|register|lane|store\s*#|tel\b|phone|change|tend|cash\s*back|"
                        r"tip\b|gratuity|discount\s+total|savings|you\s+saved|points|balance|regular\s+price|reg\.?\s+price|"
-                       r"return\s+value|was\s+\$?\d)", re.I)
+                       r"return\s+value|was\s+\$?\d|compare\s+at|reg(?:ular)?\s+\$\d)", re.I)
 _DATE_LIKE = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}")
 _QTY_FIRST = re.compile(r"^(\d{1,2})\s*(x\s*|@\s*|\s)(?=[A-Za-z*])", re.I)
 _BARCODE = re.compile(r"\s\d{8,14}\b")
@@ -491,8 +503,47 @@ def _clean_description(text: str) -> str:
     text = re.sub(r"^(?:[A-Za-z]{1,2}|\d)\s+(?=\d{1,2}\s*x\s)", "", text, flags=re.I)   # "™ 2x" read as "m 2x"
     text = re.sub(r"^[A-Za-z]\s+(?=\S{2,})", "", text)          # one stray letter from the margin: "a IGERANT"
     text = _BARCODE.sub(" ", text)
+    text = re.sub(r"^(?:E\s+)?\d{5,14}\s+(?=\S*[A-Za-z])", "", text.strip())   # "E 1322195 KS PAPER TWL": item number
     text = re.sub(r"(?:\s+(?:[A-Z]|[=|]))+\s*$", "", text)        # Walmart tax letters "F", "X", "N" and stray marks
     return re.sub(r"\s{2,}", " ", text).strip(" -|:*=")
+
+
+# A barcode line under the item's name: "04155458891  A  11.49" (Walgreens, CVS) - the price is on this
+# line, the name on the line above. The price may be read with a space or comma for the point ("5 99").
+_BARCODE_PRICE = re.compile(r"\d{8,14}\W{0,3}(?:\s+[A-Z]{1,2}\b)?\W{0,3}\s+\$?(\d{1,4})[.,\s](\d{2})\s*(?:[A-Z]{1,2}\b)?\W{0,3}$")
+# The same line with its price unreadable: "04155453963  A" (the item is there, its amount is not).
+_BARCODE_ONLY = re.compile(r"^\W{0,4}\d{8,14}\W{0,3}(?:\s+[A-Z]{1,2}\b)?\W{0,3}$")
+_REGULAR_PRICE = re.compile(r"\breg(?:ular)?\.?\s+price\s+\$?(\d{1,4})[.,](\d{2})\b", re.I)
+_SAVINGS = re.compile(r"\bsavings\s+\$?(\d{1,4})[.,](\d{2})\b", re.I)
+# "4 @ 3.76   15.04 F", "@ 10.68   21.36B", "6 @ 18.87   113.22": quantity at a unit price, the name above.
+_AT_LINE = re.compile(r"^\W{0,3}(?:(\d{1,3})\s*)?(?:@|at)\s*\$?(\d{1,4})[.,](\d{2})(?:\s*(?:/\s*[A-Za-z]{1,3}|ea))?"
+                      r"\s+\$?(\d{1,5})[.,](\d{2})\s*[A-Z]{0,2}\W{0,3}$", re.I)
+# A discount, savings or coupon line: "SC STORE CARD SAVINGS 1.50-", "356838 /1322195 2.00-", "-0.50".
+_MINUS_LINE = re.compile(r"(?:(?<![\d.,])(\d{1,4})[.,](\d{2})\s?-|-\s?\$?(\d{1,4})[.,](\d{2}))\s*[A-Z]?\W{0,3}$")
+# A price cut off by the edge of the scan: "Egg McMuffin Meal  7.6" (7.60), "Orange Juice 1.5(".
+_CUT_PRICE = re.compile(r"(?<![\d.,])(\d{1,3})[.,\s](\d)\W{0,2}$")
+
+
+def _name_line(ln: str) -> bool:
+    """A line that can be an item's name printed above its barcode/price line."""
+    return (len(re.sub(r"[^A-Za-z]", "", ln)) >= 3 and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(ln)
+            and not _ITEM_PRICE.search(ln) and not _BARCODE_ONLY.match(ln))
+
+
+def _cut_price_items(lines: list[str], expected: Decimal | None) -> list[tuple[str, Decimal]]:
+    """Items whose prices lost their last digit at the edge of the scan ("7.6" for 7.60). Kept only
+    when they add up to the subtotal exactly (itself read the same way), never guessed otherwise."""
+    if expected is None:
+        return []
+    rows = []
+    for ln in lines:
+        m = _CUT_PRICE.search(ln)
+        name = _clean_description(ln[:m.start()]) if m else ""
+        if m and len(re.sub(r"[^A-Za-z]", "", name)) >= 3 and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(ln):
+            rows.append((name, Decimal(f"{m.group(1)}.{m.group(2)}0")))
+    if rows and sum(a for _, a in rows) == expected:
+        return rows
+    return []
 
 
 def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax: str | None = None,
@@ -503,23 +554,84 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
     stop = next((i for i, ln in enumerate(lines) if _ITEM_STOP.search(ln)), None)
     if not stop:
         return [], []
-    rows: list[tuple[str, Decimal]] = []
+    rows: list[tuple[str, Decimal | None]] = []                    # None: an item whose price is unreadable
+    worked_out: dict[int, str] = {}                                # row -> how its price was worked out
     pending = ""                                                   # a name whose price is on the next line
-    for ln in lines[:stop]:
+    previous = ""                                                  # the line above, if it can be a name
+    for index, ln in enumerate(lines[:stop]):
         only = _ONLY_PRICE.match(ln)
-        if only and pending:
-            rows.append((pending, Decimal(f"{only.group(1)}.{only.group(2)}")))
-            pending = ""
+        if only and (pending or previous):
+            # "1 Veggie Tater Tot Bowl" / "$14.99", or "235572591311 2X4X8 STUD KD" / "27.32"
+            rows.append((pending or _clean_description(previous), Decimal(f"{only.group(1)}.{only.group(2)}")))
+            pending = previous = ""
+            continue
+        at = _AT_LINE.match(ln)
+        if at and (pending or previous):
+            name = pending or _clean_description(previous)
+            qty = at.group(1) or (_QTY_FIRST.match(name).group(1) if _QTY_FIRST.match(name) else None)
+            if qty and _QTY_FIRST.match(name):
+                name = name[_QTY_FIRST.match(name).end():].strip()
+            rows.append((f"{qty}x {name}" if qty and int(qty) <= 50 else name, Decimal(f"{at.group(4)}.{at.group(5)}")))
+            pending = previous = ""
+            continue
+        minus = _MINUS_LINE.search(ln)
+        if minus and rows and not _DATE_LIKE.search(ln):
+            # A discount on the item above (store card savings, coupon, member savings): it is
+            # part of the subtotal, so it is kept as a line of its own with a minus amount.
+            whole, cents = (minus.group(1), minus.group(2)) if minus.group(1) else (minus.group(3), minus.group(4))
+            label = _clean_description(ln[:minus.start()])
+            if len(re.sub(r"[^A-Za-z]", "", label)) < 3:
+                label = "Discount"
+            rows.append((label, -Decimal(f"{whole}.{cents}")))
+            pending = previous = ""
             continue
         m = _ITEM_PRICE.search(ln)
         name = _clean_description(ln[:m.start()]) if m else ""
+        barcode = _BARCODE_PRICE.search(ln)
+        if barcode and len(re.sub(r"[^A-Za-z]", "", _clean_description(ln[:barcode.start()]))) < 2 and previous:
+            rows.append((_clean_description(previous), Decimal(f"{barcode.group(1)}.{barcode.group(2)}")))
+            pending = previous = ""
+            continue
+        if _BARCODE_ONLY.match(ln) and previous:
+            rows.append((_clean_description(previous), None))
+            later = " ".join(lines[index + 1:min(stop, index + 4)])
+            regular, saved = _REGULAR_PRICE.search(later), _SAVINGS.search(later)
+            if regular and saved:
+                price = Decimal(f"{regular.group(1)}.{regular.group(2)}") - Decimal(f"{saved.group(1)}.{saved.group(2)}")
+                if price > 0:
+                    rows[-1] = (rows[-1][0], price)
+                    worked_out[len(rows) - 1] = (f"the regular price {regular.group(1)}.{regular.group(2)} minus the "
+                                                 f"savings {saved.group(1)}.{saved.group(2)}")
+            pending = previous = ""
+            continue
         if m and len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(name):
             rows.append((name, Decimal(f"{m.group(1)}.{m.group(2)}")))
-            pending = ""
+            pending = previous = ""
         elif not m and re.match(r"^\W{0,3}\d{1,2}\s+[A-Za-z]", ln) and not _NOT_ITEM.search(ln) and not _DATE_LIKE.search(ln):
             pending = _clean_description(ln)                       # "1 Veggie Tater Tot Bowl" / "$14.99"
+            previous = ln
         else:
             pending = ""
+            previous = ln if _name_line(ln) else ""
+    expected = _to_dec(subtotal)
+    if expected is None and _to_dec(total) is not None:
+        expected = _to_dec(total) - (_to_dec(tax) or Decimal(0)) - (_to_dec(tip) or Decimal(0))
+    unread = [i for i, (_, a) in enumerate(rows) if a is None]
+    if len(unread) == 1 and expected is not None:
+        # One item's price is unreadable and every other price was read: it is what is left of the subtotal.
+        rest = expected - sum(a for _, a in rows if a is not None)
+        if rest > 0:
+            rows[unread[0]] = (rows[unread[0]][0], rest)
+            worked_out[unread[0]] = "the subtotal minus the other items"
+    if any(a is None for _, a in rows):
+        keep = {i: j for j, i in enumerate(i for i, (_, a) in enumerate(rows) if a is not None)}
+        worked_out = {keep[i]: how for i, how in worked_out.items() if i in keep}
+        rows = [(n, a) for n, a in rows if a is not None]
+    cut = False
+    if not rows or (expected is not None and abs(sum(a for _, a in rows) - expected) > Decimal("0.02")):
+        cut_rows = _cut_price_items(lines[:stop], expected)
+        if cut_rows:
+            rows, worked_out, cut = cut_rows, {}, True
     if not rows:
         return [], []
 
@@ -555,7 +667,7 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
             qty, name = q.group(1), name[q.end():].strip()
         unit = (amount / int(qty)).quantize(Decimal("0.01")) if qty else amount
         review = [] if adds_up else ["line_total"]
-        if (i - 1) in misread:
+        if (i - 1) in misread or (i - 1) in worked_out or cut:
             review.append("line_total")
         items.append({"line_no": i, "description": name, "quantity": qty or "1",
                       "unit_price": f"{unit:.2f}", "line_total": f"{amount:.2f}",
@@ -566,6 +678,14 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
                "missing or misread." if expected is not None else
                "The item lines could not be checked against a subtotal.")
         issues.append({"severity": "warning", "field": "line_items", "message": msg})
+    for i in sorted(worked_out):
+        issues.append({"severity": "warning", "field": f"line_items[{i + 1}]",
+                       "message": f"The price could not be read; {amounts[i]:.2f} was worked out as "
+                                  f"{worked_out[i]}. Check it against the receipt."})
+    if cut:
+        issues.append({"severity": "warning", "field": "line_items",
+                       "message": "The prices are cut off at the edge of the scan (\"7.6\" for 7.60); they were read "
+                                  "with a 0 added and add up to the subtotal. Check them against the receipt."})
     for i in sorted(misread):
         issues.append({"severity": "warning", "field": f"line_items[{i + 1}]",
                        "message": f"The price was read as {rows[i][1]:.2f}; {amounts[i]:.2f} makes the items add up."})

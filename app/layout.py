@@ -80,10 +80,11 @@ class Line:
 
 # --------------------------------------------------------------------------- words
 
-def words_from_image(image, *, lang: str = "eng", timeout: int = 60, min_conf: float = 0.0) -> list[Word]:
+def words_from_image(image, *, lang: str = "eng", timeout: int = 60, min_conf: float = 0.0,
+                     config: str = "") -> list[Word]:
     """OCR an image and return words with pixel boxes (top-left origin)."""
     import pytesseract
-    data = pytesseract.image_to_data(image, lang=lang, config="--psm 6",
+    data = pytesseract.image_to_data(image, lang=lang, config=f"--psm 6 {config}".strip(),
                                      output_type=pytesseract.Output.DICT, timeout=timeout)
     words: list[Word] = []
     for i, text in enumerate(data["text"]):

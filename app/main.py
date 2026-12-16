@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import asyncio
 import contextvars
+import copy
 import os
 import base64
 import hashlib
@@ -47,6 +48,7 @@ from app import owner as owner_stats
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
 from app.photo_prep import prepare_photo
+from app.receipt_zone import reread_items
 from app.photo import best_reading, consistency, header_fields, is_believable, is_complete
 from app.products import default_product, get_product, visible_products
 from app.platform import ApiError, install_error_handlers, mount_products, quota_for
@@ -116,6 +118,8 @@ MAX_FILE_JOBS_PER_KEY = int(os.getenv("MAX_FILE_JOBS_PER_KEY", "1"))
 # Extra OCR passes for hard photos (shadows, stamps, small text). Only runs when the
 # first reading does not reconcile; set to "false" to always use a single pass.
 # Phone photos of a receipt on a table: crop to the paper, straighten, turn upright first.
+# Receipts whose item lines did not add up are re-read in that area only (several cleaned-up versions).
+RECEIPT_ITEM_REREAD = os.getenv("RECEIPT_ITEM_REREAD", "true").strip().lower() not in {"0", "false", "no", "off"}
 PHOTO_PREP = os.getenv("PHOTO_PREP", "true").strip().lower() not in ("0", "false", "no", "off")
 PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
 # Scanned invoices with a ruled "Date | Invoice #" box: read the box again when the first reading
@@ -808,6 +812,34 @@ def _original_reads_better(info, prepared_text: str, original_text: str) -> bool
     return original_sure > max(1.3 * prepared_sure, prepared_sure + 3)
 
 
+def _reread_receipt_items(image: Image.Image, text: str, layout: tuple[list, int] | None) -> str:
+    """A receipt whose item lines did not add up: re-read that area (app/receipt_zone.py). Never
+    fails the page and never runs into the time budget: the text is returned as it was.
+    ``layout`` is (words, height of the image they were read from) of the reading ``text`` came from."""
+    if not RECEIPT_ITEM_REREAD or layout is None:
+        return text
+    remaining = _ocr_remaining()
+    if remaining is not None and remaining < 12:
+        return text
+    words, height = layout
+
+    def read_words(version: Image.Image, config: str) -> list:
+        left = _ocr_remaining()
+        if left is not None and left < 6:
+            raise RuntimeError("no time left for another item reading")
+        return words_from_image(version, lang=OCR_LANGUAGES, timeout=min(8.0, left - 4) if left else 8.0, config=config)
+
+    try:
+        better = reread_items(image, [copy.copy(w) for w in words], height / max(1, image.height), text, read_words)
+    except Exception:
+        logger.exception("receipt item re-read failed")
+        better = None
+    if better:
+        logger.info("receipt_items_reread")
+        return better
+    return text
+
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
@@ -834,6 +866,7 @@ def _ocr_image(image: Image.Image) -> str:
     try:
         prepared = _prepare_for_ocr(image)
         first_pass = True
+        layouts: dict[str, tuple[list, int]] = {}
 
         def read(version: Image.Image) -> tuple[str, float]:
             # Layout-aware reading: word positions decide columns and table rows.
@@ -862,6 +895,7 @@ def _ocr_image(image: Image.Image) -> str:
                 if key and w.conf >= 0:
                     token_conf[key] = min(token_conf.get(key, 100.0), w.conf)
             info.readings[text_out] = token_conf
+            layouts[text_out] = (words, version.height)
             return text_out, (sum(confs) / len(confs) if confs else 0.0)
 
         text, conf = read(prepared)
@@ -894,7 +928,9 @@ def _ocr_image(image: Image.Image) -> str:
         if text.strip():
             for key, conf in (info.readings.get(text) or {}).items():
                 info.word_conf[key] = min(info.word_conf.get(key, 100.0), conf)
-            return _header_box_rescue(image, text)
+            found = layouts.get(text)
+            text = _header_box_rescue(image, text)
+            return _reread_receipt_items(image, text, found)
         return pytesseract.image_to_string(
             prepared, lang=OCR_LANGUAGES, config="--psm 6", timeout=_ocr_timeout()
         )
