@@ -46,7 +46,8 @@ from app.admin import router as admin_router
 from app import owner as owner_stats
 from app.net import client_ip
 from app.layout import reconstruct, words_from_image, words_from_pdf_page
-from app.photo import best_reading, is_believable, is_complete
+from app.photo_prep import prepare_photo
+from app.photo import best_reading, consistency, header_fields, is_believable, is_complete
 from app.products import default_product, get_product, visible_products
 from app.platform import ApiError, install_error_handlers, mount_products, quota_for
 from app.security import (
@@ -114,6 +115,8 @@ FILE_QUEUE_WAIT_SECONDS = float(os.getenv("FILE_QUEUE_WAIT_SECONDS", "20"))
 MAX_FILE_JOBS_PER_KEY = int(os.getenv("MAX_FILE_JOBS_PER_KEY", "1"))
 # Extra OCR passes for hard photos (shadows, stamps, small text). Only runs when the
 # first reading does not reconcile; set to "false" to always use a single pass.
+# Phone photos of a receipt on a table: crop to the paper, straighten, turn upright first.
+PHOTO_PREP = os.getenv("PHOTO_PREP", "true").strip().lower() not in ("0", "false", "no", "off")
 PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
 # Scanned invoices with a ruled "Date | Invoice #" box: read the box again when the first reading
 # has no invoice number or date (owner report 2026-12-11). HEADER_BOX_RESCUE=off switches it off.
@@ -778,16 +781,56 @@ def _header_box_rescue(image: Image.Image, text: str) -> str:
     return extra + "\n" + text
 
 
+# Set while reading a photo uploaded as an image file (not a page inside a PDF).
+_PHOTO_UPLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar("photo_upload", default=False)
+
+
+def _reading_score(text: str) -> float:
+    """How complete and self-consistent a reading is (the photo rescue's measure)."""
+    score, _total = consistency(text)
+    return score + header_fields(text)
+
+
+def _sure_words(info, text: str) -> int:
+    """Words in a reading that the OCR engine is confident about (3+ letters or digits)."""
+    confs = info.readings.get(text) or {}
+    return sum(1 for key, conf in confs.items() if conf >= 70 and sum(ch.isalnum() for ch in key) >= 3)
+
+
+def _original_reads_better(info, prepared_text: str, original_text: str) -> bool:
+    """Keep the photo as taken only when its reading is clearly better than the cleaned-up one:
+    more complete and consistent, or (when that is a tie) clearly more words read with confidence
+    (a wrongly turned crop reads as noise)."""
+    prepared_score, original_score = _reading_score(prepared_text), _reading_score(original_text)
+    if original_score != prepared_score:
+        return original_score > prepared_score
+    prepared_sure, original_sure = _sure_words(info, prepared_text), _sure_words(info, original_text)
+    return original_sure > max(1.3 * prepared_sure, prepared_sure + 3)
+
+
 def _ocr_image(image: Image.Image) -> str:
     _require_tesseract()
     image = ImageOps.exif_transpose(image)
     if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_IMAGE_PIXELS:
         raise HTTPException(status_code=413, detail="Image dimensions are too large.")
     info = _ocr_info()
-    if image.width * image.height > OCR_MAX_PIXELS:
-        scale = (OCR_MAX_PIXELS / (image.width * image.height)) ** 0.5
+    as_taken = None          # the photo as uploaded, when a cleaned-up copy is read first
+    if PHOTO_PREP and _PHOTO_UPLOAD.get():
+        # Only photos uploaded as images: pages inside a PDF (scanner apps, CamScanner) are already
+        # cropped and straight, and are read exactly as before.
+        found = prepare_photo(image)
+        if found.cropped:
+            logger.info("photo_prepared angle=%.1f turned=%s", found.angle, found.turned)
+            as_taken, image = image, found.image
+
+    def fit(picture: Image.Image) -> Image.Image:
+        if picture.width * picture.height <= OCR_MAX_PIXELS:
+            return picture
+        scale = (OCR_MAX_PIXELS / (picture.width * picture.height)) ** 0.5
         info.scale = min(info.scale, scale)
-        image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.LANCZOS)
+        return picture.resize((max(1, int(picture.width * scale)), max(1, int(picture.height * scale))), Image.LANCZOS)
+
+    image = fit(image)
     try:
         prepared = _prepare_for_ocr(image)
         first_pass = True
@@ -822,6 +865,22 @@ def _ocr_image(image: Image.Image) -> str:
             return text_out, (sum(confs) / len(confs) if confs else 0.0)
 
         text, conf = read(prepared)
+        if as_taken is not None and not is_complete(text):
+            remaining = _ocr_remaining()
+            if remaining is None or remaining > 10:
+                # The cleaned-up photo did not give a complete reading: also read the photo as it
+                # was taken (exactly as before this step existed) and keep the better reading.
+                hit_before = info.budget_hit
+                try:
+                    original = fit(as_taken)
+                    original_prepared = _prepare_for_ocr(original)
+                    other_text, other_conf = read(original_prepared)
+                except (RuntimeError, HTTPException):
+                    other_text = None          # ran out of time: keep the cleaned-up reading
+                    info.budget_hit = hit_before
+                if other_text is not None and _original_reads_better(info, text, other_text):
+                    logger.info("photo_prepared_not_used")
+                    image, prepared, text, conf = original, original_prepared, other_text, other_conf
         remaining = _ocr_remaining()
         if PHOTO_RESCUE and not is_complete(text):
             if remaining is None or remaining > 8:
@@ -1104,7 +1163,11 @@ def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, b
             image = Image.open(io.BytesIO(data))
             if image.width * image.height > MAX_IMAGE_PIXELS:
                 raise HTTPException(status_code=413, detail="Image dimensions are too large.")
-            text = _ocr_image(image)
+            token = _PHOTO_UPLOAD.set(True)
+            try:
+                text = _ocr_image(image)
+            finally:
+                _PHOTO_UPLOAD.reset(token)
     except HTTPException:
         raise
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:

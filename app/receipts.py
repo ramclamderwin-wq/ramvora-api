@@ -355,6 +355,13 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
     tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
     if len(tips) == 1 and tips[0] > 0 and fix.total and Decimal(fix.total) > tips[0]:
         fix.tip = str(tips[0])
+    unread = _unread_tip(lines, fix.subtotal, fix.tax)
+    if unread and not tips:
+        fix.total, fix.tip = str(unread[0]), str(unread[1])
+        fix.review.add("tip")
+        fix.notes = [n for n in fix.notes if not n.startswith("The total line read as")]
+        fix.notes.append(f"The tip amount could not be read; it was worked out as the total {unread[0]} minus "
+                         f"the subtotal and tax ({unread[1]}). Check it against the receipt.")
     if fix.total is None:
         short = _short_total(lines)
         if short is not None:
@@ -364,6 +371,26 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
                              "Check it against the receipt.")
     _sanity(fix, lines)
     return fix
+
+
+def _unread_tip(lines: list[str], subtotal: str | None, tax: str | None) -> tuple[Decimal, Decimal] | None:
+    """A restaurant slip whose "Tip:" amount could not be read (a handwritten or faint tip, or OCR
+    reading "7.77" as "AT"), with the "Total:" printed below it: (total, tip). The total is the
+    amount below the tip line; the tip is that total minus subtotal and tax. Only when the tip
+    comes out between 0 and half of the bill."""
+    if subtotal is None:
+        return None
+    base = Decimal(subtotal) + (Decimal(tax) if tax else Decimal("0"))
+    for i, ln in enumerate(lines):
+        if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) and not _amounts(ln):
+            for later in lines[i + 1:i + 4]:
+                if _TOTAL_LINE.search(later) and not _TAX_LINE.search(later) and not _TIP_LINE.search(later):
+                    found = _amounts(later)
+                    if found and base < found[-1] <= base * Decimal("1.5"):
+                        return found[-1], found[-1] - base
+                    return None
+            return None
+    return None
 
 
 def _short_total(lines: list[str]) -> Decimal | None:
@@ -415,6 +442,21 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
         # "TAX 1  7.000 %  1.35" and "TAX 2  2.000 %  0.20": two rates, both charged.
         if len(taxes) >= 2 and sub + sum(taxes) + extra == total:
             fix.tax = f"{sum(taxes):.2f}"
+            return
+        # "Sales Tax 339": the decimal point was lost. Used only when those exact digits are what
+        # subtotal + tax (+ tip) = total needs.
+        for rest in {total - sub - extra, total - sub}:
+            if Decimal("0") < rest < total:
+                want = f"{rest:.2f}".replace(".", "")
+                for ln in lines:
+                    if _TAX_LINE.search(ln) and not _INFO_TAX.search(ln) and not _amounts(ln) \
+                            and re.search(r"(?<![\d.,])" + want + r"(?![\d.,])", ln):
+                        fix.tax = f"{rest:.2f}"
+                        fix.review.add("tax")
+                        fix.notes = [n for n in fix.notes if not n.startswith("The tax could not be read clearly")]
+                        fix.notes.append(f"The tax was read without its decimal point; {fix.tax} matches the subtotal "
+                                         "and total, so it was used. Check it against the receipt.")
+                        return
 
 
 # --------------------------------------------------------------------------- receipt item lines
