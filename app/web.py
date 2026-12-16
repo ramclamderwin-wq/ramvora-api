@@ -916,8 +916,11 @@ def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSess
                         raise ApiError(404, "not_found", "That page does not exist.")
                     pdf_page = document[page - 1]
                     try:
-                        width = pdf_page.get_size()[0] or 612
-                        bitmap = pdf_page.render(scale=min(3.0, PREVIEW_MAX_SIDE / width))
+                        # Sized by the LONGER side: the picture is shrunk to PREVIEW_MAX_SIDE anyway, and a
+                        # long receipt drawn by its width alone (2000 x 8300 px, over 200 MB) ran the
+                        # 512 MB server out of memory when a few were opened at once (2026-12-16).
+                        longest = max(pdf_page.get_size()) or 842
+                        bitmap = pdf_page.render(scale=min(3.0, PREVIEW_MAX_SIDE / longest))
                         try:
                             view = bitmap.to_pil()
                             image = view.convert("RGB")
@@ -931,7 +934,9 @@ def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSess
         else:
             if page != 1:
                 raise ApiError(404, "not_found", "That page does not exist.")
-            image = ImageOps.exif_transpose(Image.open(_io.BytesIO(data)))
+            picture = Image.open(_io.BytesIO(data))
+            picture.draft("RGB", (PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE))   # a big JPEG is decoded at a smaller size
+            image = ImageOps.exif_transpose(picture)
             image = image.convert("RGB")
         image.thumbnail((PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE))
         out = _io.BytesIO()
