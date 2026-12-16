@@ -32,7 +32,7 @@ def test_original_is_kept_encrypted_and_only_its_owner_can_see_it(env):
     assert r.status_code == 200 and r.content == sent and r.headers["content-type"] == "application/pdf"
     assert "attachment" in r.headers["content-disposition"]
     p = c.get(f"/web/api/invoices/{doc['id']}/preview")
-    assert p.status_code == 200 and p.headers["content-type"] == "image/png" and p.headers["x-page-count"] == "1"
+    assert p.status_code == 200 and p.headers["content-type"] == "image/jpeg" and p.headers["x-page-count"] == "1"
     assert Image.open(io.BytesIO(p.content)).size[0] > 500
     # Another account (and a signed-out visitor) gets nothing.
     other = register(env, "other@corp.test")
@@ -57,7 +57,7 @@ def test_photo_preview_and_download(env):
     doc = r.json()
     assert doc["original"]["type"] == "image/jpeg"
     assert c.get(f"/web/api/invoices/{doc['id']}/original").content == buf.getvalue()
-    assert c.get(f"/web/api/invoices/{doc['id']}/preview").headers["content-type"] == "image/png"
+    assert c.get(f"/web/api/invoices/{doc['id']}/preview").headers["content-type"] == "image/jpeg"
     assert c.get(f"/web/api/invoices/{doc['id']}/preview", params={"page": 2}).status_code == 404
 
 

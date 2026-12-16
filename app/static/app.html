@@ -1228,7 +1228,12 @@ function originalCard(d) {
     return ` · invoice ${s.index} of ${d.bundle_count}`;
   };
   const src = () => `/web/api/invoices/${d.id}/preview?page=${page}`;
+  // A scanned page takes a moment to arrive: say so, so the empty box does not look broken (Re-check 21).
+  const LOADING = "Loading the original…";
+  const status = h("p", {class: "muted small", role: "status"}, LOADING);
   const img = h("img", {class: "original", src: src(), alt: `Original invoice, page ${page}`, loading: "lazy"});
+  img.addEventListener("load", () => { status.hidden = true; });
+  img.addEventListener("error", () => { status.hidden = false; status.textContent = "The original could not be shown here. Use Open full size or Download original."; });
   const open = h("a", {class: "btn light small", href: src(), target: "_blank", rel: "noopener"}, "Open full size");
   const label = h("span", {class: "muted small"}, `Page ${page} of ${pages}${where()}`);
   const go = step => {
@@ -1239,13 +1244,14 @@ function originalCard(d) {
     if (s && s.id !== d.id && s.status === "done") {   // another invoice's page: show its results
       ORIGINAL_PAGE = {id: s.id, page}; KEEP_SCROLL = true; location.hash = "#invoice/" + s.id; return;
     }
+    status.hidden = false; status.textContent = LOADING;
     img.src = src(); img.alt = `Original invoice, page ${page}`; open.href = src(); label.textContent = `Page ${page} of ${pages}${where()}`;
   };
   return h("div", {class: "card grid", style: "gap:12px"},
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Original invoice"),
       h("div", {class: "row"}, open,
         h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/original`).catch(e => toast(e.message))}, "Download original"))),
-    h("div", {class: "original-wrap"}, img),
+    h("div", {class: "original-wrap"}, status, img),
     pages > 1 || nextSpot || prevSpot ? h("div", {class: "row", style: "justify-content:center"},
       h("button", {class: "btn light small", onclick: () => go(-1)}, "← Previous"), label,
       h("button", {class: "btn light small", onclick: () => go(1)}, "Next →")) : null,

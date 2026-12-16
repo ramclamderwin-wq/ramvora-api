@@ -279,10 +279,16 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
                     and re.search(r"(?<!\d)" + want[:-2] + r"\D?" + want[-2:] + r"(?!\d)", ln):
                 votes.setdefault(expected, set()).add("total line")
                 break
+    if current == 0 and any(v > 0 and "payment" in votes[v] for v in votes):
+        votes.pop(current, None)     # see the "Total: $0.00" note below
     best = max(votes, key=lambda v: (len(votes[v]), "total" in votes[v], "subtotal" in votes[v]), default=None)
     support = len(votes.get(best, ())) if best is not None else 0
     if misread and best is not None and best != current and "subtotal" in votes[best]:
         support = max(support, 2)    # the only readable total-like line is the subtotal (plus tax)
+    # "Total: $0.00" on a receipt that was paid $18.02: a misread line (often the tax line) never wins
+    # over money that was actually paid (Re-check 21, Northgate). Used, but flagged for checking.
+    if current == 0 and best is not None and best > 0 and "payment" in votes[best]:
+        support = max(support, 2)
     sub_out = subtotal
     if best is not None and support >= 2 and best != current:
         if sub_value is not None and sub_value + tax_value != best and items is not None and items + tax_value == best:
@@ -290,10 +296,11 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
         elif not subtotal and sub_value is not None:
             sub_out = str(sub_value)
         sources = " and ".join(sorted(votes[best] - {"total"})).replace("subtotal", "subtotal plus tax")
+        verb = "agree on" if " and " in sources else "shows"     # "the payment shows 18.02"
         if current is None:
-            return str(best), sub_out, (f"No total line could be read; the {sources} agree on {best}, which was used. "
+            return str(best), sub_out, (f"No total line could be read; the {sources} {verb} {best}, which was used. "
                                         "Check it against the receipt.")
-        return str(best), sub_out, (f"The total line read as {current}, but the {sources} agree on {best}; {best} "
+        return str(best), sub_out, (f"The total line read as {current}, but the {sources} {verb} {best}; {best} "
                                     "was used. Check it against the receipt.")
     if current is not None and support < 2:
         return str(current), subtotal, ("The total could not be cross-checked against another line of the receipt "

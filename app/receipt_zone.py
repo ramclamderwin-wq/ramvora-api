@@ -107,14 +107,17 @@ def _with_price(text: str, price: Decimal) -> str:
     return f"{text[:m.start()].rstrip(' $')}   {price:.2f}"
 
 
+def _is_price_line(text: str) -> bool:
+    return bool(R._ITEM_PRICE.search(text) or R._BARCODE_PRICE.search(text) or R._CUT_PRICE.search(text))
+
+
 def item_zone(words: list[Word], scale: float) -> tuple[int, int, str, str] | None:
     """(top, bottom, first line, stop line) of the item lines, in the page image's pixels."""
     lines = group_lines(words)
     stop = next((i for i, ln in enumerate(lines) if R._ITEM_STOP.search(ln.text)), None)
     if not stop:
         return None
-    first = next((i for i, ln in enumerate(lines[:stop])
-                  if R._ITEM_PRICE.search(ln.text) or R._BARCODE_PRICE.search(ln.text) or R._CUT_PRICE.search(ln.text)), None)
+    first = next((i for i, ln in enumerate(lines[:stop]) if _is_price_line(ln.text)), None)
     if first is None:
         return None
     start = max(0, first - 3)
@@ -329,22 +332,33 @@ def reread_items(image: Image.Image, words: list[Word], scale: float, text: str,
         stop = stripped.index(stop_line.strip(), start)
     except ValueError:
         return None
-    for keep_first in (False, True):
-        # Clearer names from the other readings first; if that changes any other detail of the
-        # receipt (a garbled name read as a currency code), the first reading's own lines.
-        new_text = "\n".join(lines[:start] + _emit(clusters, picks, keep_first) + lines[stop:])
-        after = extract_invoice_fields(new_text)["fields"]
-        if all(after.get(k) == before.get(k) for k in before):
-            break
-    else:
-        return None                                   # the re-read must not change any other detail
-    new_items, new_issues = R.receipt_items(new_text, after.get("subtotal"), after.get("total"), after.get("tax"),
-                                            after.get("tip"))
-    if not new_items:
-        return None
+    # The area read again starts a few lines above the first item. When it starts at the top of the
+    # receipt, rewriting it can also change the shop's name: then the receipt's own lines are kept
+    # down to its first price line and only the item lines from there on are rewritten (Re-check 21).
+    head = next((i for i in range(start, stop) if _is_price_line(stripped[i])), None)
+    first_picked = next((i for i, prices in enumerate(picks) if prices), None)
+    attempts = [(False, False), (True, False)]
+    if head is not None and head > start and first_picked is not None:
+        attempts += [(False, True), (True, True)]
 
     def gap(found: list[dict]) -> Decimal:
         return abs(sum(Decimal(i["line_total"]) for i in found) - target) if found else target
 
-    better = (not new_issues and (issues or not items)) or (len(new_items) >= len(items) and gap(new_items) < gap(items))
-    return new_text if better else None
+    for keep_first, keep_head in attempts:
+        # Clearer names from the other readings first; if that changes any other detail of the
+        # receipt (a garbled name read as a currency code), the first reading's own lines.
+        if keep_head:
+            body = _emit(clusters[first_picked:], picks[first_picked:], keep_first)
+            new_text = "\n".join(lines[:head] + body + lines[stop:])
+        else:
+            new_text = "\n".join(lines[:start] + _emit(clusters, picks, keep_first) + lines[stop:])
+        after = extract_invoice_fields(new_text)["fields"]
+        if not all(after.get(k) == before.get(k) for k in before):
+            continue                                  # the re-read must not change any other detail
+        new_items, new_issues = R.receipt_items(new_text, after.get("subtotal"), after.get("total"), after.get("tax"),
+                                                after.get("tip"))
+        if not new_items:
+            continue
+        if (not new_issues and (issues or not items)) or (len(new_items) >= len(items) and gap(new_items) < gap(items)):
+            return new_text
+    return None

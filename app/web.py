@@ -899,7 +899,7 @@ def download_original(doc_id: str, me: WebSession = Depends(current)) -> Respons
 
 @router.get("/invoices/{doc_id}/preview")
 def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSession = Depends(current)) -> Response:
-    """A PNG picture of one page of the original, for showing next to the result."""
+    """A JPEG picture of one page of the original, for showing next to the result."""
     import io as _io
     from PIL import Image, ImageOps
     data, content_type, _ = _original_or_404(me, doc_id)
@@ -940,13 +940,15 @@ def preview_original(doc_id: str, page: int = Query(1, ge=1, le=50), me: WebSess
             image = image.convert("RGB")
         image.thumbnail((PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE))
         out = _io.BytesIO()
-        image.save(out, "PNG", optimize=True)
+        # JPEG, not PNG: a scanned page as PNG was 1.3 MB and took 1-3 s just to compress, so the
+        # preview box stayed blank for seconds (Re-check 21). At quality 90 it is ~0.3 MB and instant.
+        image.save(out, "JPEG", quality=90)
     except ApiError:
         raise
     except Exception as exc:
         logger.exception("preview_failed")
         raise ApiError(422, "unreadable", "A preview of this file could not be made. Download the original instead.") from exc
-    return Response(out.getvalue(), media_type="image/png", headers={
+    return Response(out.getvalue(), media_type="image/jpeg", headers={
         "Cache-Control": "private, no-store", "X-Page-Count": str(page_count), "X-Content-Type-Options": "nosniff"})
 
 
