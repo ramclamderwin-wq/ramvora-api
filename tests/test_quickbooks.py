@@ -296,3 +296,28 @@ def test_quickbooks_buttons_after_upload_on_the_invoice_page_and_for_folders():
     assert "function qbButton(" in page and "quickbooksDialog(ids, scope = {})" in page
     assert page.count("qbButton(") >= 5           # helper + upload (single, bundle) + invoice page + large file
     assert 'h("option", {value: "quickbooks"}, "QuickBooks…")' in page and "quickbooksDialog([], {folder})" in page
+
+
+# Owner 2026-12-17: "Everything just needs to be easy access a no brainer for the customers".
+# "All" in the invoice list can be exported in one go, like a folder, without ticking rows.
+def test_everything_can_be_exported_in_one_file(env, monkeypatch):
+    monkeypatch.setenv("QUICKBOOKS_EXPORT", "on")
+    c = register(env)
+    fo = c.post("/web/api/folders", json={"name": "Client A"}).json()
+    c.post("/web/api/invoices", files={"file": ("a.pdf", pdf_bytes(INVOICE), "application/pdf")}, data={"folder_id": fo["id"]})
+    upload(c, name="outside.pdf")
+    r = c.post("/web/api/invoices/export-folder", json={"folder": "all", "format": "csv"})
+    assert r.status_code == 200 and 'filename="ramvora-all-invoices-2.csv"' in r.headers["content-disposition"]
+    assert c.post("/web/api/invoices/quickbooks/check", json={"folder": "all"}).json()["included"] == 2
+    # Another account sees only its own (none), and folders still export as before.
+    other = register(env, "other@corp.test")
+    assert other.post("/web/api/invoices/export-folder", json={"folder": "all", "format": "csv"}).status_code == 404
+    r = c.post("/web/api/invoices/export-folder", json={"folder": fo["id"], "format": "csv"})
+    assert r.status_code == 200 and 'ramvora-Client-A-invoices-1.csv' in r.headers["content-disposition"]
+
+
+def test_a_download_all_bar_appears_after_uploading_several_files():
+    from pathlib import Path
+    page = Path(__file__).resolve().parents[1].joinpath("app/static/app.html").read_text()
+    assert "function uploadedBar(queue)" in page and "uploadedBar(queue);" in page
+    assert "Download them all:" in page and 'invoiceFolderExport(FILTERS.folder || "all")' in page

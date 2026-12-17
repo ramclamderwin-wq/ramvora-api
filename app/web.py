@@ -994,22 +994,22 @@ def _folder_file_name(folder: dict[str, Any] | None) -> str:
 
 
 class FolderExportBody(BaseModel):
-    folder: str = Field(pattern="^(unfiled|[0-9a-f]{32})$")
+    folder: str = Field(pattern="^(all|unfiled|[0-9a-f]{32})$")       # "all" = every invoice of the account
     format: str = Field(pattern="^(json|csv|items_csv)$")
 
 
 @router.post("/invoices/export-folder")
 def export_invoice_folder(body: FolderExportBody, me: WebSession = Depends(current)) -> PlainTextResponse:
-    """Every invoice in one folder (or Unfiled), in one file."""
+    """Every invoice in one folder (or Unfiled, or "all" of them), in one file."""
     import re as _re
     account_id = int(me.account["id"])
-    folder = None if body.folder == "unfiled" else invoice_store.get_folder(account_id, body.folder)
-    if body.folder != "unfiled" and not folder:
+    folder = None if body.folder in ("all", "unfiled") else invoice_store.get_folder(account_id, body.folder)
+    if body.folder not in ("all", "unfiled") and not folder:
         raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
     docs = invoice_store.folder_documents(account_id, body.folder)
     if not docs:
         raise ApiError(404, "not_found", "This folder has no finished invoices to export.")
-    name = _folder_file_name(folder)
+    name = "all" if body.folder == "all" else _folder_file_name(folder)
     return _export(docs, body.format, f"ramvora-{name}-invoices-{len(docs)}")
 
 
@@ -1044,7 +1044,7 @@ def _quickbooks_docs(ids: list[str], me: "WebSession", folder: str | None = None
         raise ApiError(404, "not_found", "Not Found")
     account_id = int(me.account["id"])
     if folder:
-        if folder != "unfiled" and not invoice_store.get_folder(account_id, folder):
+        if folder not in ("all", "unfiled") and not invoice_store.get_folder(account_id, folder):
             raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
         docs = invoice_store.folder_documents(account_id, folder)
         if not docs:

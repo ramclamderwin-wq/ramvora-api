@@ -750,10 +750,12 @@ def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:
 
 
 def folder_documents(account_id: int, folder: str, cap: int = 5000) -> list[dict[str, Any]]:
-    """Every finished invoice in a folder ("unfiled" = in no folder), oldest first, for a whole-folder export."""
+    """Every finished invoice in a folder ("unfiled" = in no folder, "all" = every one), oldest first, for a whole-folder export."""
     sql = "SELECT * FROM invoice_documents WHERE account_id=? AND expires_at>? AND status='done'"
     args: list[Any] = [account_id, _now().isoformat()]
-    if folder == "unfiled":
+    if folder == "all":
+        pass                                  # every finished invoice of the account
+    elif folder == "unfiled":
         sql += " AND folder_id IS NULL"
     else:
         sql += " AND folder_id=?"

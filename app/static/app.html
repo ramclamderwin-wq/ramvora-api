@@ -441,6 +441,22 @@ async function process(files, queue) {
   const turns = items.map((item, i) => (UPLOAD_CHAIN = UPLOAD_CHAIN.then(() => uploadOne(files[i], item, opts, batch)).catch(() => {})));
   await Promise.all(turns);
   await loadMe();
+  uploadedBar(queue);
+}
+// One bar above the uploaded files: everything read on this page in one download, so nobody has
+// to open or tick each file (owner 2026-12-17: "easy access, a no brainer for the customers").
+function uploadedBar(queue) {
+  const ids = [...queue.children].flatMap(it => (it.dataset.ids || "").split(",").filter(Boolean)).slice(0, 200);
+  if (queue._bar) queue._bar.remove();
+  if (ids.length < 2) return;
+  const dl = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids, format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
+  queue._bar = h("div", {class: "banner info uploaded-all", style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"},
+    h("strong", {}, `${fmt(ids.length)} invoices and receipts read. Download them all:`),
+    qbButton(ids, "QuickBooks…"),
+    h("button", {class: "btn light small", onclick: dl("csv")}, "Spreadsheet (CSV)"),
+    h("button", {class: "btn light small", onclick: dl("items_csv")}, "Line items (CSV)"),
+    h("a", {class: "btn light small", href: "#invoices"}, "See them in the list"));
+  queue.before(queue._bar);
 }
 async function uploadOne(file, item, opts, batch) {
   const status = item.querySelector(".badge"), sp = item.querySelector(".spin");
@@ -519,11 +535,12 @@ async function uploadOne(file, item, opts, batch) {
         ? h("a", {class: "btn light small", href: "#invoice/" + b.id}, `${pagesLabel(b)}: ${b.supplier_name || b.invoice_number || "View"}`)
         : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
       const done = doc.bundle.filter(b => b.status === "done").map(b => b.id);
+      item.dataset.ids = done.join(",");
       if (done.length) item.append(qbButton(done, `QuickBooks (${done.length})…`));
     } else {
       status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
       item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
-      if (doc.status === "done" || !doc.status) item.append(qbButton([doc.id]));
+      if (doc.status === "done" || !doc.status) { item.dataset.ids = doc.id; item.append(qbButton([doc.id])); }
     }
   } catch (err) {
     stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
@@ -654,7 +671,7 @@ VIEWS.invoices = async () => {
       h("div", {class: "row"}, qbButton([], "QuickBooks…", {job: FILTERS.job}),
         h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices"))) : null,
     foldersCard({what: "invoices", current: FILTERS.folder, pick: v => { FILTERS = {...NO_FILTERS(), folder: v}; route(); },
-                 exportControl: invoiceFolderExport(FILTERS.folder)}),
+                 exportControl: invoiceFolderExport(FILTERS.folder || "all")}),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
       h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, catBulk, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
@@ -721,19 +738,19 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
       h("p", {class: "muted small", style: "margin:0"}, hint)),
       h("div", {class: "row"}, FOLDERS.items.length ? toggle : null, h("button", {class: "btn light small", onclick: async () => { if (await newFolder(what)) route(); }}, "+ New folder"))),
     h("div", {class: "bulk"}, chip("All", total, ""), ...items.map(fo => chip(fo.name, n(fo), fo.id)), chip("Unfiled", unfiled, "unfiled")),
-    current && exportControl ? (() => { const k = current === "unfiled" ? unfiled : n(FOLDERS.items.find(f => f.id === current) || {count: 0, statements: 0});
-      return h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, current === "unfiled" ? "Unfiled" : folderName(current)), ` · everything in this folder (${fmt(k)} ${noun}${k === 1 ? "" : "s"}):`), exportControl); })() : null,
+    exportControl && (current || what === "invoices") ? (() => { const k = !current ? total : current === "unfiled" ? unfiled : n(FOLDERS.items.find(f => f.id === current) || {count: 0, statements: 0});
+      return k ? h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, !current ? "All" : current === "unfiled" ? "Unfiled" : folderName(current)), !current ? ` · every ${noun} you have (${fmt(k)}):` : ` · everything in this folder (${fmt(k)} ${noun}${k === 1 ? "" : "s"}):`), exportControl) : null; })() : null,
     manage);
 }
 // "Export this folder" on Invoice history: every invoice in the folder, in one file.
 function invoiceFolderExport(folder) {
-  const sel = h("select", {"aria-label": "Export everything in this folder"}, h("option", {value: ""}, "Export this folder…"),
+  const sel = h("select", {"aria-label": "Export everything in this folder"}, h("option", {value: ""}, folder === "all" ? "Export everything…" : "Export this folder…"),
     h("option", {value: "csv"}, "Spreadsheet (CSV)"), h("option", {value: "items_csv"}, "Line items (CSV)"), h("option", {value: "json"}, "JSON"),
     (ME.features || {}).quickbooks_export ? h("option", {value: "quickbooks"}, "QuickBooks…") : null);
   sel.addEventListener("change", async () => {
     if (!sel.value) return;
     if (sel.value === "quickbooks") { sel.value = ""; quickbooksDialog([], {folder}); return; }
-    try { await download("/web/api/invoices/export-folder", {method: "POST", json: {folder, format: sel.value}}); toast("Folder exported."); }
+    try { await download("/web/api/invoices/export-folder", {method: "POST", json: {folder, format: sel.value}}); toast(folder === "all" ? "Export downloaded." : "Folder exported."); }
     catch (e) { toast(e.message); } finally { sel.value = ""; }
   });
   return sel;
