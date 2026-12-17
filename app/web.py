@@ -1014,11 +1014,21 @@ def export_invoice_folder(body: FolderExportBody, me: WebSession = Depends(curre
 
 
 class QuickBooksCheckBody(BaseModel):
+    # Either the invoices picked in the list, or a whole folder ("unfiled" = in no folder), so any
+    # upload can go to QuickBooks without ticking rows first (owner request 2026-12-17).
+    ids: list[str] = Field(default_factory=list, max_length=200)
+    folder: str | None = Field(default=None, max_length=64)
+    job: str | None = Field(default=None, max_length=64)      # every invoice found in one large file
+
+
+class AppFolioCheckBody(BaseModel):     # unchanged: AppFolio still takes picked invoices only
     ids: list[str] = Field(min_length=1, max_length=200)
 
 
 class QuickBooksBody(BaseModel):
-    ids: list[str] = Field(min_length=1, max_length=200)
+    ids: list[str] = Field(default_factory=list, max_length=200)
+    folder: str | None = Field(default=None, max_length=64)
+    job: str | None = Field(default=None, max_length=64)
     target: str = Field(pattern="^(desktop|online)$")
     mode: str = Field(pattern="^(bills|paid|sales)$")
     payment_type: str = Field(default="bank", pattern="^(bank|credit_card)$")
@@ -1027,11 +1037,27 @@ class QuickBooksBody(BaseModel):
     date_format: str = Field(default="mdy", pattern="^(mdy|dmy)$")
 
 
-def _quickbooks_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
+def _quickbooks_docs(ids: list[str], me: "WebSession", folder: str | None = None,
+                     job: str | None = None) -> list[dict[str, Any]]:
     from app import quickbooks
     if not quickbooks.enabled():
         raise ApiError(404, "not_found", "Not Found")
-    docs = invoice_store.get_documents(int(me.account["id"]), ids)
+    account_id = int(me.account["id"])
+    if folder:
+        if folder != "unfiled" and not invoice_store.get_folder(account_id, folder):
+            raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+        docs = invoice_store.folder_documents(account_id, folder)
+        if not docs:
+            raise ApiError(404, "not_found", "This folder has no finished invoices to export.")
+        return docs
+    if job:
+        found = invoice_store.list_documents(account_id, job=job, status="done", limit=200)["items"]
+        ids = [d["id"] for d in found]
+        if not ids:
+            raise ApiError(404, "not_found", "No finished invoices were found in this file yet.")
+    if not ids:
+        raise ApiError(422, "invalid_request", "Choose at least one invoice, or a folder.")
+    docs = invoice_store.get_documents(account_id, ids)
     if not docs:
         raise ApiError(404, "not_found", "None of the selected results are available to export.")
     return docs
@@ -1041,13 +1067,13 @@ def _quickbooks_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
 def quickbooks_check(body: QuickBooksCheckBody, me: WebSession = Depends(current)) -> dict[str, Any]:
     """What a QuickBooks download would contain, before the file is made (new; separate from /export)."""
     from app import quickbooks
-    return quickbooks.summary(_quickbooks_docs(body.ids, me))
+    return quickbooks.summary(_quickbooks_docs(body.ids, me, body.folder, body.job))
 
 
 @router.post("/invoices/quickbooks")
 def quickbooks_export(body: QuickBooksBody, me: WebSession = Depends(current)) -> PlainTextResponse:
     from app import quickbooks
-    docs = _quickbooks_docs(body.ids, me)
+    docs = _quickbooks_docs(body.ids, me, body.folder, body.job)
     if any(len(k) > 40 or len(v) > 100 for k, v in body.accounts.items()):
         raise ApiError(422, "invalid_request", "Account names can be up to 100 characters.")
     text, ext, plan = quickbooks.build(docs, body.target, body.mode, accounts=body.accounts,
@@ -1082,7 +1108,7 @@ def _appfolio_docs(ids: list[str], me: "WebSession") -> list[dict[str, Any]]:
 
 
 @router.post("/invoices/appfolio/check")
-def appfolio_check(body: QuickBooksCheckBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+def appfolio_check(body: AppFolioCheckBody, me: WebSession = Depends(current)) -> dict[str, Any]:
     """What an AppFolio bill file would contain, before it is made."""
     from app import appfolio
     return appfolio.summary(_appfolio_docs(body.ids, me))

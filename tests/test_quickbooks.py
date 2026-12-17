@@ -11,7 +11,7 @@ from decimal import Decimal
 import pytest
 
 from app import invoice_store, quickbooks as qb
-from tests.test_web_app import INVOICE, env, register, upload  # noqa: F401 (fixture)
+from tests.test_web_app import INVOICE, env, pdf_bytes, register, upload  # noqa: F401 (fixture)
 
 
 def doc(i="d1", supplier="Shell", number="00017705", day="2026-03-31", total="598.95", currency="USD",
@@ -248,3 +248,51 @@ def test_website_download_takes_the_date_format_and_offers_it():
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.html").read_text()
     assert "date_format" in html and "Day first" in html and "Month first" in html
+
+
+# Owner request 2026-12-17: "easy to export to QuickBooks formats from any upload file". Besides the
+# invoices ticked in the list, a whole folder or every invoice found in one large file can be sent.
+def test_a_whole_folder_can_go_to_quickbooks_without_ticking_rows(env, monkeypatch):
+    monkeypatch.setenv("QUICKBOOKS_EXPORT", "on")
+    c = register(env)
+    fo = c.post("/web/api/folders", json={"name": "Client A"}).json()
+    c.post("/web/api/invoices", files={"file": ("a.pdf", pdf_bytes(INVOICE), "application/pdf")},
+           data={"folder_id": fo["id"]})
+    upload(c, name="outside.pdf")                                          # not in the folder
+    s = c.post("/web/api/invoices/quickbooks/check", json={"folder": fo["id"]}).json()
+    assert s["included"] == 1 and s["total"] == "108.25"
+    r = c.post("/web/api/invoices/quickbooks", json={"folder": fo["id"], "target": "online", "mode": "bills"})
+    assert r.status_code == 200 and r.headers["x-export-included"] == "1"
+    # Unfiled = the one outside any folder.
+    assert c.post("/web/api/invoices/quickbooks/check", json={"folder": "unfiled"}).json()["included"] == 1
+    # Someone else's folder, or a missing one, is not found; nothing chosen is a clear message.
+    other = register(env, "other@corp.test")
+    assert other.post("/web/api/invoices/quickbooks/check", json={"folder": fo["id"]}).status_code == 404
+    r = c.post("/web/api/invoices/quickbooks/check", json={})
+    assert r.status_code == 422 and "Choose at least one invoice" in r.json()["error"]["message"]
+    # Ticked rows still work exactly as before, and AppFolio still needs ticked rows.
+    d = upload(c, name="b.pdf").json()
+    assert c.post("/web/api/invoices/quickbooks/check", json={"ids": [d["id"]]}).json()["included"] == 1
+    assert c.post("/web/api/invoices/appfolio/check", json={"ids": []}).status_code == 422
+
+
+def test_every_invoice_of_one_large_file_can_go_to_quickbooks(env, monkeypatch):
+    monkeypatch.setenv("QUICKBOOKS_EXPORT", "on")
+    c = register(env)
+    d = upload(c).json()
+    with invoice_store._connect() as conn:                                 # as if found in one large file
+        conn.execute("UPDATE invoice_documents SET job_id='job1' WHERE id=?", (d["id"],))
+    upload(c, name="other.pdf")
+    s = c.post("/web/api/invoices/quickbooks/check", json={"job": "job1"}).json()
+    assert s["included"] == 1
+    assert c.post("/web/api/invoices/quickbooks/check", json={"job": "nojob"}).status_code == 404
+    other = register(env, "other@corp.test")
+    assert other.post("/web/api/invoices/quickbooks/check", json={"job": "job1"}).status_code == 404
+
+
+def test_quickbooks_buttons_after_upload_on_the_invoice_page_and_for_folders():
+    from pathlib import Path
+    page = Path(__file__).resolve().parents[1].joinpath("app/static/app.html").read_text()
+    assert "function qbButton(" in page and "quickbooksDialog(ids, scope = {})" in page
+    assert page.count("qbButton(") >= 5           # helper + upload (single, bundle) + invoice page + large file
+    assert 'h("option", {value: "quickbooks"}, "QuickBooks…")' in page and "quickbooksDialog([], {folder})" in page
