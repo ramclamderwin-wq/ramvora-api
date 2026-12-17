@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -182,14 +183,38 @@ def public_paths() -> list[str]:
     paths = ["/", "/pricing", "/sample", "/docs", "/signup", "/legal/terms", "/legal/privacy"]
     if statements_on():
         paths.insert(2, "/bank-statements")
-    paths += [f"/products/{p.id}" for p in visible_products()]
+    paths += [f"/products/{p.id}" for p in visible_products() if p.status == "live"]   # not waitlist ones
     return list(dict.fromkeys(paths))
+
+
+# Search Console 2026-12-16 ("Duplicate without user-selected canonical" on /login, /app listed although
+# blocked): sign-in, the signed-in app, the API and coming-soon products are kept out of search with
+# noindex (robots.txt alone stops crawling, not listing, and Google can't see a noindex it may not crawl).
+_NOINDEX = re.compile(r"^/(?:login|forgot-password|verify|reset-password|app|dashboard|owner|docs/oauth2-redirect"
+                      r"|sample-invoice\.(?:pdf|png)|sample-bank-statement\.(?:pdf|png))/?$|^/(?:web/api|v1|admin)/")
+
+
+def noindex_path(path: str) -> bool:
+    if _NOINDEX.search(path):
+        return True
+    for p in visible_products():                         # a waitlist product must not look live in search
+        if p.status != "live" and path.rstrip("/") in (f"/products/{p.id}", f"/docs/{p.docs_slug}"):
+            return True
+    return False
+
+
+def head_tags(path: str) -> str:
+    """Tags added to a page's <head>: noindex for private or coming-soon pages, else its one canonical address."""
+    if noindex_path(path):
+        return '<meta name="robots" content="noindex">'
+    clean = path.rstrip("/") or "/"          # the same form as sitemap.xml: https://ramvora.io/ and https://ramvora.io/pricing
+    return f'<link rel="canonical" href="{esc(public_base_url() + clean)}">'
 
 
 @router.get("/robots.txt", include_in_schema=False)
 def robots_txt():
     from fastapi.responses import PlainTextResponse
-    body = ("User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /owner\nDisallow: /web/api/\nDisallow: /v1/\n"
+    body = ("User-agent: *\nAllow: /\nDisallow: /owner\nDisallow: /web/api/\nDisallow: /v1/\n"
             "Disallow: /dashboard\nDisallow: /verify\nDisallow: /reset-password\n"
             f"\nSitemap: {public_base_url()}/sitemap.xml\n")
     return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=3600"})
@@ -351,7 +376,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
-<span><a href="/login">Sign in</a><a href="/sample">Sample</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
+<span><a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/sample">Sample</a><a href="/login">Sign in</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
 </div></footer>
 <script>{FORMS_JS}{script}</script></body></html>"""
     return HTMLResponse(doc)
@@ -499,7 +524,7 @@ def product_page(product_id: str):
 {_statements_aside(product)}<div class="card"><h2>Part of RAMVORA</h2><p class="muted" style="margin:0">Same account, same API key and one bill as every
 other RAMVORA product. <a href="/docs">How keys and billing work</a>.</p></div></div>
 </div></main>"""
-    return page(f"{product.name}: {product.tagline}", body, description=product.summary)
+    return page(f"{product.name}: {product.tagline}", body, description=_short(product.summary))
 
 
 def _statements_aside(product: Product) -> str:
@@ -577,7 +602,9 @@ separate lines on one Stripe subscription, prorated from the day you add them.</
 <li>If a payment fails, access continues for 72 hours while it is retried.</li>
 <li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>{soon}
 </div></main>"""
-    return page("RAMVORA pricing", body, active="pricing", description="Plans and pricing for RAMVORA APIs.")
+    return page("RAMVORA pricing", body, active="pricing",
+                description="How RAMVORA plans work: start free, one account and one page allowance shared by the "
+                            "website and the API, and pages that can't be read are never counted.")
 
 
 # --------------------------------------------------------------------------- docs
@@ -636,8 +663,10 @@ def _docs_nav(current: str) -> str:
 def docs_home():
     doc = _doc("platform")
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("platform")}</nav>
-<article class="card prose">{doc[0] if doc else ""}</article></div></main>"""
-    return page("RAMVORA docs: getting started", body, active="docs")
+<article class="card prose">{_h1(doc[0]) if doc else ""}</article></div></main>"""
+    return page("RAMVORA docs: getting started", body, active="docs",
+                description="Get started with the RAMVORA API: create an account, make an API key, send your first "
+                            "invoice or bank statement and read the JSON that comes back.")
 
 
 @router.get("/docs/bank-statements")
@@ -646,8 +675,10 @@ def docs_statements():
     if not statements_on() or doc is None:
         return not_found()
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("bank-statements")}</nav>
-<article class="card prose">{doc[0]}<h2 id="all-endpoints">All endpoints (generated)</h2>{_endpoints_for_tag(STATEMENTS_NAME)}</article></div></main>"""
-    return page("RAMVORA Bank Statements docs", body, active="docs")
+<article class="card prose">{_h1(doc[0])}<h2 id="all-endpoints">All endpoints (generated)</h2>{_endpoints_for_tag(STATEMENTS_NAME)}</article></div></main>"""
+    return page("RAMVORA Bank Statements docs", body, active="docs",
+                description="RAMVORA Bank Statements API: send a statement PDF and get every transaction with its date "
+                            "and amount, checked against the opening and closing balance.")
 
 
 @router.get("/docs/{slug}")
@@ -667,8 +698,10 @@ def docs_product(slug: str):
                    f'<a href="/products/{esc(product.id)}">Join the waitlist</a> to hear when it does.</div>') + content
         endpoints = endpoints.replace("All endpoints (generated)", "Planned endpoints (not available yet)")
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav(slug)}</nav>
-<article class="card prose">{content}{endpoints}</article></div></main>"""
-    return page(f"{product.name} docs", body, active="docs")
+<article class="card prose">{_h1(content)}{endpoints}</article></div></main>"""
+    about = (f"Planned API for {product.name}, which is coming soon and not available yet. Join the waitlist to hear when it opens."
+             if product.status == "coming_soon" else f"{product.name} API: {product.summary}")
+    return page(f"{product.name} docs", body, active="docs", description=about[:160])
 
 
 # --------------------------------------------------------------------------- dashboard and legal
@@ -734,10 +767,14 @@ def legal(name: str):
         return not_found()
     html_doc, _ = render_markdown(legal_markdown(name))
     other = ("privacy", "Privacy Policy") if name == "terms" else ("terms", "Terms of Service")
-    body = f"""<main><div class="inner" style="max-width:820px"><article class="card prose legal">{html_doc}
+    body = f"""<main><div class="inner" style="max-width:820px"><article class="card prose legal">{_h1(html_doc)}
 <p class="muted" style="margin-top:24px">RAMVORA is run by Divine Group Holdings LLC, a Wyoming limited liability company.
 See also our <a href="/legal/{other[0]}">{other[1]}</a>.</p></article></div></main>"""
-    return page(f"RAMVORA {titles[name]}", body, description=f"RAMVORA {titles[name]}.")
+    about = {"terms": "The terms for using RAMVORA's website and API: your account and API keys, plans and usage, "
+                      "acceptable use, your data, and checking results before you rely on them.",
+             "privacy": "How RAMVORA handles your information: what we collect, how invoices and bank statements are "
+                        "stored and deleted, the providers we use, and your choices and rights."}
+    return page(f"RAMVORA {titles[name]}", body, description=about[name])
 
 
 def not_found() -> HTMLResponse:
@@ -772,9 +809,20 @@ function remember(){try{const p=q.get("plan");if(p)localStorage.setItem("rv-plan
 """
 
 
-def _auth_page(title: str, body: str, script: str) -> HTMLResponse:
+def _short(text: str, limit: int = 160) -> str:
+    """A description search results show in full: cut at a word, with an ellipsis, when longer than ``limit``."""
+    return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _h1(content: str) -> str:
+    """The page's first heading as its one <h1> (docs and legal pages are written starting at <h2>)."""
+    return re.sub(r"<h2([^>]*)>(.*?)</h2>", r"<h1\1>\2</h1>", content, count=1, flags=re.S)
+
+
+def _auth_page(title: str, body: str, script: str, description: str = "") -> HTMLResponse:
     html_body = f'<main><div class="inner auth"><div class="card">{body}</div></div></main>'
-    response = page(f"{title} · RAMVORA", f"<style>{AUTH_CSS}</style>" + html_body, script=AUTH_JS + script)
+    response = page(f"{title} · RAMVORA", f"<style>{AUTH_CSS}</style>" + html_body, script=AUTH_JS + script,
+                    description=description)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -818,7 +866,9 @@ f.addEventListener("submit",async e=>{e.preventDefault();const email=f.email.val
   f.hidden=true;document.getElementById("sent-to").textContent=email;document.getElementById("sent").hidden=false;show(msg,"Check your inbox.",true)}
  catch(err){show(msg,err.message,false)}finally{busy(go,false,"Create account")}});
 document.getElementById("resend").addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:document.getElementById("sent-to").textContent});show(msg,"Sent again. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
-    return _auth_page("Create account", body, script)
+    return _auth_page("Create account", body, script,
+                      "Create a free RAMVORA account to read invoices, receipts and bank statements in your browser, "
+                      "and download the results as CSV or QuickBooks files.")
 
 
 @router.get("/login")
@@ -840,7 +890,7 @@ f.addEventListener("submit",async e=>{e.preventDefault();busy(go,true,"Signing i
  try{await api("/web/api/login",{email:f.email.value.trim(),password:f.password.value});location.href="/app"}
  catch(err){show(msg,err.message,false);if(err.code==="email_unverified")rs.hidden=false}finally{busy(go,false,"Sign in")}});
 rs.addEventListener("click",async()=>{try{await api("/web/api/resend-verification",{email:f.email.value.trim()});show(msg,"Sent. Check your inbox and spam folder.",true)}catch(err){show(msg,err.message,false)}});"""
-    return _auth_page("Sign in", body, script)
+    return _auth_page("Sign in", body, script, "Sign in to your RAMVORA account.")
 
 
 @router.get("/verify")

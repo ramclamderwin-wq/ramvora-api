@@ -1418,13 +1418,17 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     is_page = response.headers.get("content-type", "").startswith("text/html")
-    if is_page_html(response) and request.method == "GET" and response.status_code == 200 \
+    from app.site import head_tags, noindex_path
+    if noindex_path(request.url.path):
+        # Private, sign-in and coming-soon addresses stay out of search (Search Console 2026-12-16).
+        response.headers.setdefault("X-Robots-Tag", "noindex")
+    elif is_page_html(response) and request.method == "GET" and response.status_code == 200 \
             and owner_stats.TRACKED.match(request.url.path):
         # Tell search engines the main address is ramvora.io, not the Render address, so the
         # two copies of each page don't compete in Google.
         from app.site import public_base_url
         path = request.url.path.rstrip("/") or "/"
-        response.headers.setdefault("Link", f'<{public_base_url()}{"" if path == "/" else path}>; rel="canonical"')
+        response.headers.setdefault("Link", f'<{public_base_url()}{path}>; rel="canonical"')
     if owner_stats.should_count(request, response.status_code, response.headers.get("content-type", "")):
         await run_in_threadpool(owner_stats.record_page_view, request)  # never raises
     if is_page:
@@ -1438,6 +1442,11 @@ async def add_security_headers(request: Request, call_next):
         # Only the exact inline scripts on this page may run: each is allowed by its SHA-256
         # hash, so an injected <script> or onclick= handler is blocked.
         body = b"".join([chunk async for chunk in response.body_iterator])
+        if request.method == "GET" and response.status_code == 200 and b"<head>" in body[:2000] \
+                and b'name="robots"' not in body[:4000] \
+                and (noindex_path(request.url.path) or owner_stats.TRACKED.match(request.url.path)):
+            # The same in the page itself: a canonical address, or noindex (Search Console 2026-12-16).
+            body = body.replace(b"</head>", head_tags(request.url.path).encode() + b"</head>", 1)
         hashes = " ".join(f"'sha256-{h}'" for h in _inline_script_hashes(body))
         headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
         response = Response(content=body, status_code=response.status_code, headers=headers,

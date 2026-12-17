@@ -201,15 +201,17 @@ def test_search_engines_get_robots_sitemap_and_the_main_address(env, monkeypatch
     c = env.client
     robots = c.get("/robots.txt")
     assert robots.status_code == 200 and "Sitemap: https://ramvora.io/sitemap.xml" in robots.text
-    for private in ("/app", "/owner", "/web/api/", "/v1/"):
+    for private in ("/owner", "/web/api/", "/v1/"):
         assert f"Disallow: {private}" in robots.text
+    # /app is no longer blocked so Google can see its noindex (Search Console 2026-12-16): see test_search_console.
+    assert "Disallow: /app\n" not in robots.text and c.get("/app").headers["x-robots-tag"] == "noindex"
     sm = c.get("/sitemap.xml")
     assert sm.status_code == 200 and sm.headers["content-type"].startswith("application/xml")
     assert "<loc>https://ramvora.io/</loc>" in sm.text and "<loc>https://ramvora.io/pricing</loc>" in sm.text
     assert "/app<" not in sm.text and "/owner" not in sm.text
     # Every public page names ramvora.io as its main address (the Render address is a copy).
     assert c.get("/pricing").headers["link"] == '<https://ramvora.io/pricing>; rel="canonical"'
-    assert c.get("/").headers["link"] == '<https://ramvora.io>; rel="canonical"'
+    assert c.get("/").headers["link"] == '<https://ramvora.io/>; rel="canonical"'
     assert "link" not in c.get("/health").headers
 
 
