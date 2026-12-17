@@ -167,7 +167,7 @@ const day = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", Obje
 const resetDay = iso => !iso ? "—" : new Date(iso).toLocaleDateString("en-US", {year: "numeric", month: "short", day: "numeric", timeZone: "UTC"});
 const daysLeft = iso => Math.max(0, Math.ceil((new Date(iso) - Date.now()) / 86400000));
 const money = (v, cur) => v == null || v === "" ? "—" : (cur ? cur + " " : "") + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3800); }
+function toast(text, ms = 3800) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms); }
 
 async function api(path, opts = {}) {
   const headers = {...(opts.headers || {})};
@@ -216,6 +216,8 @@ async function download(path, opts) {
   const cd = r.headers.get("content-disposition") || "", name = (cd.match(/filename="([^"]+)"/) || [])[1] || "ramvora-export";
   const url = URL.createObjectURL(await r.blob()); const a = h("a", {href: url, download: name}); document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast(`Downloaded ${name}. It is in your Downloads folder.`, 6000);   // Re-check 22: say what was saved
+  return name;
 }
 async function loadMe() { ME = await api("/web/api/me"); CSRF = ME.csrf; try { localStorage.setItem("rv_in", "1"); } catch (_) {} paintChrome(); return ME; }
 
@@ -449,7 +451,7 @@ function uploadedBar(queue) {
   const ids = [...queue.children].flatMap(it => (it.dataset.ids || "").split(",").filter(Boolean)).slice(0, 200);
   if (queue._bar) queue._bar.remove();
   if (ids.length < 2) return;
-  const dl = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids, format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
+  const dl = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids, format: fmtx}}); } catch (e) { toast(e.message); } };
   queue._bar = h("div", {class: "banner info uploaded-all", style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"},
     h("strong", {}, `${fmt(ids.length)} invoices and receipts read. Download them all:`),
     qbButton(ids, "QuickBooks…"),
@@ -625,7 +627,7 @@ VIEWS.invoices = async () => {
   const bulkBtns = [];
   const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to move, set a tax category, export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
   const mk = (label, fn, cls = "light") => { const b = h("button", {class: "btn small " + cls, disabled: true, onclick: fn}, label); bulkBtns.push(b); return b; };
-  const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); toast("Export downloaded."); } catch (e) { toast(e.message); } };
+  const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); } catch (e) { toast(e.message); } };
   const del = async () => { if (!confirmBox(`Delete ${sel.size} saved result(s)? This can't be undone.`)) return; try { const d = await api("/web/api/invoices/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } };
   const moveSel = h("select", {"aria-label": "Move selected invoices to folder", disabled: true},
     h("option", {value: "__pick"}, "Move to folder…"), ...folderOptions("__none", {unfiledLabel: "Unfiled (no folder)", create: true, what: "invoices"}));
@@ -739,7 +741,8 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
       h("div", {class: "row"}, FOLDERS.items.length ? toggle : null, h("button", {class: "btn light small", onclick: async () => { if (await newFolder(what)) route(); }}, "+ New folder"))),
     h("div", {class: "bulk"}, chip("All", total, ""), ...items.map(fo => chip(fo.name, n(fo), fo.id)), chip("Unfiled", unfiled, "unfiled")),
     exportControl && (current || what === "invoices") ? (() => { const k = !current ? total : current === "unfiled" ? unfiled : n(FOLDERS.items.find(f => f.id === current) || {count: 0, statements: 0});
-      return k ? h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, !current ? "All" : current === "unfiled" ? "Unfiled" : folderName(current)), !current ? ` · every ${noun} you have (${fmt(k)}):` : ` · everything in this folder (${fmt(k)} ${noun}${k === 1 ? "" : "s"}):`), exportControl) : null; })() : null,
+      // No count here: failed uploads are in the chip's count but have nothing to export (Re-check 22).
+      return k ? h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, !current ? "All" : current === "unfiled" ? "Unfiled" : folderName(current)), !current ? ` · every ${noun} you have, in one file${what === "invoices" ? " (failed uploads are left out)" : ""}:` : ` · everything in this folder, in one file${what === "invoices" ? " (failed uploads are left out)" : ""}:`), exportControl) : null; })() : null,
     manage);
 }
 // "Export this folder" on Invoice history: every invoice in the folder, in one file.
@@ -750,7 +753,7 @@ function invoiceFolderExport(folder) {
   sel.addEventListener("change", async () => {
     if (!sel.value) return;
     if (sel.value === "quickbooks") { sel.value = ""; quickbooksDialog([], {folder}); return; }
-    try { await download("/web/api/invoices/export-folder", {method: "POST", json: {folder, format: sel.value}}); toast(folder === "all" ? "Export downloaded." : "Folder exported."); }
+    try { await download("/web/api/invoices/export-folder", {method: "POST", json: {folder, format: sel.value}}); }
     catch (e) { toast(e.message); } finally { sel.value = ""; }
   });
   return sel;
@@ -888,7 +891,7 @@ async function appfolioDialog(ids) {
     const choice = {property_name: prop.value.trim(), due_days: days, date_format: dateFmt.value};
     afSave({...choice, accounts: {...accSaved, ...accounts}});
     go.disabled = true;
-    try { await download("/web/api/invoices/appfolio", {method: "POST", json: {ids, ...choice, accounts}}); toast("AppFolio file downloaded."); close(); }
+    try { await download("/web/api/invoices/appfolio", {method: "POST", json: {ids, ...choice, accounts}}); close(); }
     catch (e) { toast(e.message); go.disabled = false; }
   });
   overlay.append(h("div", {class: "qb-box"},
@@ -920,8 +923,8 @@ async function quickbooksDialog(ids, scope = {}) {
   const radio = (name, value, label, hint, checked) => h("label", {class: "opt"},
     h("input", {type: "radio", name, value, checked: !!checked}), h("span", {}, h("strong", {}, label), hint ? h("span", {class: "muted small", style: "display:block"}, hint) : null));
   const target = h("fieldset", {}, h("legend", {}, "1. Which QuickBooks?"),
-    radio("qb-target", "desktop", "QuickBooks Desktop", "Downloads an .IIF file", (saved.target || "desktop") === "desktop"),
-    radio("qb-target", "online", "QuickBooks Online", "Downloads a .CSV file", saved.target === "online"));
+    radio("qb-target", "online", "QuickBooks Online", "Downloads a .CSV file", (saved.target || "online") === "online"),
+    radio("qb-target", "desktop", "QuickBooks Desktop", "Downloads an .IIF file", saved.target === "desktop"));
   const mode = h("fieldset", {}, h("legend", {}, "2. What are these?"),
     radio("qb-mode", "bills", "Bills (not paid yet)", "Go into Accounts Payable, to be paid later", (saved.mode || "bills") === "bills"),
     radio("qb-mode", "paid", "Paid receipts (already paid)", "Recorded as money already spent from a bank or card account", saved.mode === "paid"),
@@ -994,7 +997,7 @@ async function quickbooksDialog(ids, scope = {}) {
                     payment_type: payType.value, payment_account: payName.value.trim(), date_format: dateFmt.value};
     qbSave({...choice, accounts: {...accSaved, ...accounts}});
     go.disabled = true;
-    try { await download("/web/api/invoices/quickbooks", {method: "POST", json: {ids, ...scope, ...choice, accounts}}); toast("QuickBooks file downloaded."); close(); }
+    try { await download("/web/api/invoices/quickbooks", {method: "POST", json: {ids, ...scope, ...choice, accounts}}); close(); }
     catch (e) { toast(e.message); go.disabled = false; }
   });
   overlay.append(h("div", {class: "qb-box"},
@@ -1505,7 +1508,7 @@ function statementFolderDialog(folder, count) {
     const choice = {target: targets.querySelector("input:checked").value, date_format: dateFmt.value, bank_account: bank.value.trim(),
                     card_account: card.value.trim(), out_account: outA.value.trim(), in_account: inA.value.trim(), use_categories: useCats.checked};
     stSave({...saved, ...choice}); go.disabled = true;
-    try { await download("/web/api/statements/export-folder", {method: "POST", json: {folder, ...choice}}); toast("Folder downloaded."); close(); }
+    try { await download("/web/api/statements/export-folder", {method: "POST", json: {folder, ...choice}}); close(); }
     catch (e) { toast(e.message); go.disabled = false; }
   });
   overlay.append(h("div", {class: "qb-box"}, h("h2", {}, `Export "${folder === "unfiled" ? "Unfiled" : folderName(folder)}"`),
@@ -1728,7 +1731,7 @@ function statementResult() {
                     account: acct.value.trim(), out_account: outAcct.value.trim(), in_account: inAcct.value.trim(), use_categories: useCats.checked};
     stSave(choice); go.disabled = true;
     const rows = s.rows.map(r => ({date: r.date, description: r.description || "", money_out: r.money_out, money_in: r.money_in, balance: r.balance, ...ST_CAT_FIELDS(r)}));
-    try { await download("/web/api/statements/export", {method: "POST", json: {rows, filename: s.filename || "statement", ...choice}}); toast("File downloaded."); }
+    try { await download("/web/api/statements/export", {method: "POST", json: {rows, filename: s.filename || "statement", ...choice}}); }
     catch (e) { toast(e.message); } finally { go.disabled = false; }
   });
   const dl = h("div", {class: "card grid st-dl", style: "gap:12px"}, h("h2", {}, "Download"), targets,

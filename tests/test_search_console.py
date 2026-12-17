@@ -56,3 +56,23 @@ def test_titles_are_unique_and_footer_links_pricing_and_docs(c):
     assert len(set(titles)) == len(titles)
     footer = re.search(r"<footer.*?</footer>", c.get("/").text, re.S).group(0)
     assert all(f'href="{h}"' in footer for h in ("/pricing", "/docs", "/legal/terms", "/legal/privacy"))
+
+
+# Re-check 22 (Claude in Chrome, 2026-12-16): the generated API reference had no canonical, H1 or
+# description; robots.txt and sitemap.xml were kept an hour by the browser; the QuickBooks window
+# started on Desktop; "every invoice you have (69)" exported 68 (failed uploads are left out); and
+# downloads only said "Export downloaded." for a moment.
+def test_generated_api_reference_stays_out_of_search_and_crawl_files_refresh_quickly(c):
+    for path in ("/docs/reference", "/docs/redoc", "/openapi.json"):
+        assert c.get(path).headers["x-robots-tag"] == "noindex"
+    for path in ("/robots.txt", "/sitemap.xml"):
+        assert c.get(path).headers["cache-control"] == "public, max-age=300"
+
+
+def test_quickbooks_starts_on_online_and_downloads_name_the_file():
+    from pathlib import Path
+    page = Path(__file__).resolve().parents[1].joinpath("app/static/app.html").read_text()
+    assert '(saved.target || "online") === "online"' in page
+    assert "Downloaded ${name}. It is in your Downloads folder." in page
+    assert "every ${noun} you have, in one file" in page and "(failed uploads are left out)" in page
+    assert "you have (${fmt(k)})" not in page

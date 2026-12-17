@@ -190,7 +190,7 @@ def public_paths() -> list[str]:
 # Search Console 2026-12-16 ("Duplicate without user-selected canonical" on /login, /app listed although
 # blocked): sign-in, the signed-in app, the API and coming-soon products are kept out of search with
 # noindex (robots.txt alone stops crawling, not listing, and Google can't see a noindex it may not crawl).
-_NOINDEX = re.compile(r"^/(?:login|forgot-password|verify|reset-password|app|dashboard|owner|docs/oauth2-redirect"
+_NOINDEX = re.compile(r"^/(?:login|forgot-password|verify|reset-password|app|dashboard|owner|docs/oauth2-redirect|docs/reference|docs/redoc|openapi\.json"
                       r"|sample-invoice\.(?:pdf|png)|sample-bank-statement\.(?:pdf|png))/?$|^/(?:web/api|v1|admin)/")
 
 
@@ -217,7 +217,7 @@ def robots_txt():
     body = ("User-agent: *\nAllow: /\nDisallow: /owner\nDisallow: /web/api/\nDisallow: /v1/\n"
             "Disallow: /dashboard\nDisallow: /verify\nDisallow: /reset-password\n"
             f"\nSitemap: {public_base_url()}/sitemap.xml\n")
-    return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=3600"})
+    return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=300"})   # changes reach crawlers quickly
 
 
 @router.get("/sitemap.xml", include_in_schema=False)
@@ -226,7 +226,7 @@ def sitemap_xml():
     base = public_base_url()
     urls = "".join(f"<url><loc>{html.escape(base + p)}</loc></url>" for p in public_paths())
     xml = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
-    return Response(xml, media_type="application/xml", headers={"Cache-Control": "public, max-age=3600"})
+    return Response(xml, media_type="application/xml", headers={"Cache-Control": "public, max-age=300"})
 
 
 @router.get("/sample-invoice.pdf", include_in_schema=False)
