@@ -400,8 +400,10 @@ def _sideways(crop: Image.Image, upright: float, across: float, ratio: float, sh
         # Upside down after turning reads as badly as sideways, so try the other quarter too.
         turned_words = max(_good_words(turned), _good_words(turned.rotate(180)))
         return turned_words > max(as_is * 1.3, as_is + 3)
-    except Exception:
+    except Exception:   # the quick reading failed or ran out of time (a busy server)
         logger.info("photo_sideways_check_failed")
+        if disagrees:
+            return shape < 1        # the paper's shape decides: a tall strip stays as it is
         return ratio > 1.3
 
 

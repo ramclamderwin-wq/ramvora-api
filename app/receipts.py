@@ -93,9 +93,10 @@ _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|
                         r"visa(?:[x*]+)?|mastercard(?:[x*]+)?|cash|contactless|method|purchase)\b", re.I)   # "VISA**" read as "VISAxx"
 # A scan's margin often adds a stray mark before the label ("7 Total Due", "4 SubTotal"), and OCR
 # reads the "l" as "]" ("Tota]").
-# "To Go Total" / "Dine In Total" / "Take Out Total" on cafe and restaurant checks.
-_TOTAL_LINE = re.compile(_MARGIN + r"(?:(?:to\s*go|dine[\s-]?in|take[\s-]?(?:out|away))\s+)?"
-                         r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
+_TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
+# "To Go Total  19.60" on cafe checks (tester photo, 2026-12-17): read as the total only when its
+# amount is clearly printed, so the older checks for faint totals ("Take-Out Total 6.5") are unchanged.
+_ORDER_TOTAL_LINE = re.compile(_MARGIN + r"(?:to\s*go|dine[\s-]?in)\s+total\s+\$?\d+[.,]\d{2}\W{0,3}$", re.I)
 # "Tip Amount $12.75", "Suggested Tip: 22% (Tip $7.38 Total $43.29)": never the total or the payment.
 _SUGGESTED_TIP = re.compile(r"suggest|\d\s*%|\(\s*tip", re.I)
 _TIP_LINE = re.compile(r"\btip\b|\bgratuity\b", re.I)
@@ -256,8 +257,8 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
         expected += tips[0]      # the total due includes the tip written on the slip
     items = _items_sum(lines)
     items_total = items + tax_value if items is not None else None
-    loose = [a for ln in lines if _TOTAL_LINE.search(ln) and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln)
-             for a in _amounts(ln)[-1:]]
+    loose = [a for ln in lines if (_TOTAL_LINE.search(ln) or _ORDER_TOTAL_LINE.search(ln))
+             and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln) for a in _amounts(ln)[-1:]]
     current = Decimal(total) if total else (loose[0] if loose else None)
     from_loose = total is None and current is not None
     # "Total $512.1": a money amount printed with one decimal digit is a misread, so it gets no vote.

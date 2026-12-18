@@ -102,6 +102,15 @@ def test_the_sideways_check_does_not_trust_the_line_measure_against_the_paper_sh
     assert photo_prep._sideways(tall, 0.0, 0.0, 4.0, shape=0.4) is True
 
 
+def test_when_the_quick_reading_fails_a_tall_receipt_stays_upright(monkeypatch):
+    # On a busy server the quick reading can run out of time; the shape then decides.
+    def slow(image):
+        raise RuntimeError("Tesseract process timeout")
+    monkeypatch.setattr(photo_prep, "_good_words", slow)
+    tall = Image.new("L", (300, 900), 255)
+    assert photo_prep._sideways(tall, 0.0, 0.0, 4.0, shape=3.0) is False
+
+
 def test_the_cafe_check_photo_is_read():
     buf = io.BytesIO()
     _photo().save(buf, format="JPEG", quality=90)
