@@ -28,7 +28,10 @@ _RECEIPT_WORDS = re.compile(
     r"store\s+card|card\s+savings|you\s+saved|total\s+savings|coupons?\b|ebt\b|snap\b|bottle\s+deposit|"
     r"\b(?:tc|st|op|te|tr)#|change\s+\$?\d|number\s+of\s+items|member\s+\d{6,}|"
     # Hardware and other shops: "SALE Receipt # 123", "RETURN POLICY", "DEBIT  152.92".
-    r"sale\s+receipt|return\s+policy|returns?\s+with(?:in)?\b|(?:^|\n)\W*(?:debit|charge)\s+\$?\d)", re.I)
+    r"sale\s+receipt|return\s+policy|returns?\s+with(?:in)?\b|(?:^|\n)\W*(?:debit|charge)\s+\$?\d|"
+    # Cafe and restaurant checks ("Closed Check", "Host: ...", "Order Type: To Go", tester photo 2026-12-17).
+    r"closed\s+check|check\s+closed|host\s*:|server\s*#|order\s+type|(?:to\s+go|dine[\s-]?in|take\s*away)\s+total|"
+    r"visa\s*[x*]{2})", re.I)
 
 # Chains seen on US fuel/truck-stop and shop receipts. Matched loosely because their names are
 # often in a logo that OCR reads with noise ("VY Loves", "S/ Loves.", "H ove's Rewards").
@@ -87,10 +90,12 @@ _MONEY = re.compile(r"(?<![\d.,])\$?\s?(\d{1,3}(?:,\d{3})*|\d+)[.,](\d{2})(?!\d)
 _MARGIN = r"^(?:\W{0,6}|\W{0,3}[A-Za-z0-9@]{1,2}\W{1,6})"
 _SUBTOTAL_LINE = re.compile(_MARGIN + r"(?:sub\s*-?\s*t\w{0,5}|sale\s+total|subtot\w*)\b", re.I)
 _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|amnt|fleet\s*card|debit|credit|"
-                        r"visa|mastercard|cash|contactless|method|purchase)\b", re.I)
+                        r"visa(?:[x*]+)?|mastercard(?:[x*]+)?|cash|contactless|method|purchase)\b", re.I)   # "VISA**" read as "VISAxx"
 # A scan's margin often adds a stray mark before the label ("7 Total Due", "4 SubTotal"), and OCR
 # reads the "l" as "]" ("Tota]").
-_TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
+# "To Go Total" / "Dine In Total" / "Take Out Total" on cafe and restaurant checks.
+_TOTAL_LINE = re.compile(_MARGIN + r"(?:(?:to\s*go|dine[\s-]?in|take[\s-]?(?:out|away))\s+)?"
+                         r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
 # "Tip Amount $12.75", "Suggested Tip: 22% (Tip $7.38 Total $43.29)": never the total or the payment.
 _SUGGESTED_TIP = re.compile(r"suggest|\d\s*%|\(\s*tip", re.I)
 _TIP_LINE = re.compile(r"\btip\b|\bgratuity\b", re.I)
@@ -279,6 +284,15 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
                     and re.search(r"(?<!\d)" + want[:-2] + r"\D?" + want[-2:] + r"(?!\d)", ln):
                 votes.setdefault(expected, set()).add("total line")
                 break
+    # "VISA** 19:60": OCR read the payment's decimal point as a colon. Too like a time of day to be
+    # read as money on its own, so it only confirms an amount already found that it matches exactly.
+    for ln in lines:
+        if _PAID_LINE.search(ln) and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln):
+            colon = re.search(r"(?<![\d:])(\d{1,4}):(\d{2})\W{0,2}$", ln)
+            if colon and not re.search(r"\b[ap]\.?m\b", ln, re.I):
+                value = Decimal(f"{colon.group(1)}.{colon.group(2)}")
+                if value in votes and value > 0:
+                    votes[value].add("payment")
     if current == 0 and any(v > 0 and "payment" in votes[v] for v in votes):
         votes.pop(current, None)     # see the "Total: $0.00" note below
     best = max(votes, key=lambda v: (len(votes[v]), "total" in votes[v], "subtotal" in votes[v]), default=None)
@@ -482,7 +496,8 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
 # Till receipts have no table header ("Description  Qty  Price"), so the invoice table reader finds
 # nothing on them. Here an item is a line above the Subtotal/Total that ends with a price:
 # "fajita a la plancha   $22.66", "2x margarita   $24.72", "REFRIGERANT 080319027790   12.97 X".
-_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2}\b)?\s*[|\]]?\s*$")
+# A stray "l" after the price is the paper's edge read as a letter ("13.90   l", tester photo 2026-12-17).
+_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2}\b)?(?:\s*[|\]]|\s+l)?\s*$")
 _ONLY_PRICE = re.compile(r"^\W{0,3}\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2})?\s*[|\]]?\s*$")
 # The items end at the first Subtotal / Total / Tax / payment line, wherever OCR put stray marks.
 _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total|\bbalance\b|\bamount\s+due|\btotal\b|"

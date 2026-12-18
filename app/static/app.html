@@ -386,14 +386,14 @@ function uploadDirectionPicker() {
 }
 
 function dropzone(compact) {
-  const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
+  const input = h("input", {type: "file", accept: ".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,.bmp,.heic,.heif", multiple: true, class: "hidden", id: compact ? "file-compact" : "file-main"});
   const queue = h("div", {class: "queue"});
   const zone = h("div", {class: "drop", tabindex: "0", role: "button", "aria-label": "Choose invoice files to upload",
     onclick: () => input.click(), onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } },
     ondragover: e => { e.preventDefault(); zone.classList.add("hot"); }, ondragleave: () => zone.classList.remove("hot"),
     ondrop: e => { e.preventDefault(); zone.classList.remove("hot"); process([...e.dataTransfer.files], queue); }},
     svg("upload"), h("strong", {}, "Drop as many invoices and receipts as you like, or click to choose"),
-    h("span", {class: "muted small"}, "PDF, PNG, JPG, WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
+    h("span", {class: "muted small"}, "PDF, PNG, JPG, HEIC (iPhone), WEBP, TIFF or BMP · up to 25 MB each · up to 50 pages per PDF (up to 15 scanned pages) · files are read one after another"),
     h("span", {class: "muted small"}, "Bigger PDFs (up to 5,000 pages or 200 MB) are read in the background: you can leave this page and come back."));
   input.addEventListener("change", () => { process([...input.files], queue); input.value = ""; });
   // A made-up one-page invoice, so a new tester can see a result before using their own files.

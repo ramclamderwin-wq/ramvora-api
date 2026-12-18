@@ -522,6 +522,7 @@ async def _upload_invoice(file: UploadFile, folder_id: str, currency: str, direc
     from fastapi import HTTPException
     from app.main import enforce_account_access
     enforce_account_access(me.account)
+    await core.convert_heic_upload(file)      # an iPhone photo is saved and read as a JPEG
     chosen = _chosen_currency(currency)
     sent = _chosen_direction(direction)
     folder_id = folder_id.strip() or None

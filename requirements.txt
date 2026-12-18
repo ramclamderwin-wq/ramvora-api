@@ -3,6 +3,7 @@ uvicorn[standard]==0.54.0
 python-multipart==0.0.34
 pypdfium2==5.14.0
 Pillow==13.0.0
+pillow-heif==1.9.0
 pytesseract==0.3.13
 stripe==14.4.2
 cryptography==50.0.2

@@ -2,7 +2,7 @@
 
 Turn invoices into structured data: supplier, invoice number, date, currency, subtotal,
 tax, discount, shipping, insurance, total and line items. Works on text PDFs, scanned PDFs, phone
-photos (PNG, JPG, WEBP, TIFF, BMP) and pasted text.
+photos (PNG, JPG, HEIC from iPhone, WEBP, TIFF, BMP) and pasted text.
 
 Scopes: `invoices:write` to extract, `invoices:read` to read usage.
 

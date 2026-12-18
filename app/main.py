@@ -1490,6 +1490,43 @@ def _build_info() -> dict[str, str | None]:
             "built_at": info.get("built_at") or None}
 
 
+HEIF_SUFFIXES = (".heic", ".heif")
+
+
+def _heic_to_jpeg(data: bytes) -> bytes:
+    """An iPhone photo (HEIC/HEIF) as a JPEG, turned the way it was taken. Raises on a bad file."""
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    with Image.open(io.BytesIO(data)) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        out = io.BytesIO()
+        image.save(out, format="JPEG", quality=92)
+    return out.getvalue()
+
+
+async def convert_heic_upload(file: UploadFile) -> None:
+    """iPhone photos are HEIC files. Turn one into a JPEG as it arrives, so every later step (reading,
+    the kept original, the preview in any browser) handles it like any other photo. Other files are
+    left alone."""
+    name = Path(file.filename or "upload").name
+    if Path(name).suffix.lower() not in HEIF_SUFFIXES:
+        return
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds the configured upload limit.")
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    try:
+        jpeg = await run_in_threadpool(_heic_to_jpeg, data)
+    except Exception as exc:
+        logger.info("heic_convert_failed")
+        raise HTTPException(status_code=415, detail=(
+            "This iPhone photo (HEIC) could not be opened. Save it as a JPG and upload it again.")) from exc
+    file.file = io.BytesIO(jpeg)
+    file.filename = Path(name).stem + ".jpg"
+    file.size = len(jpeg)
+
+
 async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extractor,
                           product_id: str | None = None, folder_id: str | None = None) -> dict[str, Any]:
     """Shared upload pipeline: validate, bill by page, OCR/parse off the event loop, extract.
@@ -1498,11 +1535,12 @@ async def _extract_upload(file: UploadFile, key_record: dict[str, Any], extracto
     upload is validated and its page count is known. Usage is released on failure.
     """
     _record_request(key_record, product_id)
+    await convert_heic_upload(file)
     filename = Path(file.filename or "upload").name
     suffix = Path(filename).suffix.lower()
     allowed = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}
     if suffix not in allowed:
-        raise HTTPException(status_code=415, detail="Upload a PDF, PNG, JPG, WEBP, TIFF, or BMP file.")
+        raise HTTPException(status_code=415, detail="Upload a PDF, PNG, JPG, WEBP, TIFF, BMP, or HEIC file.")
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds the configured upload limit.")

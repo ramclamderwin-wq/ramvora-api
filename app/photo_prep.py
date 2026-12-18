@@ -380,11 +380,17 @@ def _upside_down(image: Image.Image) -> bool:
         return False
 
 
-def _sideways(crop: Image.Image, upright: float, across: float, ratio: float) -> bool:
+def _sideways(crop: Image.Image, upright: float, across: float, ratio: float, shape: float = 1.0) -> bool:
     """Does the text run up-down? Clear from the line measure alone when one direction stands
-    out far more; otherwise settled by reading a small copy both ways and keeping the way that
-    gives more clear words."""
-    if ratio >= 2.0 or ratio <= 0.5:
+    out far more and the paper's shape does not say otherwise; otherwise settled by reading a
+    small copy both ways and keeping the way that gives more clear words.
+
+    `shape` is the paper's height over its width. A receipt is a long strip with its lines across
+    it, so a tall strip is most likely upright and a wide one sideways. On a tall, narrow receipt
+    the columns (prices on the right, a QR code) can stand out more than the lines themselves, and
+    the line measure alone once turned a clean, upright receipt on its side."""
+    disagrees = (ratio >= 2.0 and shape >= 1.5) or (ratio <= 0.5 and shape <= 1 / 1.5)
+    if (ratio >= 2.0 or ratio <= 0.5) and not disagrees:
         return ratio >= 2.0
     try:
         small = crop.copy()
@@ -424,7 +430,7 @@ def prepare_photo(image: Image.Image) -> Prepared:
         crop.paste(flat, (0, 0), mask.crop((x0, y0, x1, y1)))
         prepared = Prepared(crop, cropped=True)
         upright, across, ratio = _skew(crop)
-        if _sideways(crop, upright, across, ratio):
+        if _sideways(crop, upright, across, ratio, (y1 - y0) / max(1, x1 - x0)):
             crop = crop.rotate(90, expand=True, fillcolor=255)
             angle = across
             prepared.turned = 90
