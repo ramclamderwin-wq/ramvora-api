@@ -152,3 +152,17 @@ def test_cafe_wording_is_read_as_a_receipt_with_its_date_total_and_items():
 def test_a_time_on_a_payment_line_never_becomes_the_total():
     text = CAFE_TEXT.replace("To Go Total   15.60\n", "").replace("| Subtotal   15.60\n", "").replace("VISAxx   15:60", "VISA   3:25 PM")
     assert _web_result(text)["fields"]["total"] != "3.25"
+
+
+def test_a_lighter_price_column_is_not_painted_over():
+    # The same check as a phone-sized JPEG on a light table (live check, 2026-12-18): the prices
+    # print lighter than the names and were left outside the paper, so "12.50" read as "125".
+    image = _photo().convert("RGB")
+    image.thumbnail((1600, 1600))
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=90)
+    text = core._process_file_with_info(buf.getvalue(), ".jpg", "check.jpg")[0]
+    result = _web_result(text)
+    assert result["fields"]["total"] == "15.60"
+    assert result["fields"]["invoice_date"] == "2026-12-17"
+    assert [i["line_total"] for i in result["line_items"]] == ["12.50", "3.10"]

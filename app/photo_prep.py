@@ -161,6 +161,17 @@ def _print_mask(gray: Image.Image, within: Image.Image | None = None) -> tuple[I
                 rest.remove(item)
                 box = (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
                 grew = True
+    # A right-hand price column often prints lighter than the item names (the light falls off
+    # across the paper), so its blocks are thinner than the grain cut-off above. Kept when they sit
+    # beside the receipt, level with lines already found, are not specks and do not touch the
+    # frame's edge (where a table's grain is): otherwise the prices were painted over.
+    for item in sorted(rest, key=lambda x: -x[1]):
+        b = item[2]
+        if (item[0] >= 0.04 * item[1] and item[1] >= max(100, area // 500) and not touches(b)
+                and b[0] <= box[2] + near and b[2] >= box[0] - near
+                and b[1] >= box[1] - 4 and b[3] <= box[3] + 4):
+            chosen.append(item)
+            box = (min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3]))
     text = sum(item[0] for item in chosen)
     count = sum(item[1] for item in chosen)
     pixels = [p for item in chosen for p in item[3]]
