@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 # Words printed on point-of-sale and fuel receipts, rarely on invoices.
 _RECEIPT_WORDS = re.compile(
@@ -65,6 +65,8 @@ _BRANDS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bcostco\b", re.I), "Costco"),
     (re.compile(r"\bhome\s*depot\b", re.I), "The Home Depot"),
     (re.compile(r"\bwinn-?dixie\b", re.I), "Winn-Dixie"),
+    # The bullseye logo has no letters; the footer's survey site and wording name the chain.
+    (re.compile(r"\binform\s*target\b|\btarget\s+run\b|\btarget\s+circle\b|\btarget\.com\b", re.I), "Target"),
 ]
 
 # Lines that name the BUYER (the trucking company, its city), never the shop.
@@ -197,7 +199,30 @@ def _valid(y: int, mo: int, d: int) -> str | None:
         return None
 
 
+# "Respond by 12/29/26", "Expires 01/15/2027", "Return by ...": a date after the purchase, never its date.
+_DEADLINE_WORDS = re.compile(r"\b(?:respond|reply)\s+by\b|\breturn\s+by\b|\bredeem\s+by\b|\buse\s+by\b|\bexpires?\b|"
+                             r"\bvalid\s+(?:until|thru|through)\b|\bgood\s+(?:until|thru|through)\b|\boffer\s+ends\b", re.I)
+
+
+def _deadline_lines(text: str) -> str:
+    """The text with deadline lines blanked out (same length, so positions keep their meaning)."""
+    return "\n".join(" " * len(ln) if _DEADLINE_WORDS.search(ln) else ln for ln in text.split("\n"))
+
+
+def _deadline_dates(text: str) -> set[str]:
+    out = set()
+    for ln in text.split("\n"):
+        if _DEADLINE_WORDS.search(ln):
+            for m in _US_NUMERIC_DATE.finditer(ln):
+                y = int(m.group(3)) + (2000 if len(m.group(3)) == 2 else 0)
+                got = _valid(y, int(m.group(1)), int(m.group(2)))
+                if got:
+                    out.add(got)
+    return out
+
+
 def _date(text: str) -> str | None:
+    text = _deadline_lines(text)
     m = _WORD_DATE.search(text)
     if m:
         got = _valid(int(m.group(3)), _MONTHS[m.group(1).lower()[:3]], int(m.group(2)))
@@ -240,6 +265,28 @@ def _items_sum(lines: list[str]) -> Decimal | None:
     return sum(items) if len(items) >= 1 else None
 
 
+_RATED_TAX = re.compile(r"\bta[xy]\b\D{0,12}?(\d{1,2}[.,]\d{1,5})\s*%?\s+on\s+\$?\s?(\d{1,5}[.,]\d{2})\b", re.I)
+_LOOKALIKE = {frozenset(p) for p in ("68", "38", "56", "08", "17", "58", "89", "69", "35")}
+
+
+def _rated_tax(lines: list[str]) -> Decimal | None:
+    """The tax worked out from "TAX 11.25000 on $6.00" (rate and the amount it applies to), or None."""
+    for ln in lines:
+        m = _RATED_TAX.search(ln)
+        if m:
+            rate = Decimal(m.group(1).replace(",", "."))
+            base = Decimal(m.group(2).replace(",", "."))
+            if 0 < rate < 30 and base > 0:
+                return (base * rate / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return None
+
+
+def _one_digit_misread(a: Decimal, b: Decimal) -> bool:
+    x, y = f"{a:.2f}", f"{b:.2f}"
+    diff = [(p, q) for p, q in zip(x, y) if p != q]
+    return len(x) == len(y) and len(diff) == 1 and frozenset(diff[0]) in _LOOKALIKE
+
+
 def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str | None) -> tuple[str | None, str | None, str | None]:
     """(total, subtotal, note). A receipt prints the amount paid several times (subtotal + tax, total,
     payment line, item lines). An amount confirmed by two of them wins over a total line that disagrees."""
@@ -251,6 +298,11 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
             for a in _amounts(ln)[-1:]]
     taxes = [a for ln in lines if _TAX_LINE.search(ln) and not _INFO_TAX.search(ln) for a in _amounts(ln)[-1:]]
     tax_value = Decimal(tax) if tax else (taxes[0] if taxes else Decimal("0"))
+    rated = _rated_tax(lines)
+    if rated is not None and not tax:
+        # "CA TAX 11.25000 on $6.00" with the tax amount itself unreadable: the only amount on the
+        # line is then the amount taxed, never the tax.
+        tax_value = rated
     sub_value = Decimal(subtotal) if subtotal else (subs[0] if subs else None)
     expected = sub_value + tax_value if sub_value is not None else None
     if expected is not None and len(tips) == 1:
@@ -294,6 +346,11 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
                 value = Decimal(f"{colon.group(1)}.{colon.group(2)}")
                 if value in votes and value > 0:
                     votes[value].add("payment")
+    if (rated is not None and expected is not None and current is not None and expected != current
+            and _one_digit_misread(current, expected)):
+        # "TOTAL $6.66" for 6.68: the printed tax rate and amount taxed make it 6.68, and the two
+        # differ only by one look-alike digit (6/8, 3/8, 5/6 ...) on a photo (Target, 2026-12-19).
+        votes.setdefault(expected, set()).add("tax rate")
     if current == 0 and any(v > 0 and "payment" in votes[v] for v in votes):
         votes.pop(current, None)     # see the "Total: $0.00" note below
     best = max(votes, key=lambda v: (len(votes[v]), "total" in votes[v], "subtotal" in votes[v]), default=None)
@@ -361,7 +418,14 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
             if kind == "ticket":
                 fix.review.add("invoice_number")
                 fix.notes.append(f"No invoice number is printed; the ticket/receipt number {number} was used. Confirm it.")
-    if not invoice_date:
+    if invoice_date and invoice_date in _deadline_dates(text):
+        # "Respond by 12/29/26" (a survey deadline) was taken as the date (Marshalls, 2026-12-19).
+        found = _date(text)
+        if found and found != invoice_date:
+            fix.invoice_date = found
+            fix.notes.append(f"{invoice_date} is a deadline printed on the receipt (survey or return); "
+                             f"the purchase date {found} was used.")
+    elif not invoice_date:
         found = _date(text)
         if found:
             fix.invoice_date = found
@@ -374,6 +438,16 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
         if note:
             fix.review.add("total")
             fix.notes.append(note)
+    if fix.tax is None and fix.total and fix.subtotal and not any(_TIP_LINE.search(ln) for ln in lines) \
+            and any(_TAX_LINE.search(ln) and not _INFO_TAX.search(ln) for ln in lines):
+        # "Sales Tax  0035" for 2.25: a tax line is printed but its amount is unreadable. With the
+        # subtotal and total both read, the tax is what lies between them (Marshalls, 2026-12-19).
+        rest = Decimal(fix.total) - Decimal(fix.subtotal)
+        if 0 < rest <= Decimal(fix.subtotal) * Decimal("0.2"):
+            fix.tax = f"{rest:.2f}"
+            fix.review.add("tax")
+            fix.notes.append(f"The tax amount could not be read; it was worked out as the total minus the "
+                             f"subtotal ({fix.tax}). Check it against the receipt.")
     tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
     if len(tips) == 1 and tips[0] > 0 and fix.total and Decimal(fix.total) > tips[0]:
         fix.tip = str(tips[0])
@@ -498,7 +572,8 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
 # nothing on them. Here an item is a line above the Subtotal/Total that ends with a price:
 # "fajita a la plancha   $22.66", "2x margarita   $24.72", "REFRIGERANT 080319027790   12.97 X".
 # A stray "l" after the price is the paper's edge read as a letter ("13.90   l", tester photo 2026-12-17).
-_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2}\b)?(?:\s*[|\]]|\s+l)?\s*$")
+# A stray mark from the paper's edge after the price: "$6.00   )", "$7.99. |" (owner's photos, 2026-12-19).
+_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\.?\s*(?:[A-Z]{1,2}\b)?(?:\s*[|\])}]|\s+[l1])?\s*$")
 _ONLY_PRICE = re.compile(r"^\W{0,3}\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2})?\s*[|\]]?\s*$")
 # The items end at the first Subtotal / Total / Tax / payment line, wherever OCR put stray marks.
 _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total|\bbalance\b|\bamount\s+due|\btotal\b|"
@@ -506,7 +581,7 @@ _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total
                         r"^\W{0,6}(?:\w{1,2}\W{1,6})?(?:debit|credit|visa|cash)\b", re.I)
 # Lines above the items that also end in a number but are not things bought.
 _NOT_ITEM = re.compile(r"\b(?:cashier|server|table|guest|check\s*#|ref\b|ref#|auth|order\s*#|ticket|terminal|"
-                       r"transaction|trans\b|station|register|lane|store\s*#|tel\b|phone|change|tend|cash\s*back|"
+                       r"transaction|trans\b|station\b|register|lane|store\s*#|tel\b|phone|change|tend|cash\s*back|"
                        r"tip\b|gratuity|discount\s+total|savings|you\s+saved|points|balance|regular\s+price|reg\.?\s+price|"
                        r"return\s+value|was\s+\$?\d|compare\s+at|reg(?:ular)?\s+\$\d)", re.I)
 _DATE_LIKE = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}")
@@ -667,7 +742,7 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
         # "$14.42" read as "514.42": the dollar sign became a digit. Fix it only when that makes it add up.
         for i, a in enumerate(amounts):
             s = f"{a:.2f}"
-            if s[0] in "589" and len(s) >= 6:            # "$" read as 5, 8 or 9
+            if s[0] in "589" and len(s) >= 5:            # "$" read as 5, 8 or 9 ("$7.99" as "97.99")
                 fixed = Decimal(s[1:])
                 if abs(sum(amounts) - a + fixed - expected) <= Decimal("0.05"):
                     amounts[i] = fixed
