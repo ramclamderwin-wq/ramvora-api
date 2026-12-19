@@ -124,6 +124,9 @@ MAX_FILE_JOBS_PER_KEY = int(os.getenv("MAX_FILE_JOBS_PER_KEY", "1"))
 RECEIPT_ITEM_REREAD = os.getenv("RECEIPT_ITEM_REREAD", "true").strip().lower() not in {"0", "false", "no", "off"}
 PHOTO_PREP = os.getenv("PHOTO_PREP", "true").strip().lower() not in ("0", "false", "no", "off")
 PHOTO_RESCUE = os.getenv("PHOTO_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
+# A receipt photo whose numbers do not add up is read once more at another size before the result is
+# shown; the reading that adds up is kept (owner's store receipts, 2026-12-19).
+PHOTO_SECOND_READ = os.getenv("PHOTO_SECOND_READ", "true").strip().lower() not in ("0", "false", "no", "off")
 # Scanned invoices with a ruled "Date | Invoice #" box: read the box again when the first reading
 # has no invoice number or date (owner report 2026-12-11). HEADER_BOX_RESCUE=off switches it off.
 HEADER_BOX_RESCUE = os.getenv("HEADER_BOX_RESCUE", "true").strip().lower() not in ("0", "false", "no", "off")
@@ -1182,6 +1185,71 @@ def _add_warning(result: dict[str, Any], message: str, field: str = "document") 
         result["issues"].append({"severity": "warning", "field": field, "message": message})
 
 
+def _reading_score(text: str) -> tuple[float, bool]:
+    """(how good a photo reading is, whether it fully adds up): the key fields found, subtotal plus
+    tax equal to the total, the items adding up to the subtotal, and few fields left to check."""
+    from decimal import Decimal, InvalidOperation
+    from app.web import _web_result
+    try:
+        r = _web_result(text)
+    except Exception:
+        return float("-inf"), False
+    f = r.get("fields") or {}
+
+    def num(name: str) -> Decimal | None:
+        try:
+            return Decimal(str(f[name])) if f.get(name) not in (None, "") else None
+        except InvalidOperation:
+            return None
+
+    score = 0.0
+    date_ok = bool(f.get("invoice_date")) and int(str(f["invoice_date"])[:4]) >= datetime.now(timezone.utc).year - 5
+    supplier_ok = bool(f.get("supplier_name"))
+    score += date_ok + supplier_ok + (num("total") is not None)
+    sub, tax, total = num("subtotal"), num("tax") or Decimal(0), num("total")
+    sums = sub is not None and total is not None and sub + tax == total
+    items = r.get("line_items") or []
+    items_ok = bool(items) and sub is not None and \
+        sum(Decimal(str(i.get("line_total") or 0)) for i in items) == sub
+    score += 2 * sums + 2 * items_ok - 0.5 * len(r.get("fields_needing_review") or [])
+    return score, bool(date_ok and supplier_ok and sums and items_ok)
+
+
+def _second_read(image: Image.Image, text: str) -> str:
+    """Read a receipt photo once more at another size when its numbers do not add up, and keep the
+    better reading. The same photo read at a different size gives slightly different misreads: one
+    size got one receipt right, another size the next. Never fails the upload: if time runs short
+    or anything goes wrong, the first reading is kept as it was."""
+    first, adds_up = _reading_score(text)
+    if adds_up:
+        return text
+    info = _ocr_info()
+    saved = dict(vars(info))
+    long_side = max(image.width, image.height)
+    # A large phone photo is read smaller, a small one larger (within the pixel limit).
+    target = 2000 if long_side > 2600 else min(int(long_side * 1.6), 4000)
+    remaining = _ocr_remaining()
+    if abs(target - long_side) < 300 or (remaining is not None and remaining < 20):
+        return text
+    scale = target / long_side
+    try:
+        other = ImageOps.exif_transpose(image).convert("RGB")
+        other = other.resize((max(1, int(other.width * scale)), max(1, int(other.height * scale))), Image.LANCZOS)
+        again = _ocr_image(other)
+    except Exception:   # time ran short, or the second reading failed: keep the first
+        logger.info("photo_second_read_skipped")
+        vars(info).clear()
+        vars(info).update(saved)
+        return text
+    second, _ = _reading_score(again)
+    logger.info("photo_second_read first=%.1f second=%.1f long_side=%d target=%d", first, second, long_side, target)
+    if second > first:
+        return again
+    vars(info).clear()
+    vars(info).update(saved)
+    return text
+
+
 def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
     if suffix == ".pdf":
         if not data.startswith(b"%PDF"):
@@ -1204,6 +1272,8 @@ def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, b
             token = _PHOTO_UPLOAD.set(True)
             try:
                 text = _ocr_image(image)
+                if PHOTO_SECOND_READ:
+                    text = _second_read(image, text)
             finally:
                 _PHOTO_UPLOAD.reset(token)
     except HTTPException:

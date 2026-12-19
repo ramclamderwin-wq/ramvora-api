@@ -387,6 +387,51 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
     return total, subtotal, None
 
 
+def _subtotal_from_items(text: str, fix: "ReceiptFix", worked_tax: bool) -> None:
+    """"SUBTOTAL 26.95" for 25.95: when the item prices add up exactly to an amount one look-alike
+    digit away from the subtotal, and that amount plus the tax gives the total, the subtotal was
+    misread (Marshalls photo, 2026-12-19). Only used when exactly one such amount fits. A tax that
+    was worked out from the misread subtotal is worked out again."""
+    sub, total = Decimal(fix.subtotal), Decimal(fix.total)
+    tax = None if worked_tax or fix.tax is None else Decimal(fix.tax)
+    first, _ = receipt_items(text, fix.subtotal, fix.total, None if worked_tax else fix.tax, fix.tip)
+    if first and sum(Decimal(i["line_total"]) for i in first) == sub:
+        return
+    text_sub = f"{sub:.2f}"
+    fits = []
+    for k, ch in enumerate(text_sub):
+        for pair in _LOOKALIKE:
+            if ch not in pair:
+                continue
+            other = next(iter(pair - {ch}))
+            try:
+                candidate = Decimal(text_sub[:k] + other + text_sub[k + 1:])
+            except Exception:
+                continue
+            if candidate <= 0:
+                continue
+            if worked_tax:
+                if not 0 < total - candidate <= candidate * Decimal("0.2"):
+                    continue
+            elif tax is None or candidate + tax != total:
+                continue
+            items, _ = receipt_items(text, f"{candidate:.2f}", fix.total, None if worked_tax else fix.tax, fix.tip)
+            if len(items) >= 3 and sum(Decimal(i["line_total"]) for i in items) == candidate:
+                fits.append(candidate)
+    if len(fits) != 1:
+        return
+    summed = fits[0]
+    if worked_tax:
+        fix.tax = f"{total - summed:.2f}"
+        fix.notes = [n for n in fix.notes if not n.startswith("The tax amount could not be read")]
+        fix.notes.append(f"The tax amount could not be read; it was worked out as the total minus the "
+                         f"subtotal ({fix.tax}). Check it against the receipt.")
+    fix.notes.append(f"The subtotal read as {sub:.2f}, but the item prices add up to {summed:.2f}, which "
+                     f"matches the total; {summed:.2f} was used. Check it against the receipt.")
+    fix.subtotal = f"{summed:.2f}"
+    fix.review.add("subtotal")
+
+
 def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_number: str | None,
                 invoice_date: str | None, subtotal: str | None, tax: str | None, total: str | None) -> ReceiptFix | None:
     """Corrections for a till/fuel receipt, or None if the text is not one."""
@@ -432,6 +477,7 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
     if fix.invoice_date and int(fix.invoice_date[:4]) < date.today().year - 5:
         fix.review.add("invoice_date")
         fix.notes.append(f"The date {fix.invoice_date} is more than five years old; the year may be misread. Check it.")
+    worked_tax = False
     new_total, new_sub, note = _total(lines, total, subtotal, tax)
     if note is not None:
         fix.total, fix.subtotal = new_total, new_sub
@@ -448,6 +494,9 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
             fix.review.add("tax")
             fix.notes.append(f"The tax amount could not be read; it was worked out as the total minus the "
                              f"subtotal ({fix.tax}). Check it against the receipt.")
+            worked_tax = True
+    if fix.total and fix.subtotal:
+        _subtotal_from_items(text, fix, worked_tax)
     tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
     if len(tips) == 1 and tips[0] > 0 and fix.total and Decimal(fix.total) > tips[0]:
         fix.tip = str(tips[0])
