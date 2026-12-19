@@ -107,7 +107,7 @@ _FEE_LINE = re.compile(r"\bbag\s*fee\b", re.I)
 _ORDER_TOTAL_LINE = re.compile(_MARGIN + r"(?:to\s*go|dine[\s-]?in)\s+total\s+\$?\d+[.,]\d{2}\W{0,3}$", re.I)
 # "Tip Amount $12.75", "Suggested Tip: 22% (Tip $7.38 Total $43.29)": never the total or the payment.
 _SUGGESTED_TIP = re.compile(r"suggest|\d\s*%|\(\s*tip", re.I)
-_TIP_LINE = re.compile(r"\btip\b|\bgratuity\b", re.I)
+_TIP_LINE = re.compile(r"\btip\b|\bgratuity\b|^\W*t[il1]?p\s*:", re.I)   # "Tp:  13.68" is "Tip:"
 _TAX_LINE = re.compile(r"\b(?:sales\s+)?ta[xy]\d?\b", re.I)
 # "HAVE $0.26 FUEL TAX PER GALLON" is information about the pump price, not tax charged.
 _INFO_TAX = re.compile(r"per\s+gal|/\s*gal|included|incl\.?", re.I)
@@ -162,6 +162,21 @@ def _seller_lines(lines: list[str]) -> list[str]:
     return [ln for ln in lines if not _BUYER_LINE.search(ln)]
 
 
+def _name_above(seller: list[str], branch: str) -> str | None:
+    """"BULKWAY WHOLESALE CLUB" printed above "NORTHGATE #469": the line with the number is the
+    branch (its town), the store's own name is the line above it."""
+    i = seller.index(branch)
+    if i == 0:
+        return None
+    above = re.sub(r"\s{2,}", " ", seller[i - 1]).strip(" |[](){}.-'\"")
+    above = re.sub(r"(?<=[A-Z]{2}) (?:8|4,?) (?=[A-Z]{2})", " & ", above)    # "&" read as 8
+    words = re.findall(r"[A-Za-z&']+", above)
+    if (len(words) >= 2 and sum(len(w) for w in words) >= 8 and not re.search(r"\d", above)
+            and all(len(w) >= 2 or w == "&" for w in words) and not _label_only(above)):
+        return above
+    return None
+
+
 def _supplier(lines: list[str], current: str | None) -> tuple[str | None, str | None]:
     """(supplier, how) from the header with a store number, or a known chain name."""
     seller = _seller_lines(lines)
@@ -177,7 +192,8 @@ def _supplier(lines: list[str], current: str | None) -> tuple[str | None, str | 
         if m:
             name = re.sub(r"\s{2,}", " ", m.group(1)).strip(" .-")
             if len(re.sub(r"[^A-Za-z]", "", name)) >= 2 and not _label_only(name):
-                return name, "header"
+                above = _name_above(seller, ln)
+                return (above, "header") if above else (name, "header")
     for pattern, brand in _BRANDS:
         if any(pattern.search(ln) for ln in seller):
             return brand, "brand"
@@ -546,6 +562,9 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
                                          "used, which with the tax makes the total. Check it against the receipt.")
                     break
     _sanity(fix, lines)
+    if fix.supplier and fix.supplier == fix.supplier.upper():
+        # "DEALWISE FASHION 8 HOME" / "4, HOME": OCR reads the "&" between two names as 8 or 4.
+        fix.supplier = re.sub(r"(?<=[A-Z]{2}) (?:8|4,?) (?=[A-Z]{2})", " & ", fix.supplier)
     return fix
 
 

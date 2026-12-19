@@ -415,6 +415,8 @@ def _sideways(crop: Image.Image, upright: float, across: float, ratio: float, sh
         logger.info("photo_sideways_check_failed")
         if disagrees:
             return shape < 1        # the paper's shape decides: a tall strip stays as it is
+        if shape >= 1.3 and ratio < 2.5:
+            return False            # a clearly tall paper with only a mild lean the other way
         return ratio > 1.3
 
 
@@ -434,12 +436,49 @@ def _without_colour(rgb: Image.Image, gray: Image.Image, found):
         if not alt or alt[0].size != found[0].size:
             return found
         frame = alt[0].width * alt[0].height
-        if _box_area(alt[1]) < 0.7 * _box_area(found[1]) and _box_area(alt[1]) >= 0.08 * frame:
+        a, f = alt[1], found[1]
+        inside = (max(a[0], f[0]), max(a[1], f[1]), min(a[2], f[2]), min(a[3], f[3]))
+        # Taking the hand away leaves the paper inside what was found before; a different area
+        # (a receipt on a grey table, cast blue by the light) is never used instead.
+        if _box_area(inside) < 0.9 * _box_area(a):
+            return found
+        if _box_area(a) < 0.7 * _box_area(f) and _box_area(a) >= 0.08 * frame:
             logger.info("photo_paper_without_colour")
             return alt
     except Exception:
         logger.exception("photo_colour_check_failed")
     return found
+
+
+def _tighten(flat: Image.Image) -> Image.Image | None:
+    """A receipt on a grainy table in a dark room: the paper found takes in a ring of table, and
+    its grain confuses the check for which way the text runs (an upright receipt was turned on
+    its side). With the light evened out the paper is plain white and the table speckled grey, so
+    blurred they separate cleanly: an outline round the largest white area, or None when that
+    takes away nothing much."""
+    try:
+        small = flat.resize((max(1, flat.width // 4), max(1, flat.height // 4)), Image.BILINEAR)
+        small = small.filter(ImageFilter.GaussianBlur(3))
+        threshold = _otsu(small.histogram())
+        bw = small.point(lambda p: 255 if p > threshold else 0)
+        bw = bw.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
+        found = _components(bw)
+        if not found:
+            return None
+        count, _box, pixels = max(found, key=lambda c: c[0])
+        area = small.width * small.height
+        if count < 0.25 * area:
+            return None
+        outline = _hull([(p % small.width, p // small.width) for p in pixels])
+        shape = Image.new("L", small.size, 0)
+        ImageDraw.Draw(shape).polygon(outline, fill=255)
+        if sum(1 for v in shape.tobytes() if v) > 0.9 * area:
+            return None
+        shape = shape.filter(ImageFilter.MaxFilter(3))      # a little margin round the paper
+        return shape.resize(flat.size, Image.BILINEAR).point(lambda p: 255 if p > 64 else 0)
+    except Exception:
+        logger.exception("photo_tighten_failed")
+        return None
 
 
 def prepare_photo(image: Image.Image) -> Prepared:
@@ -465,10 +504,24 @@ def prepare_photo(image: Image.Image) -> Prepared:
         from app.photo import flatten_lighting
         flat = flatten_lighting(gray.crop((x0, y0, x1, y1)))
         crop = Image.new("L", flat.size, 255)
-        crop.paste(flat, (0, 0), mask.crop((x0, y0, x1, y1)))
+        keep = mask.crop((x0, y0, x1, y1))
+        crop.paste(flat, (0, 0), keep)
+        # Which way the text runs is judged on the paper alone (table grain left out); the copy
+        # that is read keeps everything the paper mask found, exactly as before.
+        judge = crop
+        shape = (y1 - y0) / max(1, x1 - x0)
+        tight = _tighten(flat)
+        if tight is not None:
+            outline = tight.getbbox()
+            if outline:
+                shape = (outline[3] - outline[1]) / max(1, outline[2] - outline[0])
+            judge = Image.new("L", flat.size, 255)
+            judge.paste(flat, (0, 0), ImageChops.multiply(keep, tight))
         prepared = Prepared(crop, cropped=True)
         upright, across, ratio = _skew(crop)
-        if _sideways(crop, upright, across, ratio, (y1 - y0) / max(1, x1 - x0)):
+        if judge is not crop:
+            ratio = _skew(judge)[2]      # only the which-way measure; the tilt comes from the whole crop
+        if _sideways(judge, upright, across, ratio, shape):
             crop = crop.rotate(90, expand=True, fillcolor=255)
             angle = across
             prepared.turned = 90
