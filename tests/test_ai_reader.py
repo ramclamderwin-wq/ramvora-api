@@ -1,0 +1,179 @@
+"""The AI second reader: Claude re-reads only invoices whose free reading does not add up.
+
+A fake client stands in for the Claude API, so no network call or cost happens here.
+"""
+from __future__ import annotations
+
+import io
+import json
+from types import SimpleNamespace
+
+import pypdfium2 as pdfium
+import pytest
+
+from app import ai_fallback, jobs
+from tests.test_web_app import INVOICE, env, pdf_bytes, register, upload  # noqa: F401  (env is a fixture)
+
+SHORT = ["Acme Supplies LLC", "Invoice No: INV-1001", "Date: 2026-03-15", "Qty Description Unit Price Amount",
+         "2 Olive oil 41.25 82.50", "Subtotal: 100.00", "Sales Tax: 8.25", "Total Due: USD 108.25"]
+
+
+def line(desc, qty, price, total):
+    return {"description": desc, "sku": None, "hs_code_as_printed": None, "quantity": qty, "unit_of_measure": None,
+            "unit_price": price, "line_total": total, "currency": None, "country_of_origin": None}
+
+
+GOOD = {"seller": {"name": "Acme Supplies LLC", "address": None, "tax_id": None}, "buyer": None,
+        "invoice_number": "INV-1001", "invoice_date": "2026-03-15", "currency": "USD", "incoterm": None,
+        "incoterm_place": None, "country_of_origin": None, "subtotal": "100.00", "discount": None, "freight": None,
+        "insurance": None, "tax": "8.25", "total": "108.25",
+        "line_items": [line("Olive oil", "2", "41.25", "82.50"), line("Paper towels", "3", "5.00", "15.00"),
+                       line("Dish soap", "1", "2.50", "2.50")],
+        "unreadable_or_uncertain": []}
+
+
+class Fake:
+    def __init__(self, payload=GOOD, fail=False):
+        self.payload, self.fail, self.calls = payload, fail, []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise TimeoutError("took too long")
+        return SimpleNamespace(stop_reason="end_turn", model="claude-opus-5-5",
+                               usage=SimpleNamespace(input_tokens=3000, output_tokens=900),
+                               content=[SimpleNamespace(type="text", text=json.dumps(self.payload))])
+
+    def pages_sent(self, n=-1):
+        import base64
+        block = self.calls[n]["messages"][0]["content"][0]
+        doc = pdfium.PdfDocument(base64.standard_b64decode(block["source"]["data"]))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+
+
+@pytest.fixture
+def ai_on(monkeypatch):
+    monkeypatch.setenv("RAMVORA_AI_ENABLED", "true")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
+    monkeypatch.setitem(ai_fallback._spend, "usd", 0.0)
+    fake = Fake()
+    monkeypatch.setattr(ai_fallback, "_default_client", lambda: fake)
+    return fake
+
+
+def test_off_unless_switched_on_and_a_key_is_set(env, monkeypatch):
+    monkeypatch.delenv("RAMVORA_AI_ENABLED", raising=False)
+    monkeypatch.delenv("QUILLVORA_AI_ENABLED", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-not-real")
+    assert ai_fallback.enabled() is False
+    monkeypatch.setenv("RAMVORA_AI_ENABLED", "true")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert ai_fallback.enabled() is False
+    fake = Fake()
+    monkeypatch.setattr(ai_fallback, "_default_client", lambda: fake)
+    doc = upload(register(env), SHORT).json()
+    assert fake.calls == [] and len(doc["result"]["line_items"]) == 1      # exactly as before
+
+
+def test_an_invoice_that_adds_up_is_never_sent(env, ai_on):
+    doc = upload(register(env), INVOICE).json()
+    assert ai_on.calls == []
+    assert "ai_reader" not in doc["result"]["extraction_metadata"]
+
+
+def test_missing_lines_are_read_by_the_ai_and_explained(env, ai_on):
+    doc = upload(register(env), SHORT).json()
+    assert len(ai_on.calls) == 1 and ai_on.pages_sent() == 1
+    r = doc["result"]
+    assert [i["description"] for i in r["line_items"]] == ["Olive oil", "Paper towels", "Dish soap"]
+    assert r["line_items_total"] == "100.00" and "line_items" not in r["fields_needing_review"]
+    assert all(i.get("tax_category") for i in r["line_items"])          # lines still get categories
+    assert any("AI reader" in w and "did not add up" in w for w in r["warnings"])
+    assert r["extraction_metadata"]["ai_reader"]["line_items_checked"] is True
+    assert r["fields"]["total"] == "108.25"
+
+
+def test_an_ai_answer_that_does_not_add_up_is_not_trusted(env, ai_on):
+    ai_on.payload = {**GOOD, "line_items": GOOD["line_items"][:2]}      # 97.50, not 100.00
+    doc = upload(register(env), SHORT).json()
+    r = doc["result"]
+    assert len(ai_on.calls) == 1
+    assert [i["description"] for i in r["line_items"]] == ["Olive oil"]  # the free reading is kept
+    assert "line_items" in r["fields_needing_review"]
+
+
+def test_an_ai_failure_leaves_the_upload_as_it_was(env, ai_on):
+    ai_on.fail = True
+    r = upload(register(env), SHORT)
+    assert r.status_code == 200 and len(r.json()["result"]["line_items"]) == 1
+    assert "ai_reader" not in r.json()["result"]["extraction_metadata"]
+
+
+def test_the_daily_spend_cap_stops_calls(env, ai_on, monkeypatch):
+    monkeypatch.setenv("RAMVORA_AI_DAILY_LIMIT_USD", "0.01")
+    c = register(env)
+    upload(c, SHORT)
+    upload(c, SHORT)
+    assert len(ai_on.calls) == 1                                          # first call cost ~$0.03
+
+
+def test_a_different_total_is_flagged_not_hidden():
+    result = {"fields": {"supplier_name": "Acme", "subtotal": "100.00", "tax": "8.25", "total": "180.25"},
+              "line_items": [line("Olive oil", "2", "41.25", "82.50") | {"fields_needing_review": []}],
+              "line_item_issues": [], "fields_needing_review": [], "warnings": []}
+    fake = Fake()
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=fake)
+    assert result["fields"]["total"] == "108.25" and "total" in result["fields_needing_review"]
+    assert any("first read as 180.25" in w for w in result["warnings"])
+
+
+def test_only_the_invoice_that_does_not_add_up_is_sent_with_its_own_pages():
+    two = io.BytesIO()
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(two)
+    for page in (INVOICE, SHORT):
+        for i, text in enumerate(page):
+            c.drawString(50, 760 - 20 * i, text)
+        c.showPage()
+    c.save()
+    from app.web import _web_result
+    first, second = _web_result("\n".join(INVOICE)), _web_result("\n".join(SHORT))
+    result = {"invoices": [{"index": 1, "page_start": 1, "page_end": 1, "pages": 1, "status": "ok", **first},
+                           {"index": 2, "page_start": 2, "page_end": 2, "pages": 1, "status": "ok", **second}]}
+    fake, seen = Fake(), []
+    ai_fallback.improve_upload(result, two.getvalue(), "two.pdf", client=fake, recategorise=seen.append)
+    assert len(fake.calls) == 1 and fake.pages_sent() == 1
+    assert len(result["invoices"][0]["line_items"]) == 3 and len(result["invoices"][1]["line_items"]) == 3
+    assert seen == [result]
+
+
+def test_large_files_send_only_the_invoices_own_pages(monkeypatch, ai_on):
+    sent = []
+    monkeypatch.setattr(jobs, "_part_pdf", lambda row, s, e: sent.append((s, e)) or pdf_bytes(SHORT))
+    from app.web import _web_result
+    part = _web_result("\n".join(SHORT))
+    jobs._ai_second_read({"id": "job1"}, part, 4, 5)
+    assert sent == [(4, 5)] and len(part["line_items"]) == 3
+    clean = _web_result("\n".join(INVOICE))
+    jobs._ai_second_read({"id": "job1"}, clean, 6, 6)
+    assert sent == [(4, 5)]                                               # a clean invoice is not sent
+
+
+def test_too_many_pages_for_one_invoice_are_not_sent(ai_on, monkeypatch):
+    monkeypatch.setenv("RAMVORA_AI_MAX_PAGES", "3")
+    from app.web import _web_result
+    part = _web_result("\n".join(SHORT))
+    assert ai_fallback.improve(part, b"%PDF", ".pdf", pages=4) is False and ai_on.calls == []
+
+
+def test_lines_that_add_up_but_have_a_flagged_detail_are_not_sent_unless_asked(monkeypatch):
+    from app.web import _web_result
+    part = _web_result("\n".join(INVOICE))
+    part["line_items"][1]["fields_needing_review"] = ["unit_of_measure"]
+    assert ai_fallback.problems(part) == []
+    monkeypatch.setenv("RAMVORA_AI_RECHECK_FLAGGED_LINES", "true")
+    assert ai_fallback.problems(part) == ["some line items could not be read cleanly"]
