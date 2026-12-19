@@ -82,3 +82,39 @@ def test_it_can_be_turned_off(monkeypatch):
     sizes = _fake_reader(monkeypatch, [BAD, DEPT_STORE])
     assert core._process_file_with_info(_photo(), ".jpg", "r.jpg")[0] == BAD
     assert len(sizes) == 1
+
+
+def test_the_two_readings_are_combined(monkeypatch):
+    # First reading: store name right, one price misread. Second: prices right, store name lost.
+    no_name = DEPT_STORE.replace("BRIGHTWAY\n11 OAK AVENUE\nSPRINGFIELD, CA 90001\nREGULAR SALE",
+                                 "~~ ,,\n11 OAK AVENUE\nSPRINGFIELD, CA 90001\n.. ._").replace("BRIGHTWAY VALUES", "~~ VALUES")
+    _fake_reader(monkeypatch, [ONE_PRICE_WRONG, no_name])
+    text = core._process_file_with_info(_photo(), ".jpg", "r.jpg")[0]
+    r = _web_result(text)
+    assert r["fields"]["supplier_name"] == "BRIGHTWAY"
+    assert [i["line_total"] for i in r["line_items"]] == ["7.99", "0.99", "4.99", "3.99", "7.99"]
+
+
+def test_a_chain_is_named_from_its_store_number_line_when_the_logo_is_misread():
+    text = """GRACE GATE aN
+om
+Northgate 41
+4700 Elm Boulevard
+Springfield
+CA, 90001
+GROCERY-TAXABLE
+SD CTLRY PLSTC 00011225139178   $1.59 T
+SD CUP PLSTC PR 0011225548970   $4.99 T
+SUBTOTAL   $6.58
+TAX   $0.63
+TOTAL   $7.21
+VISA   $7.21
+CONTACTLESS
+APPROVED
+Cashier: 12
+12/12/2026 10:41 AM
+Customer Copy
+Thank you for shopping with us
+Visit www.northgatenar ket .com/careers
+"""
+    assert _web_result(text)["fields"]["supplier_name"] == "Northgate Market"

@@ -60,7 +60,8 @@ _BRANDS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\bwal-?mart\b|\bWM\s+Supe", re.I), "Walmart"),
     (re.compile(r"\bwalgreens?\b", re.I), "Walgreens"),
     (re.compile(r"\bmcdonald'?s\b|\bmymcdonald", re.I), "McDonald's"),
-    (re.compile(r"\bnorthgate\s*market\b", re.I), "Northgate Market"),
+    # "Northgate 41" (store number line) or the web address read as "northgatenar ket .com".
+    (re.compile(r"\bnorthgate\s*[mn]?ar\s*ket\b|^\W*northgate\s+\d{1,3}\W*$", re.I), "Northgate Market"),
     (re.compile(r"\bpublix\b", re.I), "Publix"),
     (re.compile(r"\bcostco\b", re.I), "Costco"),
     (re.compile(r"\bhome\s*depot\b", re.I), "The Home Depot"),

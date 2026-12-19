@@ -1205,7 +1205,8 @@ def _reading_score(text: str) -> tuple[float, bool]:
     score = 0.0
     date_ok = bool(f.get("invoice_date")) and int(str(f["invoice_date"])[:4]) >= datetime.now(timezone.utc).year - 5
     supplier_ok = bool(f.get("supplier_name"))
-    score += date_ok + supplier_ok + (num("total") is not None)
+    sure = supplier_ok and "supplier_name" not in (r.get("fields_needing_review") or [])
+    score += date_ok + 0.5 * supplier_ok + 0.5 * sure + (num("total") is not None)
     sub, tax, total = num("subtotal"), num("tax") or Decimal(0), num("total")
     sums = sub is not None and total is not None and sub + tax == total
     items = r.get("line_items") or []
@@ -1241,13 +1242,32 @@ def _second_read(image: Image.Image, text: str) -> str:
         vars(info).clear()
         vars(info).update(saved)
         return text
-    second, _ = _reading_score(again)
-    logger.info("photo_second_read first=%.1f second=%.1f long_side=%d target=%d", first, second, long_side, target)
-    if second > first:
-        return again
-    vars(info).clear()
-    vars(info).update(saved)
-    return text
+    # Use both readings: the store name and date sit at the top of a receipt, the prices below. Try
+    # each reading whole and the top of one with the prices of the other, and keep whichever adds
+    # up best (ties go to the first reading).
+    top_a, body_a = _split_header(text)
+    top_b, body_b = _split_header(again)
+    best, best_score = text, first
+    for candidate in (again, top_a + body_b, top_b + body_a):
+        score, _ = _reading_score(candidate)
+        if score > best_score:
+            best, best_score = candidate, score
+    logger.info("photo_second_read first=%.1f best=%.1f long_side=%d target=%d", first, best_score, long_side, target)
+    if best is text:
+        vars(info).clear()
+        vars(info).update(saved)
+    return best
+
+
+_MONEY_LINE = re.compile(r"\d[.,]\s?\d{2}\b")
+
+
+def _split_header(text: str) -> tuple[str, str]:
+    """(the receipt's top, the rest): the top is everything before the first line with a money
+    amount on it (store name, address, date and time lines without prices)."""
+    lines = text.splitlines(keepends=True)
+    cut = next((i for i, ln in enumerate(lines) if _MONEY_LINE.search(ln)), len(lines))
+    return "".join(lines[:cut]), "".join(lines[cut:])
 
 
 def _process_file_inner(data: bytes, suffix: str, filename: str) -> tuple[str, bool, int, str]:
