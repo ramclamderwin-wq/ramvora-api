@@ -97,6 +97,11 @@ _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|
 # A scan's margin often adds a stray mark before the label ("7 Total Due", "4 SubTotal"), and OCR
 # reads the "l" as "]" ("Tota]").
 _TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
+# "Total Savings: -$1.59", "Your Total Savings $1.59": money saved, never the total (Whole Foods).
+_SAVINGS_LINE = re.compile(r"sav\s*ings?\b|you\s+saved", re.I)
+# "Net Sales: $17.33" then "Bag Fee: $0.10EA $0.10": the sale after savings, before fees and tax.
+_NET_SALES_LINE = re.compile(r"\bnet\s*sales?\b", re.I)
+_FEE_LINE = re.compile(r"\bbag\s*fee\b", re.I)
 # "To Go Total  19.60" on cafe checks (tester photo, 2026-12-17): read as the total only when its
 # amount is clearly printed, so the older checks for faint totals ("Take-Out Total 6.5") are unchanged.
 _ORDER_TOTAL_LINE = re.compile(_MARGIN + r"(?:to\s*go|dine[\s-]?in)\s+total\s+\$?\d+[.,]\d{2}\W{0,3}$", re.I)
@@ -123,6 +128,7 @@ class ReceiptFix:
     subtotal: str | None = None
     tax: str | None = None
     tip: str | None = None      # a tip written on the slip: part of the total paid
+    discount: str | None = None  # "Total Savings -$1.59": taken off the subtotal
     review: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)
 
@@ -288,6 +294,11 @@ def _one_digit_misread(a: Decimal, b: Decimal) -> bool:
     return len(x) == len(y) and len(diff) == 1 and frozenset(diff[0]) in _LOOKALIKE
 
 
+def _only_on_savings_lines(lines: list[str], value: Decimal) -> bool:
+    found = [ln for ln in lines if value in _amounts(ln)]
+    return bool(found) and all(_SAVINGS_LINE.search(ln) for ln in found)
+
+
 def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str | None) -> tuple[str | None, str | None, str | None]:
     """(total, subtotal, note). A receipt prints the amount paid several times (subtotal + tax, total,
     payment line, item lines). An amount confirmed by two of them wins over a total line that disagrees."""
@@ -311,7 +322,10 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
     items = _items_sum(lines)
     items_total = items + tax_value if items is not None else None
     loose = [a for ln in lines if (_TOTAL_LINE.search(ln) or _ORDER_TOTAL_LINE.search(ln))
-             and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln) for a in _amounts(ln)[-1:]]
+             and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln) and not _SAVINGS_LINE.search(ln)
+             for a in _amounts(ln)[-1:]]
+    if total and _only_on_savings_lines(lines, Decimal(total)):
+        total = None      # "Your Total Savings $1.59" taken for the total
     current = Decimal(total) if total else (loose[0] if loose else None)
     from_loose = total is None and current is not None
     # "Total $512.1": a money amount printed with one decimal digit is a misread, so it gets no vote.
@@ -328,6 +342,10 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
             votes.setdefault(value, set()).add(source)
     for value in set(paid):
         votes.setdefault(value, set()).add("payment")
+    net = [a for ln in lines if _NET_SALES_LINE.search(ln) for a in _amounts(ln)[-1:]]
+    if len(net) == 1:
+        fees = sum((a for ln in lines if _FEE_LINE.search(ln) for a in _amounts(ln)[-1:]), Decimal(0))
+        votes.setdefault(net[0] + fees + tax_value, set()).add("net sales")
     if expected is not None and expected != current:
         # "otal, 172-80" / "TEND 172080": the total line's digits match subtotal plus tax exactly,
         # only the decimal point was misread.
@@ -578,6 +596,14 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
         return
     if total is None:
         return
+    if sub is not None and sub > total:
+        # "Subtotal 18.92 / Total Savings -1.59 / Net Sales 17.33": savings explain the difference.
+        saved = [a for ln in lines if _SAVINGS_LINE.search(ln) for a in _amounts(ln)[-1:]]
+        net = [a for ln in lines if _NET_SALES_LINE.search(ln) for a in _amounts(ln)[-1:]]
+        found = next((abs(d) for d in saved if d and net and sub - abs(d) == net[0]), None)
+        if found is not None:
+            fix.discount = f"{found:.2f}"
+            return
     if sub is not None and sub > total:
         fix.subtotal, sub = None, None
         fix.review.add("subtotal")

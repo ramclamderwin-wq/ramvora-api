@@ -1185,7 +1185,7 @@ def _add_warning(result: dict[str, Any], message: str, field: str = "document") 
         result["issues"].append({"severity": "warning", "field": field, "message": message})
 
 
-def _reading_score(text: str) -> tuple[float, bool]:
+def _result_score(text: str) -> tuple[float, bool]:
     """(how good a photo reading is, whether it fully adds up): the key fields found, subtotal plus
     tax equal to the total, the items adding up to the subtotal, and few fields left to check."""
     from decimal import Decimal, InvalidOperation
@@ -1221,7 +1221,7 @@ def _second_read(image: Image.Image, text: str) -> str:
     better reading. The same photo read at a different size gives slightly different misreads: one
     size got one receipt right, another size the next. Never fails the upload: if time runs short
     or anything goes wrong, the first reading is kept as it was."""
-    first, adds_up = _reading_score(text)
+    first, adds_up = _result_score(text)
     if adds_up:
         return text
     info = _ocr_info()
@@ -1249,7 +1249,7 @@ def _second_read(image: Image.Image, text: str) -> str:
     top_b, body_b = _split_header(again)
     best, best_score = text, first
     for candidate in (again, top_a + body_b, top_b + body_a):
-        score, _ = _reading_score(candidate)
+        score, _ = _result_score(candidate)
         if score > best_score:
             best, best_score = candidate, score
     logger.info("photo_second_read first=%.1f best=%.1f long_side=%d target=%d", first, best_score, long_side, target)

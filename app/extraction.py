@@ -1073,6 +1073,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     if receipt:
         supplier, invoice_number, invoice_date = receipt.supplier, receipt.invoice_number, receipt.invoice_date
         subtotal, total, tax = receipt.subtotal, receipt.total, receipt.tax
+        if receipt.discount and not discount:
+            discount = receipt.discount
         if "total" in receipt.review:
             loose_fields.discard("total")
     tip = receipt.tip if receipt else None

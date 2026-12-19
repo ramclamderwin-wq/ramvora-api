@@ -418,6 +418,30 @@ def _sideways(crop: Image.Image, upright: float, across: float, ratio: float, sh
         return ratio > 1.3
 
 
+def _box_area(box: tuple[int, int, int, int]) -> int:
+    return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
+
+
+def _without_colour(rgb: Image.Image, gray: Image.Image, found):
+    """A receipt held in a sunlit hand: the palm is as bright as the paper, so the paper found
+    takes in the whole hand. Paper is nearly colourless and skin (or a wooden table) is not, so
+    look again with strongly coloured areas counted as background, and use that only when it
+    finds a clearly smaller paper that is still a real part of the picture (Whole Foods photo,
+    2026-12-19). Otherwise the paper found before is kept."""
+    try:
+        colour = rgb.convert("HSV").getchannel("S").point(lambda p: 255 if p > 56 else 0)
+        alt = _paper_mask(Image.composite(Image.new("L", gray.size, 0), gray, colour))
+        if not alt or alt[0].size != found[0].size:
+            return found
+        frame = alt[0].width * alt[0].height
+        if _box_area(alt[1]) < 0.7 * _box_area(found[1]) and _box_area(alt[1]) >= 0.08 * frame:
+            logger.info("photo_paper_without_colour")
+            return alt
+    except Exception:
+        logger.exception("photo_colour_check_failed")
+    return found
+
+
 def prepare_photo(image: Image.Image) -> Prepared:
     """Crop to the receipt, straighten it and turn it upright. Never raises; on any doubt the
     image is returned unchanged."""
@@ -427,6 +451,7 @@ def prepare_photo(image: Image.Image) -> Prepared:
         found = _paper_mask(gray)
         if not found:
             return Prepared(image)
+        found = _without_colour(rgb, gray, found)
         mask_small, box = found
         sx, sy = gray.width / mask_small.width, gray.height / mask_small.height
         pad = 6
