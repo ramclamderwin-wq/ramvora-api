@@ -119,3 +119,98 @@ def test_a_flagged_line_is_still_checked_on_its_own_row(env):
     lines = doc["result"]["line_items"]
     assert any(i.get("fields_needing_review") for i in lines)
     assert c.post(f"/web/api/invoices/{doc['id']}/edit", json={"checked": ["line_items"]}).status_code == 422
+
+
+# ---------------------------------------------------------------- reasons, notes, history, try again
+# (Manus "accounting professionals" review, 2026-12-21; owner approved the four small additions.)
+
+def test_the_list_says_why_an_invoice_needs_checking(env):
+    c = register(env)
+    upload(c, MISMATCH, "northstar.pdf")
+    row = c.get("/web/api/invoices").json()["items"][0]
+    assert "Line items are USD 24.00 less than the subtotal" in row["reasons"]
+    assert any(r.startswith("The total is USD 24.00 less than subtotal + tax + shipping") for r in row["reasons"])
+    # Corrected and checked: the reasons go with the flags.
+    c.post(f"/web/api/invoices/{row['id']}/edit", json={"checked": ["subtotal", "tax", "total", "line_items"]})
+    assert c.get("/web/api/invoices").json()["items"][0]["reasons"] == []
+
+
+def test_a_note_is_saved_searchable_and_private(env):
+    c = register(env)
+    doc = upload(c, MISMATCH, "northstar.pdf").json()
+    text = "Confirmed with client that shipping is included in the subtotal."
+    r = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"note": "  " + text + " "})
+    assert r.status_code == 200 and r.json()["note"] == text
+    assert c.get("/web/api/invoices", params={"q": "shipping is included"}).json()["total"] == 1
+    assert c.get("/web/api/invoices").json()["items"][0]["note"] == text
+    assert "Confirmed with client" not in c.get(f"/web/api/invoices/{doc['id']}/download", params={"format": "csv"}).text
+    assert c.post(f"/web/api/invoices/{doc['id']}/edit", json={"note": "x" * 1001}).status_code == 422
+    other = register(env, "other@corp.test")
+    assert other.post(f"/web/api/invoices/{doc['id']}/edit", json={"note": "mine"}).status_code == 404
+    # Switching between bill and sales invoice keeps the note and the history.
+    assert c.post(f"/web/api/invoices/{doc['id']}/direction", json={"direction": "sent"}).status_code == 200
+    after = c.get(f"/web/api/invoices/{doc['id']}").json()
+    assert after["note"] == text and any(x["text"] == "Note added" for x in after["history"])
+    r = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"note": ""})
+    assert r.json()["note"] is None and r.json()["history"][-1]["text"] == "Note removed"
+
+
+def test_the_invoice_keeps_a_history(env):
+    c = register(env)
+    doc = upload(c, MISMATCH, "northstar.pdf").json()
+    texts = lambda: [x["text"] for x in c.get(f"/web/api/invoices/{doc['id']}").json()["history"]]
+    assert texts()[:2] == ["Uploaded (northstar.pdf)", "Read by RAMVORA: 4 values to check"]
+    c.post(f"/web/api/invoices/{doc['id']}/edit", json={"fields": {"total": "754.32"}})
+    c.post(f"/web/api/invoices/{doc['id']}/edit", json={"checked": ["tax"]})
+    c.post(f"/web/api/invoices/{doc['id']}/edit", json={"unchecked": ["tax"]})
+    c.post(f"/web/api/invoices/{doc['id']}/edit", json={"fields": {"total": "754.32"}})        # no change: no line
+    c.get(f"/web/api/invoices/{doc['id']}/download", params={"format": "csv"})
+    c.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "json"})
+    assert texts()[2:] == ["Total changed from 778.32 to 754.32", "Tax marked as checked", "Tax marked to check again",
+                           "Downloaded as CSV", "Downloaded as JSON"]
+    # Another account's download never writes into this history.
+    other = register(env, "other@corp.test")
+    other.post("/web/api/invoices/export", json={"ids": [doc["id"]], "format": "csv"})
+    assert texts()[-1] == "Downloaded as JSON"
+
+
+def test_a_failed_upload_can_be_tried_again(env, monkeypatch):
+    from fastapi import HTTPException
+    from app import main as core
+    real, calls = core._extract_upload, []
+
+    async def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise HTTPException(408, "Reading took too long.")
+        return await real(*a, **k)
+    monkeypatch.setattr(core, "_extract_upload", flaky)
+    c = register(env)
+    assert upload(c).status_code == 408
+    failed = c.get("/web/api/invoices").json()["items"][0]
+    assert failed["status"] == "failed" and failed["original"]          # the file was kept
+    assert c.get(f"/web/api/invoices/{failed['id']}").json()["can_retry"] is True
+    new = c.post(f"/web/api/invoices/{failed['id']}/retry")
+    assert new.status_code == 200, new.text
+    assert new.json()["status"] == "done" and new.json()["supplier_name"]
+    items = c.get("/web/api/invoices").json()["items"]
+    assert [d["status"] for d in items] == ["done"]                      # the failed record is gone
+    assert c.post(f"/web/api/invoices/{failed['id']}/retry").status_code == 404
+    other = register(env, "other@corp.test")
+    assert other.post(f"/web/api/invoices/{items[0]['id']}/retry").status_code == 404
+    # A finished invoice is not "tried again".
+    assert c.post(f"/web/api/invoices/{items[0]['id']}/retry").status_code == 422
+
+
+def test_the_page_has_the_four_additions():
+    assert "function reviewReasons(" in APP and "function noteCard(" in APP and "function historyCard(" in APP
+    assert "/retry`" in APP and "Try again" in APP and "retry-extra" in APP
+
+
+def test_a_file_that_can_never_be_read_offers_no_try_again(env):
+    c = register(env)
+    assert upload(c, ["   "], "blank.pdf").status_code == 422
+    failed = c.get("/web/api/invoices").json()["items"][0]
+    assert failed["status"] == "failed" and not failed["original"]
+    assert c.get(f"/web/api/invoices/{failed['id']}").json()["can_retry"] is False
+    assert c.post(f"/web/api/invoices/{failed['id']}/retry").status_code == 422

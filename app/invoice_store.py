@@ -115,9 +115,109 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+FIELD_NAMES = {"supplier_name": "Supplier", "invoice_number": "Invoice number", "invoice_date": "Invoice date",
+               "currency": "Currency", "subtotal": "Subtotal", "tax": "Tax", "discount": "Discount",
+               "shipping": "Shipping", "insurance": "Insurance", "tip": "Tip", "total": "Total",
+               "customer_name": "Customer", "line_items": "Line items"}
+
+
+def review_reasons(result: dict[str, Any]) -> list[str]:
+    """Why an invoice needs checking, in a few plain words each, for the invoice list
+    (review 2026-12-21: "Line items are USD 24.00 less than the subtotal", not just "4 to check")."""
+    from decimal import Decimal as D, InvalidOperation as Bad
+    f = result.get("fields") or {}
+    review = list(result.get("fields_needing_review") or [])
+    if not review:
+        return []
+
+    def num(v: Any) -> Any:
+        try:
+            return D(str(v)) if v not in (None, "") else None
+        except (Bad, ValueError):
+            return None
+    cur = f.get("currency") or ""
+
+    def money(d: Any) -> str:
+        return f"{cur + ' ' if cur else ''}{abs(d):,.2f}"
+    out, covered = [], set()
+    sub, tot, lines = num(f.get("subtotal")), num(f.get("total")), num(result.get("line_items_total"))
+    if "line_items" in review and sub is not None and lines is not None and lines != sub:
+        out.append(f"Line items are {money(lines - sub)} {'less' if lines < sub else 'more'} than the subtotal")
+        covered.add("line_items")
+    if "total" in review and sub is not None and tot is not None:
+        parts = [k for k in ("tax", "shipping", "insurance", "tip") if num(f.get(k))]
+        expected = sub - abs(num(f.get("discount")) or 0) + sum((num(f.get(k)) for k in parts), D(0))
+        if expected != tot:
+            words = "subtotal" + "".join(f" + {k}" for k in parts) + (" − discount" if num(f.get("discount")) else "")
+            out.append(f"The total is {money(tot - expected)} {'less' if tot < expected else 'more'} than {words}")
+            covered.add("total")
+    for k in review:
+        if k in covered:
+            continue
+        name = FIELD_NAMES.get(k, k.replace("_", " ").capitalize())
+        if k == "line_items":
+            out.append("Some line items need checking")
+        elif not f.get(k):
+            out.append(f"No {name.lower()} found")
+        else:
+            out.append(f"{name} may be wrong")
+    return out[:4]
+
+
+MAX_HISTORY = 100
+MAX_NOTE = 1000
+
+
+def _log(summary: dict[str, Any], text: str, when: str | None = None) -> None:
+    """One line in the invoice's history ("Total changed from 778.32 to 754.32")."""
+    history = summary.setdefault("history", [])
+    history.append([when or _now().isoformat(), text[:300]])
+    del history[:-MAX_HISTORY]
+
+
+def record_event(account_id: int, ids: Iterable[str], text: str) -> None:
+    """Add the same line to the history of several finished invoices (a download, for example).
+    Never fails the action it records."""
+    ids = list(dict.fromkeys(i for i in ids if isinstance(i, str)))[:500]
+    if not ids:
+        return
+    try:
+        marks = ",".join("?" for _ in ids)
+        when = _now().isoformat()
+        with _connect() as conn:
+            rows = conn.execute(f"SELECT id, summary_enc FROM invoice_documents WHERE account_id=? AND status='done' "
+                                f"AND id IN ({marks})", (account_id, *ids)).fetchall()
+            updates = []
+            for row in rows:
+                summary = _dec(row["summary_enc"]) or {}
+                _log(summary, text, when)
+                updates.append((_enc(summary), row["id"], account_id))
+            conn.executemany("UPDATE invoice_documents SET summary_enc=? WHERE id=? AND account_id=?", updates)
+    except Exception:
+        logger.exception("history_not_recorded")
+
+
+def document_history(view: dict[str, Any], summary: dict[str, Any]) -> list[dict[str, str]]:
+    """What happened to this invoice, oldest first. The first two lines come from the record itself,
+    so invoices saved before the history existed have them too."""
+    out = [{"at": view["created_at"], "text": "Uploaded" + (f" ({view['filename']})" if view.get("filename") else "")}]
+    if view.get("status") == "failed":
+        out.append({"at": view.get("completed_at") or view["created_at"],
+                    "text": "Could not be read" + (f": {view['error']}" if view.get("error") else "")})
+    elif view.get("status") == "done":
+        n = summary.get("flagged_at_read")
+        out.append({"at": view.get("completed_at") or view["created_at"],
+                    "text": "Read by RAMVORA" + ("" if n is None else
+                                                 f": {n} value{'' if n == 1 else 's'} to check" if n else ": nothing flagged")})
+    out += [{"at": at, "text": text} for at, text in summary.get("history") or []]
+    return out
+
+
 def summarise(result: dict[str, Any], filename: str) -> dict[str, Any]:
     f = result.get("fields") or {}
     return {
+        "reasons": review_reasons(result),
+        "flagged_at_read": len(result.get("fields_needing_review") or []),
         "filename": filename,
         "supplier_name": f.get("supplier_name"), "invoice_number": f.get("invoice_number"),
         "invoice_date": f.get("invoice_date"), "currency": f.get("currency"),
@@ -461,6 +561,7 @@ def _row_view(row) -> dict[str, Any]:
         "edited": summary.get("edited") or [],
         "direction": summary.get("direction") or "received", "customer_name": summary.get("customer_name"),
         "not_duplicate": bool(summary.get("not_duplicate")),
+        "reasons": summary.get("reasons"), "note": summary.get("note"),
         "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
@@ -578,7 +679,7 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
             return False
         if needle:
             hay = " ".join(str(d.get(k) or "") for k in ("supplier_name", "invoice_number", "filename", "total",
-                                                          "folder_name")).lower()
+                                                          "folder_name", "note")).lower()
             if needle not in hay:
                 return False
         return True
@@ -600,6 +701,9 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
         return None
     view = _with_folder_names(account_id, [_row_view(row)])[0]
     view["result"] = _tidy_result(_dec(row["result_enc"]))
+    view["history"] = document_history(view, _dec(row["summary_enc"]) or {})
+    view["can_retry"] = (view["status"] == "failed" and bool(view.get("original"))
+                         and (view.get("bundle_count") or 1) <= 1 and not view.get("job_id"))
     view["possible_duplicate_of"] = _duplicate_of(account_id, view)
     view["file_invoices"] = (_file_invoices(account_id, row)
                              if (view.get("bundle_count") or 0) > 1 or (view.get("job_id") and view.get("original_first"))
@@ -681,7 +785,8 @@ def _clean_value(name: str, value: Any) -> str | None:
 
 def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = None,
                   line_items: list[dict[str, Any]] | None = None, checked: list[str] | None = None,
-                  unchecked: list[str] | None = None, not_duplicate: bool | None = None) -> dict[str, Any] | None:
+                  unchecked: list[str] | None = None, not_duplicate: bool | None = None,
+                  note: str | None = None) -> dict[str, Any] | None:
     """The customer corrects extracted values. The first reading of every changed value is kept
     (result.edits) so nothing is lost; a corrected field no longer needs review; summaries and
     exports use the corrected values."""
@@ -695,6 +800,9 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
     edits = result.setdefault("edits", {})
     review = set(result.get("fields_needing_review") or [])
     when = _now().isoformat()
+    events: list[str] = []
+    name_of = lambda k: FIELD_NAMES.get(k, k.replace("_", " ").capitalize())
+    shown = lambda v: "empty" if v in (None, "") else str(v)
     for name, value in (fields or {}).items():
         if name not in EDITABLE_FIELDS:
             raise ValueError(f"{name} cannot be edited.")
@@ -704,6 +812,7 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
             continue
         first = edits.get(name, {}).get("original", old)
         edits[name] = {"original": first, "value": new, "edited_at": when}
+        events.append(f"{name_of(name)} changed from {shown(old)} to {shown(new)}")
         current[name] = new
         review.discard(name)
     # The customer looked at a flagged value and says it is right (it turns green), or takes that back.
@@ -716,9 +825,11 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         if name in review:
             marks[name] = {"checked_at": when}
             review.discard(name)
+            events.append(f"{name_of(name)} marked as checked")
     for name in unchecked or []:
         if marks.pop(name, None) is not None:
             review.add(name)
+            events.append(f"{name_of(name)} marked to check again")
     if not marks:
         result.pop("checked_fields", None)
     lines = result.get("line_items") or []
@@ -735,15 +846,18 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
             line_edits = target.setdefault("edits", {})
             first = line_edits.get(name, {}).get("original", target.get(name))
             line_edits[name] = {"original": first, "value": new, "edited_at": when}
+            events.append(f"Line {target.get('line_no')} {name.replace('_', ' ')} changed from {shown(target.get(name))} to {shown(new)}")
             target[name] = new
             target["fields_needing_review"] = [f for f in (target.get("fields_needing_review") or []) if f != name]
         # The customer looked at the line and says it is right ("Check" -> "Checked"), or takes that back.
         if change.get("checked") is True and target.get("fields_needing_review"):
             target["checked"] = {"fields": list(target["fields_needing_review"]), "checked_at": when}
             target["fields_needing_review"] = []
+            events.append(f"Line {target.get('line_no')} marked as checked")
         elif change.get("checked") is False and target.get("checked"):
             target["fields_needing_review"] = sorted(set(target.get("fields_needing_review") or [])
                                                      | set(target.pop("checked").get("fields") or []))
+            events.append(f"Line {target.get('line_no')} marked to check again")
     # Cleared by working on the lines themselves, not as a side effect of correcting another value
     # (review 2026-12-21: the invoice list said "4 to check" while the page listed 3).
     if line_items and lines and not any(i.get("fields_needing_review") for i in lines):
@@ -759,8 +873,22 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         summary["customer_name"] = current.get("customer_name")
     summary["needs_review"] = sorted(review)
     summary["edited"] = sorted(edits) + (["line_items"] if any(i.get("edits") for i in lines) else [])
-    if not_duplicate is not None:              # "Not a duplicate" on a possible duplicate, or taken back
-        summary["not_duplicate"] = bool(not_duplicate)
+    if not_duplicate is not None and bool(not_duplicate) != bool(summary.get("not_duplicate")):
+        summary["not_duplicate"] = bool(not_duplicate)   # "Not a duplicate" on a possible duplicate, or taken back
+        events.append("Marked as not a duplicate" if not_duplicate else "Duplicate warning turned back on")
+    if note is not None:
+        text = note.strip()
+        if len(text) > MAX_NOTE:
+            raise ValueError(f"A note can be up to {MAX_NOTE} characters.")
+        if text != (summary.get("note") or ""):
+            events.append("Note removed" if not text else "Note changed" if summary.get("note") else "Note added")
+            if text:
+                summary["note"] = text
+            else:
+                summary.pop("note", None)
+    summary["reasons"] = review_reasons(result)
+    for text in events:
+        _log(summary, text, when)
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), len(review), doc_id, account_id))
@@ -800,12 +928,14 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
                 item["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "from_invoice",
                                         **({"name": cname} if own else {})}
         summary["tax_category"], summary["tax_category_status"] = cid, "customer_set"
+        _log(summary, f"Tax category set to {cname}" + (" (all lines too)" if all_lines else ""))
     else:
         target = next((i for i in lines if i.get("line_no") == line_no), None)
         if target is None:
             raise ValueError("That line was not found on this invoice.")
         target["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "customer_set",
                                   **({"name": cname} if own else {})}
+        _log(summary, f"Line {line_no} tax category set to {cname}")
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), doc_id, account_id))
@@ -859,9 +989,12 @@ def set_direction(account_id: int, doc_id: str, direction: str | None) -> dict[s
         except Exception:
             logger.exception("tax_category_failed")
     summary = summarise(result, old.get("filename") or "")
-    for key in ("page_start", "page_end", "file_pages", "index", "count", "original_first", "edited"):
+    for key in ("page_start", "page_end", "file_pages", "index", "count", "original_first", "edited",
+                "note", "history", "not_duplicate", "flagged_at_read"):
         if key in old:
             summary[key] = old[key]
+    if (old.get("direction") == sales.SENT) != (direction == sales.SENT):
+        _log(summary, "Changed to an invoice I sent" if direction == sales.SENT else "Changed to a bill I received")
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), len(summary["needs_review"]), doc_id, account_id))

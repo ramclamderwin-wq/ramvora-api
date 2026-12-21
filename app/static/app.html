@@ -576,7 +576,12 @@ async function uploadOne(file, item, opts, batch) {
     stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
     sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
     item.dataset[err.code === "quota_exceeded" ? "notsent" : "failed"] = 1;
-    item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
+    item.append(h("span", {class: "muted small retry-extra", style: "flex-basis:100%"}, err.message));
+    // Only when trying again can help (time ran out, busy, an error on our side, the connection dropped).
+    if (err.code !== "quota_exceeded" && (!err.status || [408, 429, 500, 502, 503, 504].includes(err.status))) item.append(h("button", {class: "btn light small retry-extra", onclick: async () => {
+      item.querySelectorAll(".retry-extra").forEach(x => x.remove()); delete item.dataset.failed;
+      const queue = item.parentElement;
+      await uploadOne(file, item, opts, {}); if (queue) uploadedBar(queue); }}, "Try again"));
     if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); batch.quota = true; }
   }
 }
@@ -821,6 +826,16 @@ function reviewShortcuts(data) {
     on ? h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices") : null);
 }
 
+// Review 2026-12-21: why each one needs checking, right in the list.
+function reviewReasons(d) {
+  if (d.status !== "done" || !d.review_count) return null;
+  const reasons = d.reasons && d.reasons.length ? d.reasons
+    : ["Check: " + (d.needs_review || []).map(k => k === "line_items" ? "line items" : k.replace(/_/g, " ")).join(", ")];
+  const more = reasons.length - 2;
+  return h("div", {class: "muted small reasons", style: "margin-top:4px;min-width:180px;max-width:260px"},
+    reasons.slice(0, 2).map(t => h("div", {}, t)), more > 0 ? h("div", {}, `and ${more} more`) : null);
+}
+
 function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
   const all = selectable ? h("input", {type: "checkbox", "aria-label": "Select all"}) : null;
   const boxes = [];
@@ -836,13 +851,19 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
         d.direction === "sent" ? h("div", {class: "small"}, h("span", {class: "badge info"}, "Sent"), " ", d.customer_name ? "To " + d.customer_name : h("span", {class: "muted"}, "Customer not found")) : null,
         d.bundle_count > 1 ? h("div", {class: "muted small"}, bundleNote(d)) : null,
         d.status === "failed" && d.error ? h("div", {class: "muted small"}, d.error) : null,
+        d.note ? h("div", {class: "muted small", title: d.note}, "Note: " + (d.note.length > 80 ? d.note.slice(0, 80) + "…" : d.note)) : null,
+        d.status === "failed" && d.original && !(d.bundle_count > 1) && !d.job_id ? h("button", {class: "btn light small", style: "margin:6px 6px 0 0", onclick: async ev => {
+          ev.target.disabled = true; ev.target.textContent = "Reading again…";
+          try { const n = await api(`/web/api/invoices/${d.id}/retry`, {method: "POST"}); toast(n.job ? "Sent to be read in the background." : n.status === "done" ? "Read this time." : "Still couldn't be read."); }
+          catch (e) { toast(e.message); }
+          refreshHere(); }}, "Try again") : null,
         d.status === "failed" ? h("button", {class: "btn danger small", style: "margin-top:6px", onclick: async () => {
           if (!confirmBox(`Delete this failed upload (${d.filename || "file"})? Nothing was read from it, so nothing else is lost.`)) return;
           try { await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); refreshHere(); }
           catch (e) { toast(e.message); } }}, "Delete") : null),
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
-      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d), d.possible_duplicate_of ? h("div", {}, h("span", {class: "badge bad", title: "Same bill as one uploaded " + day(d.possible_duplicate_of.created_at)}, "Possible duplicate")) : null),
+      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d), reviewReasons(d), d.possible_duplicate_of ? h("div", {}, h("span", {class: "badge bad", title: "Same bill as one uploaded " + day(d.possible_duplicate_of.created_at)}, "Possible duplicate")) : null),
       h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small", title: "in " + daysLeft(d.expires_at) + " days"}, day(d.expires_at)) : null);
   });
   return h("div", {class: "table-wrap"}, h("table", {},
@@ -1276,6 +1297,7 @@ VIEWS.invoice = async id => {
     originalCard(d),
     detailsCard(),
     taxCategoryCard(d, r),
+    noteCard(d),
     warnings.length ? h("div", {class: "card"}, h("h2", {}, "Why things were flagged"), h("ul", {class: "warn"}, warnings.map(w => h("li", {}, w)))) : null,
     lineItemsCard(d, items, itemTable, r.line_items_total ? h("p", {class: "muted small"}, "Sum of line items: " + money(r.line_items_total, f.currency)) : null),
     h("div", {class: "card"}, h("h2", {}, "About this result"), h("dl", {class: "kv"},
@@ -1284,8 +1306,34 @@ VIEWS.invoice = async id => {
       h("dt", {}, "Processed"), h("dd", {}, day(d.completed_at || d.created_at)),
       h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
       h("dt", {}, "Original file"), h("dd", {}, d.original ? "Kept, encrypted (" + size(d.original.bytes) + "). Deleted together with this result." : "Not kept"))),
+    historyCard(d),
   ];
 };
+
+// Review 2026-12-21: the customer's own note ("Confirmed with client that shipping is included").
+function noteCard(d) {
+  const box = h("textarea", {rows: 3, maxlength: 1000, style: "width:100%;box-sizing:border-box", "aria-label": "Note",
+    placeholder: "For example: confirmed with the client that shipping is included in the subtotal."});
+  box.value = d.note || "";
+  const save = h("button", {class: "btn light small", onclick: async () => {
+    save.disabled = true;
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {note: box.value}}); toast(box.value.trim() ? "Note saved." : "Note removed."); refreshHere(); }
+    catch (e) { toast(e.message); save.disabled = false; } }}, "Save note");
+  return h("div", {class: "card", id: "note"}, h("h2", {}, "Note"),
+    h("p", {class: "muted small", style: "margin:0 0 8px"}, "Only you can see it. It is not put in exports, and you can search for it in the list."),
+    box, h("div", {class: "row", style: "margin-top:8px"}, save));
+}
+
+// Review 2026-12-21: what happened to this invoice and when (uploaded, flagged, corrected, checked, downloaded).
+function historyCard(d) {
+  const lines = d.history || [];
+  if (!lines.length) return null;
+  const when = t => new Date(t).toLocaleString(undefined, {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+  return h("div", {class: "card", id: "history"}, h("h2", {}, "History"),
+    h("ol", {class: "history", style: "list-style:none;padding:0;margin:0"},
+      [...lines].reverse().map(x => h("li", {style: "display:flex;gap:12px;padding:6px 0;border-top:1px solid var(--line, #e3e7ee)"},
+        h("span", {class: "muted small", style: "min-width:120px"}, when(x.at)), h("span", {}, x.text)))));
+}
 
 // Review 2026-12-21: the arithmetic, spelled out ("Line items are $24.00 less than the subtotal"),
 // with Matches / Doesn't match on each check, instead of one bare difference to work out.

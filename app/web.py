@@ -554,9 +554,12 @@ async def _upload_invoice(file: UploadFile, folder_id: str, currency: str, direc
             raise ApiError(429, "quota_exceeded",
                            "You've used all the pages in your plan this month. Upgrade to keep processing invoices.") from exc
         invoice_store.fail_document(doc_id, str(exc.detail))
+        if exc.status_code in RETRYABLE_STATUS:      # not for a blank, locked or unsupported file
+            await _keep_failed_original(doc_id, file, filename)
         raise
     except Exception:
         invoice_store.fail_document(doc_id, "Processing failed.")
+        await _keep_failed_original(doc_id, file, filename)
         raise
     except BaseException:
         # The upload was cancelled part-way (the browser closed or the connection dropped).
@@ -621,6 +624,53 @@ async def _upload_invoice(file: UploadFile, folder_id: str, currency: str, direc
                           "total": d.get("total"), "currency": d.get("currency"), "error": d.get("error")}
                          for d in invoice_store.bundle_documents(int(me.account["id"]), doc_id)]
     return doc
+
+
+# Failures worth trying again (time ran out, busy, an error on our side). A blank page, a locked
+# PDF or an unsupported file fails the same way every time, so it gets no "Try again".
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+async def _keep_failed_original(doc_id: str, file: UploadFile, filename: str) -> None:
+    """A file that could not be read is kept (encrypted, deleted with its record) so "Try again"
+    works later without finding the file again. Never changes the outcome of the upload."""
+    try:
+        await file.seek(0)
+        invoice_store.save_original(doc_id, await file.read(), filename)
+    except Exception:
+        logger.exception("failed_original_not_kept")
+
+
+@router.post("/invoices/{doc_id}/retry")
+async def retry_invoice(doc_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Read a failed upload again from its kept original, as a new upload (its pages count only if
+    it is read this time). The failed record is removed once the new one exists."""
+    import io
+    from fastapi import HTTPException
+    from starlette.datastructures import Headers
+    account_id = int(me.account["id"])
+    doc = invoice_store.get_document(account_id, doc_id)
+    if not doc:
+        raise ApiError(404, "not_found", "That upload was not found. It may have been deleted.")
+    if not doc.get("can_retry"):
+        raise ApiError(422, "invalid_request", "This upload can't be tried again here. Please upload the file again.")
+    kept = invoice_store.load_original(account_id, doc_id)
+    if not kept:
+        raise ApiError(422, "invalid_request", "The file wasn't kept, so it can't be tried again. Please upload it again.")
+    data, content_type, filename = kept
+    upload = UploadFile(io.BytesIO(data), filename=filename, headers=Headers({"content-type": content_type}))
+    try:
+        new = await _upload_invoice(upload, doc.get("folder_id") or "", "", "", me)
+    except HTTPException as exc:
+        # Out of pages, or uploads paused: nothing new was saved, so the failed record stays.
+        if exc.status_code not in (429, 503):
+            invoice_store.delete_documents(account_id, [doc_id])   # the new failed record replaces it
+        raise
+    except Exception:
+        invoice_store.delete_documents(account_id, [doc_id])
+        raise
+    invoice_store.delete_documents(account_id, [doc_id])
+    return new
 
 
 async def _start_job(file: UploadFile, folder_id: str | None, me: "WebSession",
@@ -806,6 +856,7 @@ class EditBody(BaseModel):
     checked: list[str] = Field(default_factory=list, max_length=40)     # flagged values the customer checked
     unchecked: list[str] = Field(default_factory=list, max_length=40)   # ... and takes back
     not_duplicate: bool | None = None   # "Not a duplicate" on a possible duplicate (False takes it back)
+    note: str | None = Field(default=None, max_length=2000)   # the customer's own note ("" removes it)
 
 
 @router.post("/invoices/{doc_id}/edit")
@@ -815,7 +866,7 @@ def edit_invoice(doc_id: str, body: EditBody, me: WebSession = Depends(current))
         doc = invoice_store.edit_document(int(me.account["id"]), doc_id, body.fields,
                                           [l.model_dump(exclude_unset=True) for l in body.line_items],
                                           checked=body.checked, unchecked=body.unchecked,
-                                          not_duplicate=body.not_duplicate)
+                                          not_duplicate=body.not_duplicate, note=body.note)
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not doc:
@@ -974,7 +1025,11 @@ def download_invoice(doc_id: str, format: str = Query("json", pattern="^(json|cs
     doc = invoice_store.get_document(int(me.account["id"]), doc_id)
     if not doc or doc["status"] != "done":
         raise ApiError(404, "not_found", "That invoice result was not found.")
+    invoice_store.record_event(int(me.account["id"]), [doc_id], f"Downloaded as {_FORMAT_NAMES[format]}")
     return _export([doc], format, f"ramvora-{doc_id[:8]}")
+
+
+_FORMAT_NAMES = {"csv": "CSV", "items_csv": "line items CSV", "json": "JSON"}
 
 
 class ExportBody(BaseModel):
@@ -987,6 +1042,7 @@ def export_invoices(body: ExportBody, me: WebSession = Depends(current)) -> Plai
     docs = invoice_store.get_documents(int(me.account["id"]), body.ids)
     if not docs:
         raise ApiError(404, "not_found", "None of the selected results are available to export.")
+    invoice_store.record_event(int(me.account["id"]), [d["id"] for d in docs], f"Downloaded as {_FORMAT_NAMES[body.format]}")
     return _export(docs, body.format, f"ramvora-export-{len(docs)}")
 
 
@@ -1013,6 +1069,8 @@ def export_invoice_folder(body: FolderExportBody, me: WebSession = Depends(curre
     if not docs:
         raise ApiError(404, "not_found", "This folder has no finished invoices to export.")
     name = "all" if body.folder == "all" else _folder_file_name(folder)
+    if len(docs) <= 500:     # a whole-account export of thousands is not worth slowing down for
+        invoice_store.record_event(account_id, [d["id"] for d in docs], f"Downloaded as {_FORMAT_NAMES[body.format]} (whole folder)")
     return _export(docs, body.format, f"ramvora-{name}-invoices-{len(docs)}")
 
 
@@ -1084,6 +1142,8 @@ def quickbooks_export(body: QuickBooksBody, me: WebSession = Depends(current)) -
     if not plan.entries:
         raise ApiError(422, "invalid_request", "None of the selected invoices can go into QuickBooks yet. "
                                                "Check the reasons listed and fix the invoices first.")
+    invoice_store.record_event(int(me.account["id"]), [e.doc_id for e in plan.entries][:500],
+                               f"Downloaded for QuickBooks {'Online' if body.target == 'online' else 'Desktop'}")
     name = f"ramvora-quickbooks-{body.target}-{body.mode}-{len(plan.entries)}.{ext}"
     media = "text/plain; charset=utf-8" if ext == "iif" else "text/csv; charset=utf-8"
     response = _file_response(text, name, media)
@@ -1128,6 +1188,7 @@ def appfolio_export(body: AppFolioBody, me: WebSession = Depends(current)) -> Pl
     if not plan.entries:
         raise ApiError(422, "invalid_request", "None of the selected invoices can go into AppFolio yet. "
                                                "Check the reasons listed and fix the invoices first.")
+    invoice_store.record_event(int(me.account["id"]), [e.doc_id for e in plan.entries], "Downloaded for AppFolio")
     response = _file_response(text, f"ramvora-appfolio-bills-{len(plan.entries)}.csv", "text/csv; charset=utf-8")
     response.headers["X-Export-Included"] = str(len(plan.entries))
     response.headers["X-Export-Skipped"] = str(len(plan.skipped))
