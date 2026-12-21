@@ -97,3 +97,13 @@ def test_terms_say_paid_plans_reset_on_the_billing_date(client):
     assert "Allowances reset at the start of each calendar month" not in terms
     assert "December 21, 2026" in terms
     assert "December 15, 2026" in html(client, "/legal/privacy")   # privacy did not change
+
+
+def test_header_buttons_never_wrap_on_a_phone():
+    # Outside review 2026-12-21: "on a phone the Start free button in the header wraps onto two lines".
+    import re
+    from app import site
+    css = site.__dict__.get("CSS") or open(site.__file__).read()
+    rule = re.search(r"\.nav a,\.nav summary\{[^}]*\}", css).group(0)
+    assert "white-space:nowrap" in rule
+    assert re.search(r"\.menu a\{[^}]*white-space:normal", css)       # the drop-down descriptions still wrap
