@@ -57,7 +57,7 @@ def test_bank_statements_page_shows_the_api(client):
 
 
 def test_pricing_and_docs_mention_statements(client):
-    assert "Invoices and bank statements share one page allowance" in html(client, "/pricing")
+    assert "Invoices, receipts and bank statements share one page allowance" in html(client, "/pricing")
     docs = html(client, "/docs/bank-statements")
     assert "curl -X POST https://ramvora.io/v1/statements/extract-file" in docs and "QuickBooks Desktop (IIF)" in docs
     assert "no API endpoint" not in docs
@@ -168,8 +168,9 @@ def test_pricing_does_not_contradict_the_shared_allowance(client, monkeypatch):
     """The live check found "Each product has its own allowance" next to "statements share the invoice allowance"."""
     page = html(client, "/pricing")
     assert "Each product has its own allowance" not in page
-    assert "Invoices and bank statements share one page allowance" in page
+    assert "Invoices, receipts and bank statements share one page allowance" in page
     monkeypatch.setenv("BANK_STATEMENTS", "off")
     page = html(client, "/pricing")
-    assert "Each product has its own allowance" in page
+    assert "Each product has its own allowance" not in page   # website review 2026-12-21: one wording
+    assert "page allowance is shared by the website and the API" in page
     assert "share one page allowance" not in page

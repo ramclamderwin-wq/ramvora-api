@@ -98,7 +98,7 @@ def test_the_home_page_names_quickbooks_only_when_that_export_is_on(client, monk
     monkeypatch.delenv("APPFOLIO_EXPORT", raising=False)
     assert "QuickBooks" not in client.get("/").text
     monkeypatch.setenv("QUICKBOOKS_EXPORT", "on")
-    assert "Export to QuickBooks and AppFolio or CSV." in client.get("/").text
+    assert "Export to QuickBooks and AppFolio (beta) or CSV." in client.get("/").text
 
 
 def test_the_supplier_tick_box_keeps_the_customers_choice_and_feedback_shows_once(client):

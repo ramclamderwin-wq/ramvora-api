@@ -93,11 +93,12 @@ Every response has an `X-Request-ID` header. Quote it when you contact support.
 
 - **Rate limit:** 60 requests per minute per key, across all products. Over the limit you
   get `429 rate_limited`; wait a few seconds and retry.
-- **Monthly allowance:** each product on your plan has its own allowance, counted in that
-  product's unit (shown on its docs page and in your dashboard). Bank statement pages
-  share the RAMVORA Invoices allowance. Allowances reset each billing period; unused units do not
+- **Monthly allowance:** invoices, receipts and bank statements share one page allowance,
+  used by both the website and the API. Each PDF page counts once; an image counts as one page.
+  Free accounts reset on the 1st of each month (00:00 UTC); paid plans reset each month on
+  your billing date (the website's Account page shows the exact date). Unused pages do not
   roll over and there are no surprise overage charges: requests are refused with
-  `429 quota_exceeded` until the next period or an upgrade.
+  `429 quota_exceeded` until the next reset or an upgrade.
 - Failed or rejected uploads are not counted.
 
 # Billing

@@ -137,6 +137,24 @@ one folder per client if you do the books for several of them.
 
 The API does not use folders; API results are unchanged.
 
+# Exports (website)
+
+From Invoice history, tick the invoices you want and choose a download:
+
+- **CSV** (one row per invoice) and **Line items CSV** (one row per line), for Excel or Google Sheets.
+- **JSON**, the same data the API returns.
+- **QuickBooks**: an IIF file for QuickBooks Desktop, or a CSV for QuickBooks Online. Choose
+  "bills" (not paid yet) or "paid" (receipts already paid). RAMVORA does not connect to
+  QuickBooks; you import the file yourself.
+- **AppFolio (beta)**: a bill upload file, one bill per row (payee, property, unit, bill date,
+  due date, GL account, amount, reference, description). AppFolio does not publish its bill
+  import layout, so this layout is our best guess: compare the columns with the template in
+  your AppFolio account before your first import. You type the property once per file, and each
+  bill's GL account comes from its tax category (you can rename the accounts).
+
+QuickBooks and AppFolio files include US dollar invoices that have a total and a date; any left
+out are listed with the reason.
+
 # Line items (beta)
 
 The commercial-invoice endpoints add `seller`, `buyer`, `incoterm` and a `line_items` list

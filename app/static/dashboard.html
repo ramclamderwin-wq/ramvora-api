@@ -168,7 +168,7 @@ function viewUsage() {
       return h("td", {class: "num"}, r ? fmt(r.used) : "0"); }))))) : h("p", {class: "muted"}, "No usage recorded yet.");
   const bp = account.account.billing_period;
   return [h("section", {class: "card"}, h("h1", {}, "Usage"),
-      h("p", {class: "muted"}, "Current period: " + bp.start.slice(0, 10) + " to " + bp.end.slice(0, 10) + ". Each product has its own allowance."),
+      h("p", {class: "muted"}, "Current period: " + bp.start.slice(0, 10) + " to " + bp.end.slice(0, 10) + ". Invoice, receipt and bank statement pages share one allowance."),
       h("div", {class: "metrics"}, account.products.map(usageCard))),
     h("section", {class: "card"}, h("h2", {}, "By month and product"), table,
       h("p", {class: "muted"}, "Each product counts usage in its own unit, shown on its usage card above."))];

@@ -184,6 +184,9 @@ def public_paths() -> list[str]:
     if statements_on():
         paths.insert(2, "/bank-statements")
     paths += [f"/products/{p.id}" for p in visible_products() if p.status == "live"]   # not waitlist ones
+    paths += [f"/docs/{p.docs_slug}" for p in visible_products() if p.status == "live" and p.docs_slug]
+    if statements_on():
+        paths.append("/docs/bank-statements")
     return list(dict.fromkeys(paths))
 
 
@@ -309,6 +312,47 @@ In the app you can then confirm categories and download it for Excel or QuickBoo
 </div></section>"""
 
 
+def _try_free_bar() -> str:
+    return (f'<div class="inner"><div class="card" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">'
+            f'<span>Try it on your own documents: {free_pages():,} pages a month free, no card needed.</span>'
+            f'<a class="btn primary" href="/signup">Start free</a></div></div>')
+
+
+_UNSURE_LABELS = [("supplier_name", "Supplier"), ("invoice_number", "Invoice number"), ("invoice_date", "Invoice date"),
+                  ("currency", "Currency"), ("subtotal", "Subtotal"), ("tax", "Tax"), ("total", "Total")]
+
+
+@lru_cache(maxsize=1)
+def _sample_unsure() -> tuple[str, dict[str, Any]]:
+    """Website review 2026-12-21: show what happens when a document doesn't add up. A made-up invoice
+    whose printed total has two digits swapped, read by the real reader (not typed in)."""
+    from app.web import _web_result
+    text = (Path(__file__).parent / "content" / "samples" / "unsure-invoice.txt").read_text()
+    result = _web_result(text)
+    result.pop("bill_to", None)
+    return text, result
+
+
+def _sample_unsure_html() -> str:
+    text, r = _sample_unsure()
+    f = r.get("fields") or {}
+    flagged = set(r.get("fields_needing_review") or [])
+    rows = "".join(f'<tr{" style=background:#FFF8EA" if k in flagged else ""}><th scope="row">{label}</th><td>{esc(f.get(k) or "")}'
+                   f'{" <strong>(please check)</strong>" if k in flagged else ""}</td></tr>' for k, label in _UNSURE_LABELS)
+    warnings = "".join(f"<li>{esc(w)}</li>" for w in r.get("warnings") or [])
+    return f"""<section id="unsure"><div class="inner split" style="padding-top:8px">
+<div class="stack"><div class="card"><h2>When RAMVORA is unsure</h2>
+<p class="muted">Another made-up invoice. Look at the bottom: the printed total doesn&rsquo;t match the subtotal plus tax.</p>
+<pre style="white-space:pre;overflow:auto">{esc(text.strip())}</pre></div></div>
+<div class="stack"><div class="card"><h2>What RAMVORA read</h2><table class="kv-table" style="width:100%;border-collapse:collapse">{rows}</table>
+{f'<p class="muted" style="margin:10px 0 4px"><strong style="color:var(--warn)">Please check.</strong></p><ul class="muted" style="margin:0">{warnings}</ul>' if warnings else ""}
+<p class="muted" style="margin:10px 0 0">RAMVORA copies what is printed and doesn&rsquo;t change it. Here $116.50 + $9.32 = $125.82, but the invoice says
+$152.82, so the amounts are flagged. <strong>What you do next:</strong> compare with the paper invoice. Here the lines add up to $116.50, so the total
+was most likely printed with two digits swapped. Ask the supplier for a corrected invoice before paying, then fix
+the value on the result page.</p></div></div>
+</div></section>"""
+
+
 @router.get("/sample")
 def sample_page():
     """A public demo (readiness review 2026-12-14): the sample invoice next to its full results, no account."""
@@ -339,7 +383,7 @@ Try your own invoices free: {free_pages():,} pages a month, no card needed.</p>
 <p class="muted" style="margin:10px 0 0">Lines add up to {esc(r.get("line_items_total"))}. Anything RAMVORA is unsure of is flagged for you to check, never guessed.</p></div>
 <div class="card"><details><summary><strong>The same result as data (JSON)</strong></summary><pre>{esc(raw)}</pre></details>
 <p class="muted" style="margin:10px 0 0">Developers get this from the API. <a href="/docs/invoices">See the API docs</a>.</p></div></div>
-</div>{_sample_statement_html()}</main>"""
+</div>{_try_free_bar()}{_sample_unsure_html()}{_sample_statement_html()}{_try_free_bar() if statements_on() else ""}</main>"""
     return page("Sample results · RAMVORA", body, description="A made-up invoice and bank statement, and the data RAMVORA reads from them.")
 
 
@@ -440,7 +484,9 @@ def free_pages() -> int:
 def _exports_line() -> str:
     """Name the exports that are switched on, so the home page only promises what works."""
     from app import appfolio, quickbooks
-    names = [n for n, on in (("QuickBooks", quickbooks.enabled()), ("AppFolio", appfolio.enabled())) if on]
+    # AppFolio is labelled beta (website review 2026-12-21): its layout is a best guess, as AppFolio
+    # does not publish its bill import template.
+    names = [n for n, on in (("QuickBooks", quickbooks.enabled()), ("AppFolio (beta)", appfolio.enabled())) if on]
     return f"Export to {' and '.join(names)} or CSV. " if names else ""
 
 
@@ -471,17 +517,45 @@ def home(request: Request):
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample">See a sample</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
 </div></section>
 <main><div class="inner">
-<p class="section-title">Products</p>
+{_how_it_works()}
+<p class="section-title" style="margin-top:34px">Products</p>
 <div class="grid">{"".join(product_card(p) for p in available)}{statements_card() if statements_on() else ""}</div>
-{f'<p class="section-title" style="margin-top:34px">Coming next</p><div class="grid">{"".join(product_card(p) for p in upcoming)}</div>' if upcoming else ""}
 <div class="grid" style="margin-top:34px">
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">One key for everything</h3><p class="muted" style="margin:0">Your API key works across every product on your account. Add a product and the same key can use it.</p></div>
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Nothing invented</h3><p class="muted" style="margin:0">Every value comes from the document. Anything guessed, missing or inconsistent is flagged for review.</p></div>
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Invoices{" and bank statements" if statements_on() else ""} you upload in the app are saved encrypted for 90 days so you can look at them again, then deleted. API files are never stored. Never used for training, never sold.</p></div>
-</div></div></main>"""
+</div>
+{f'<p class="section-title" style="margin-top:34px">On the way</p><div class="grid">{"".join(product_card(p) for p in upcoming)}</div>' if upcoming else ""}
+</div></main>"""
     return page("RAMVORA: invoices and bank statements, read for you" if statements_on() else "RAMVORA: APIs that read business documents",
                 body, active="home", description=PREVIEW_DESCRIPTION if statements_on() else
                 "RAMVORA APIs turn invoices and other business documents into clean, structured data.")
+
+
+def _how_it_works() -> str:
+    """Website review 2026-12-21: show what happens after "Start free" before anyone signs up."""
+    what = "invoices, receipts or bank statements" if statements_on() else "invoices or receipts"
+    steps = (
+        ("1. Upload", f"Create a free account ({free_pages():,} pages a month, no card needed) and drop in PDFs or "
+                      f"photos of {what}. RAMVORA reads every page and checks the numbers add up."),
+        ("2. Check the flags", "Anything RAMVORA is unsure of, or that does not add up, is highlighted. Fix it in place."),
+        ("3. Export", "Download CSV, or files for your accounting software. Your results stay in your account for 90 days."),
+    )
+    cards = "".join(f'<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">{t}</h3><p class="muted" style="margin:0">{d}</p></div>'
+                    for t, d in steps)
+    return (f'<p class="section-title">How it works</p><div class="grid">{cards}</div>'
+            '<p class="muted" style="margin:10px 0 0">Building it into your own software? '
+            '<a href="/docs">Use the API</a>: the same account and the same pages.</p>')
+
+
+def allowance_rules() -> str:
+    """The one wording of how pages are counted and reset (website review 2026-12-21 found four
+    different versions). Matches security._usage_window: a paid plan's window is its Stripe billing
+    period; free accounts (and accounts back on Free) use the calendar month in UTC."""
+    shared = ("Invoices, receipts and bank statements share one page allowance, used by both the website "
+              "and the API." if statements_on() else "Your page allowance is shared by the website and the API.")
+    return (f"{shared} Free accounts reset on the 1st of each month (00:00 UTC). Paid plans reset each month "
+            "on your billing date. Unused pages don&rsquo;t roll over.")
 
 
 def _home_heading() -> str:
@@ -592,15 +666,18 @@ def pricing():
                 + "".join(product_card(p) for p in upcoming) + "</div>")
     body = f"""<section class="hero"><div class="inner"><p class="eyebrow">Pricing</p>
 <h1>One account. One bill. Pay only for the products you use.</h1>
-<p class="lead">Each product has its own monthly plan. Add products to the same account at any time: they appear as
-separate lines on one Stripe subscription, prorated from the day you add them.</p></div></section>
+<p class="lead">{allowance_rules()}</p></div></section>
 <main><div class="inner">{blocks}
 <div class="card"><h2>How billing works</h2><ul class="ticks">
 <li>Monthly plans, billed by Stripe. Cancel any time from the billing portal.</li>
-{'<li>Invoices and bank statements share one page allowance: one statement page counts as one invoice page. Unused pages don&rsquo;t roll over.</li>' if statements_on() else '<li>Each product has its own allowance. Unused units don&rsquo;t roll over.</li>'}
+<li>{allowance_rules()}</li>
+<li>Every page of a PDF counts once, and a photo counts as one page. Pages that can&rsquo;t be read are not counted.</li>
+{'<li>Example: a 12-page bank statement and 40 one-page invoices use 52 pages.</li>' if statements_on() else '<li>Example: 40 one-page invoices and one 12-page invoice use 52 pages.</li>'}
 <li>No surprise overage charges: over the allowance, requests are paused until the next period or an upgrade.</li>
 <li>If a payment fails, access continues for 72 hours while it is retried.</li>
-<li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>{soon}
+<li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>
+<div class="card"><h2>Ready to try it?</h2><p class="muted">Start on Free: {free_pages():,} pages a month, no card needed. <a href="/sample">See a sample result first</a>.</p>
+<a class="btn primary" href="/signup">Start free</a></div>{soon}
 </div></main>"""
     return page("RAMVORA pricing", body, active="pricing",
                 description="How RAMVORA plans work: start free, one account and one page allowance shared by the "
@@ -840,6 +917,19 @@ def _chosen_plan_note(plan_id: str) -> str:
             f'<strong>Continue to payment</strong> button that opens secure Stripe checkout. Nothing is charged before checkout. <a href="/pricing">Change plan</a></span></div>')
 
 
+def _signup_reassurance() -> str:
+    """Website review 2026-12-21: what you get and what happens next, beside the signup form."""
+    what = "invoices, receipts and bank statements" if statements_on() else "invoices and receipts"
+    return (f'<div id="what-next" style="border-top:1px solid var(--line,#dde2ea);margin-top:16px;padding-top:12px">'
+            f'<p class="small" style="margin:0 0 6px"><strong>What you get</strong></p>'
+            f'<ul class="muted small" style="padding-left:18px;margin:0 0 8px">'
+            f'<li>{free_pages():,} free pages a month. No card needed.</li>'
+            f'<li>After you confirm your email, upload {what} and see the results straight away.</li>'
+            f'<li>Anything unsure is flagged for you to check, never guessed.</li>'
+            f'<li>Files you upload are kept encrypted for 90 days, then deleted. Never used for training.</li></ul>'
+            f'<p class="small" style="margin:0">Not ready? <a href="/sample">See a sample result</a> first.</p></div>')
+
+
 @router.get("/signup")
 def signup_page(plan: str = ""):
     body = f"""<h1>Create your RAMVORA account</h1>
@@ -856,6 +946,7 @@ def signup_page(plan: str = ""):
 <li>Already have an account with this email? We sent a link to sign in instead. You can also <a href="/login">sign in now</a> or <a href="/forgot-password">reset your password</a>.</li></ul>
 <button class="btn light" id="resend" type="button">Send the confirmation link again</button></div>
 <p class="alt">Already have an account? <a href="/login">Sign in</a></p>
+{_signup_reassurance()}
 <p class="alt" style="font-size:12.5px">By creating an account you agree to the <a href="/legal/terms">Terms</a> and <a href="/legal/privacy">Privacy Policy</a>.</p>"""
     script = r"""remember();
 const f=document.getElementById("f"),msg=document.getElementById("msg"),go=document.getElementById("go");
