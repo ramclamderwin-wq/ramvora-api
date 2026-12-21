@@ -585,10 +585,12 @@ def test_a_flagged_field_can_be_marked_as_checked_and_undone(env):
     assert name not in res["fields_needing_review"] and res["checked_fields"][name]["checked_at"]
     assert res["fields"] == d["result"]["fields"]                                   # values unchanged
     assert name not in c.get("/web/api/invoices").json()["items"][0]["needs_review"]
-    # A value that was not flagged is not marked; line items are marked line by line.
+    # A value that was not flagged is not marked. (Line items: a flagged line is marked on its own row;
+    # the list as a whole can be marked when no single line is flagged, see tests/test_review_workflow.py.)
     r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": ["total"]})
     assert "total" not in (r.json()["result"].get("checked_fields") or {})
-    assert c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": ["line_items"]}).status_code == 422
+    r = c.post(f"/web/api/invoices/{d['id']}/edit", json={"checked": ["line_items"]})
+    assert r.status_code == 200 and "line_items" not in (r.json()["result"].get("checked_fields") or {})
     # Undo: it needs checking again.
     res = c.post(f"/web/api/invoices/{d['id']}/edit", json={"unchecked": [name]}).json()["result"]
     assert name in res["fields_needing_review"] and "checked_fields" not in res

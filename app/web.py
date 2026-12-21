@@ -674,7 +674,7 @@ def cancel_large_file(job_id: str, me: WebSession = Depends(current)) -> dict[st
 @router.get("/invoices")
 def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_length=100),
                   status: str = Query("", pattern="^(|processing|done|failed)$"),
-                  review: str = Query("", pattern="^(|flagged|clear)$"), currency: str = Query("", max_length=3),
+                  review: str = Query("", pattern="^(|flagged|clear|duplicate)$"), currency: str = Query("", max_length=3),
                   date_from: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                   date_to: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
                   folder: str = Query("", pattern="^(|unfiled|[0-9a-f]{32})$"),
@@ -805,6 +805,7 @@ class EditBody(BaseModel):
     line_items: list[LineEdit] = Field(default_factory=list, max_length=500)
     checked: list[str] = Field(default_factory=list, max_length=40)     # flagged values the customer checked
     unchecked: list[str] = Field(default_factory=list, max_length=40)   # ... and takes back
+    not_duplicate: bool | None = None   # "Not a duplicate" on a possible duplicate (False takes it back)
 
 
 @router.post("/invoices/{doc_id}/edit")
@@ -813,7 +814,8 @@ def edit_invoice(doc_id: str, body: EditBody, me: WebSession = Depends(current))
     try:
         doc = invoice_store.edit_document(int(me.account["id"]), doc_id, body.fields,
                                           [l.model_dump(exclude_unset=True) for l in body.line_items],
-                                          checked=body.checked, unchecked=body.unchecked)
+                                          checked=body.checked, unchecked=body.unchecked,
+                                          not_duplicate=body.not_duplicate)
     except ValueError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not doc:

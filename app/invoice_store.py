@@ -26,6 +26,7 @@ import re
 import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -459,6 +460,7 @@ def _row_view(row) -> dict[str, Any]:
         "tax_category": summary.get("tax_category"), "tax_category_status": summary.get("tax_category_status"),
         "edited": summary.get("edited") or [],
         "direction": summary.get("direction") or "received", "customer_name": summary.get("customer_name"),
+        "not_duplicate": bool(summary.get("not_duplicate")),
         "folder_id": row["folder_id"] if "folder_id" in row.keys() else None,
         **{k: summary.get(k) for k in ("filename", "supplier_name", "invoice_number", "invoice_date",
                                         "currency", "total", "subtotal", "tax", "needs_review",
@@ -479,6 +481,51 @@ def _fail_stale(conn: Any, account_id: int | None = None) -> None:
         conn.execute(sql, (stale,))
     else:
         conn.execute(sql + " AND account_id=?", (stale, account_id))
+
+
+# --------------------------------------------------------------------------- possible duplicates
+# Accounting review 2026-12-21: the same bill uploaded twice gets paid twice. A later invoice that
+# matches an earlier one is marked as a possible duplicate; the customer decides ("Not a duplicate"
+# is remembered). Nothing is merged or deleted automatically.
+
+def _norm(text: Any) -> str:
+    return re.sub(r"[^0-9a-z]", "", str(text or "").lower())
+
+
+def _amount(text: Any) -> str:
+    try:
+        return str(Decimal(str(text)).quantize(Decimal("0.01")))
+    except (InvalidOperation, ValueError, TypeError):
+        return ""
+
+
+def _same_bill(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Same invoice number and total (and the same supplier when both name one), or, for receipts
+    without a number, the same supplier, date and total."""
+    if (a.get("direction") or "received") != (b.get("direction") or "received"):
+        return False
+    total = _amount(a.get("total"))
+    if not total or total != _amount(b.get("total")):
+        return False
+    sa, sb = _norm(a.get("supplier_name")), _norm(b.get("supplier_name"))
+    na, nb = _norm(a.get("invoice_number")), _norm(b.get("invoice_number"))
+    if na or nb:
+        return na == nb and len(na) >= 2 and (not sa or not sb or sa == sb)
+    return bool(sa) and sa == sb and bool(a.get("invoice_date")) and a.get("invoice_date") == b.get("invoice_date")
+
+
+def _mark_duplicates(items: list[dict[str, Any]]) -> None:
+    """Adds ``possible_duplicate_of`` ({id, created_at, filename}) to each later copy, oldest first wins."""
+    done = sorted((d for d in items if d.get("status") == "done"), key=lambda d: d["created_at"])
+    seen: list[dict[str, Any]] = []
+    for d in done:
+        d["possible_duplicate_of"] = None
+        if not d.get("not_duplicate"):
+            first = next((e for e in seen if _same_bill(e, d)), None)
+            if first:
+                d["possible_duplicate_of"] = {"id": first["id"], "created_at": first["created_at"],
+                                              "filename": first.get("filename")}
+        seen.append(d)
 
 
 def list_documents(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
@@ -504,6 +551,7 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
     items.sort(key=lambda d: (newest[d["_file_key"]], d["_file_key"]), reverse=True)
     for d in items:
         d.pop("_file_key")
+    _mark_duplicates(items)
     needle = q.strip().lower()
 
     def keep(d: dict[str, Any]) -> bool:
@@ -518,6 +566,8 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
         if review == "flagged" and not d["review_count"]:
             return False
         if review == "clear" and (d["review_count"] or d["status"] != "done"):
+            return False
+        if review == "duplicate" and not d.get("possible_duplicate_of"):
             return False
         if currency and (d.get("currency") or "").upper() != currency.upper():
             return False
@@ -536,7 +586,10 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
     filtered = [d for d in items if keep(d)]
     limit = max(1, min(MAX_LIST, limit))
     return {"total": len(filtered), "items": filtered[offset: offset + limit],
-            "currencies": sorted({d["currency"] for d in items if d.get("currency")})}
+            "currencies": sorted({d["currency"] for d in items if d.get("currency")}),
+            # Shown as buttons above the list, across every folder.
+            "needs_checking": sum(1 for d in items if d["review_count"] and d["status"] == "done"),
+            "possible_duplicates": sum(1 for d in items if d.get("possible_duplicate_of"))}
 
 
 def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
@@ -547,10 +600,23 @@ def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
         return None
     view = _with_folder_names(account_id, [_row_view(row)])[0]
     view["result"] = _tidy_result(_dec(row["result_enc"]))
+    view["possible_duplicate_of"] = _duplicate_of(account_id, view)
     view["file_invoices"] = (_file_invoices(account_id, row)
                              if (view.get("bundle_count") or 0) > 1 or (view.get("job_id") and view.get("original_first"))
                              else [])
     return view
+
+
+def _duplicate_of(account_id: int, view: dict[str, Any]) -> dict[str, Any] | None:
+    if view.get("status") != "done" or view.get("not_duplicate"):
+        return None
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM invoice_documents WHERE account_id=? AND status='done' AND expires_at>? AND created_at<=? AND id<>?",
+            (account_id, _now().isoformat(), view["created_at"], view["id"])).fetchall()
+    older = sorted((_row_view(r) for r in rows), key=lambda d: d["created_at"])
+    first = next((d for d in older if _same_bill(d, view)), None)
+    return {"id": first["id"], "created_at": first["created_at"], "filename": first.get("filename")} if first else None
 
 
 def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
@@ -615,7 +681,7 @@ def _clean_value(name: str, value: Any) -> str | None:
 
 def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = None,
                   line_items: list[dict[str, Any]] | None = None, checked: list[str] | None = None,
-                  unchecked: list[str] | None = None) -> dict[str, Any] | None:
+                  unchecked: list[str] | None = None, not_duplicate: bool | None = None) -> dict[str, Any] | None:
     """The customer corrects extracted values. The first reading of every changed value is kept
     (result.edits) so nothing is lost; a corrected field no longer needs review; summaries and
     exports use the corrected values."""
@@ -643,7 +709,9 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
     # The customer looked at a flagged value and says it is right (it turns green), or takes that back.
     marks = result.setdefault("checked_fields", {})
     for name in checked or []:
-        if name == "line_items":
+        # The list as a whole (line items don't add up to the subtotal) can be checked once no single
+        # line is flagged; a flagged line is still checked on its own row.
+        if name == "line_items" and any(i.get("fields_needing_review") for i in result.get("line_items") or []):
             raise ValueError("Mark line items as checked one line at a time.")
         if name in review:
             marks[name] = {"checked_at": when}
@@ -676,7 +744,9 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         elif change.get("checked") is False and target.get("checked"):
             target["fields_needing_review"] = sorted(set(target.get("fields_needing_review") or [])
                                                      | set(target.pop("checked").get("fields") or []))
-    if lines and not any(i.get("fields_needing_review") for i in lines):
+    # Cleared by working on the lines themselves, not as a side effect of correcting another value
+    # (review 2026-12-21: the invoice list said "4 to check" while the page listed 3).
+    if line_items and lines and not any(i.get("fields_needing_review") for i in lines):
         review.discard("line_items")
     elif any(change.get("checked") is False for change in line_items or []) and any(i.get("fields_needing_review") for i in lines):
         review.add("line_items")
@@ -689,6 +759,8 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         summary["customer_name"] = current.get("customer_name")
     summary["needs_review"] = sorted(review)
     summary["edited"] = sorted(edits) + (["line_items"] if any(i.get("edits") for i in lines) else [])
+    if not_duplicate is not None:              # "Not a duplicate" on a possible duplicate, or taken back
+        summary["not_duplicate"] = bool(not_duplicate)
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=?, review_count=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), len(review), doc_id, account_id))

@@ -56,6 +56,7 @@ label.f{display:grid;gap:6px;font-size:13.5px;font-weight:600;color:var(--ink)}
 .banner{border-radius:12px;padding:12px 16px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:14px}
 .banner.warn{background:var(--warn-bg);color:#6B4100;border:1px solid #F1D9A8}.banner.ok{background:var(--ok-bg);color:var(--ok);border:1px solid #BFE6D2}
 .banner.info{background:var(--accent-soft);color:var(--accent-ink);border:1px solid #C9D6FF}.banner.bad{background:var(--bad-bg);color:var(--bad);border:1px solid #F3C4BE}
+.flash{outline:3px solid var(--accent, #3B5BFF);outline-offset:3px;transition:outline-color .3s}
 .table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
 table{border-collapse:collapse;width:100%;font-size:14px;background:#fff}
 th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
@@ -448,12 +449,31 @@ async function process(files, queue) {
 }
 // One bar above the uploaded files: everything read on this page in one download, so nobody has
 // to open or tick each file (owner 2026-12-17: "easy access, a no brainer for the customers").
+// Review 2026-12-21: after several uploads, one line saying how many look complete, how many need
+// checking and how many couldn't be read, so nobody has to scan the list.
+function uploadSummary(queue) {
+  const items = [...queue.children].filter(it => it.classList.contains("qitem"));
+  const n = k => items.reduce((s, it) => s + (Number(it.dataset[k]) || 0), 0);
+  const ok = n("ok"), check = n("check"), failed = n("failed"), background = n("background"), notsent = n("notsent");
+  if (items.length < 2 && ok + check + failed < 2) return null;
+  const parts = [ok ? `${fmt(ok)} look complete` : null, check ? `${fmt(check)} to check` : null,
+    failed ? `${fmt(failed)} couldn't be read` : null, background ? `${fmt(background)} being read in the background` : null,
+    notsent ? `${fmt(notsent)} not sent` : null].filter(Boolean);
+  return h("div", {class: "upload-summary", style: "flex-basis:100%"},
+    h("strong", {}, `${fmt(items.length)} file${items.length === 1 ? "" : "s"}: `), parts.join(" · ") + ".",
+    failed || notsent ? h("span", {class: "muted small"}, " Nothing is charged for files that couldn't be read or weren't sent.") : null,
+    check ? h("button", {class: "btn light small", style: "margin-left:8px", onclick: () => { FILTERS = {...NO_FILTERS(), review: "flagged"}; location.hash = "#invoices"; route(); }}, "See the ones to check") : null);
+}
 function uploadedBar(queue) {
   const ids = [...queue.children].flatMap(it => (it.dataset.ids || "").split(",").filter(Boolean)).slice(0, 200);
+  const toCheck = new Set([...queue.children].flatMap(it => (it.dataset.review || "").split(",").filter(Boolean)));
   if (queue._bar) queue._bar.remove();
-  if (ids.length < 2) return;
-  const dl = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids, format: fmtx}}); } catch (e) { toast(e.message); } };
+  const summary = uploadSummary(queue);
+  if (ids.length < 2) { if (summary) { queue._bar = h("div", {class: "banner info uploaded-all", style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"}, summary); queue.before(queue._bar); } return; }
+  const dl = fmtx => async () => { if (!okToDownload(ids.filter(id => toCheck.has(id)).length, ids.length)) return;
+    try { await download("/web/api/invoices/export", {method: "POST", json: {ids, format: fmtx}}); } catch (e) { toast(e.message); } };
   queue._bar = h("div", {class: "banner info uploaded-all", style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"},
+    summary,
     h("strong", {}, `${fmt(ids.length)} invoices and receipts read. Download them all:`),
     qbButton(ids, "QuickBooks…"),
     h("button", {class: "btn light small", onclick: dl("csv")}, "Spreadsheet (CSV)"),
@@ -465,7 +485,7 @@ async function uploadOne(file, item, opts, batch) {
   const status = item.querySelector(".badge"), sp = item.querySelector(".spin");
   const meter = item.querySelector(".meter"), prog = item.querySelector(".prog");
   if (batch.quota) {
-    status.className = "badge bad"; status.textContent = "Not sent";
+    status.className = "badge bad"; status.textContent = "Not sent"; item.dataset.notsent = 1;
     item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Your monthly page limit was reached by an earlier file. Nothing was charged for this one."));
     return;
   }
@@ -477,12 +497,12 @@ async function uploadOne(file, item, opts, batch) {
   if (opts.direction) fd.append("direction", opts.direction);
   const isPdf = /\.pdf$/i.test(file.name);
   if (file.size > BIG_FILE_MAX) {
-    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large"; item.dataset.notsent = 1;
     item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, `This file is ${size(file.size)}. Files can be up to 200 MB: split it and try again.`));
     return;
   }
   if (!isPdf && file.size > SMALL_FILE_MAX) {
-    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large";
+    sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = "Too large"; item.dataset.notsent = 1;
     item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Photos can be up to 25 MB. Only PDFs can be larger."));
     return;
   }
@@ -529,6 +549,7 @@ async function uploadOne(file, item, opts, batch) {
       // Too big to read while you wait: it is read in the background (see "Large files" below).
       // This line is not updated later, so it only says what stays true; progress is in the card.
       status.className = "badge info"; status.textContent = `Sent to be read in the background · ${fmt(doc.job.pages_total)} pages`;
+      item.dataset.background = 1;
       item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, "Follow its progress under \"Large files\" below. Invoices appear in your history as they are found; we'll email you when it's done."));
       refreshJobs();
     } else if (doc.bundle && doc.bundle.length > 1) {
@@ -539,15 +560,22 @@ async function uploadOne(file, item, opts, batch) {
         : h("span", {class: "badge bad", title: b.error || ""}, `${pagesLabel(b)}: not readable`)));
       const done = doc.bundle.filter(b => b.status === "done").map(b => b.id);
       item.dataset.ids = done.join(",");
+      item.dataset.ok = doc.bundle.filter(b => b.status === "done" && !b.review_count).length;
+      item.dataset.check = doc.bundle.filter(b => b.status === "done" && b.review_count).length;
+      item.dataset.failed = doc.bundle.length - done.length;
+      item.dataset.review = doc.bundle.filter(b => b.status === "done" && b.review_count).map(b => b.id).join(",");
       if (done.length) item.append(qbButton(done, `QuickBooks (${done.length})…`));
     } else {
       status.className = "badge " + (doc.review_count ? "warn" : "ok"); status.textContent = doc.review_count ? `Done · ${doc.review_count} to check` : "Done";
+      if (doc.status === "done" || !doc.status) { item.dataset[doc.review_count ? "check" : "ok"] = 1; if (doc.review_count) item.dataset.review = doc.id; }
+      else item.dataset.failed = 1;
       item.append(h("a", {class: "btn light small", href: "#invoice/" + doc.id}, "View result"));
       if (doc.status === "done" || !doc.status) { item.dataset.ids = doc.id; item.append(qbButton([doc.id])); }
     }
   } catch (err) {
     stopped = true; clearTimeout(polling); meter.classList.add("hidden"); prog.classList.add("hidden");
     sp.classList.add("hidden"); status.className = "badge bad"; status.textContent = err.code === "quota_exceeded" ? "Limit reached" : "Failed";
+    item.dataset[err.code === "quota_exceeded" ? "notsent" : "failed"] = 1;
     item.append(h("span", {class: "muted small", style: "flex-basis:100%"}, err.message));
     if (err.code === "quota_exceeded") { item.append(h("a", {class: "btn primary small", href: "#billing"}, "Upgrade")); batch.quota = true; }
   }
@@ -628,7 +656,9 @@ VIEWS.invoices = async () => {
   const bulkBtns = [];
   const updateSel = () => { countLabel.textContent = sel.size ? `${sel.size} selected` : "Select invoices to move, set a tax category, export or delete"; bulkBtns.forEach(b => b.disabled = !sel.size); };
   const mk = (label, fn, cls = "light") => { const b = h("button", {class: "btn small " + cls, disabled: true, onclick: fn}, label); bulkBtns.push(b); return b; };
-  const exp = fmtx => async () => { try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); } catch (e) { toast(e.message); } };
+  const reviewOf = new Map(data.items.map(d => [d.id, d.status === "done" ? d.review_count : 0]));
+  const exp = fmtx => async () => { if (!okToDownload([...sel].filter(id => reviewOf.get(id)).length, sel.size)) return;
+    try { await download("/web/api/invoices/export", {method: "POST", json: {ids: [...sel], format: fmtx}}); } catch (e) { toast(e.message); } };
   const del = async () => { if (!confirmBox(`Delete ${sel.size} saved result(s)? This can't be undone.`)) return; try { const d = await api("/web/api/invoices/delete", {method: "POST", json: {ids: [...sel]}}); toast(`${d.deleted} deleted.`); route(); } catch (e) { toast(e.message); } };
   const moveSel = h("select", {"aria-label": "Move selected invoices to folder", disabled: true},
     h("option", {value: "__pick"}, "Move to folder…"), ...folderOptions("__none", {unfiledLabel: "Unfiled (no folder)", create: true, what: "invoices"}));
@@ -661,7 +691,7 @@ VIEWS.invoices = async () => {
   const filters = h("div", {class: "filters"},
     h("label", {class: "f"}, "Search", search),
     h("label", {class: "f"}, "Status", f("status", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "done"}, "Done"), h("option", {value: "failed"}, "Failed")))),
-    h("label", {class: "f"}, "Review", f("review", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "flagged"}, "Needs review"), h("option", {value: "clear"}, "Nothing flagged")))),
+    h("label", {class: "f"}, "Review", f("review", h("select", {}, h("option", {value: ""}, "All"), h("option", {value: "flagged"}, "Needs review"), h("option", {value: "duplicate"}, "Possible duplicate"), h("option", {value: "clear"}, "Nothing flagged")))),
     h("label", {class: "f"}, "Currency", f("currency", h("select", {}, h("option", {value: ""}, "All"), ...data.currencies.map(c => h("option", {value: c}, c))))),
     h("label", {class: "f"}, "Invoice date from", f("date_from", h("input", {type: "date"}))),
     h("div", {class: "row"}, h("button", {class: "btn light", onclick: () => { FILTERS.q = search.value.trim(); FILTERS.offset = 0; route(); }}, "Search"),
@@ -673,6 +703,7 @@ VIEWS.invoices = async () => {
     FILTERS.job ? h("div", {class: "banner info"}, h("span", {}, "Showing the invoices found in ", h("strong", {}, FILTERS.job_name || "one large file"), "."),
       h("div", {class: "row"}, qbButton([], "QuickBooks…", {job: FILTERS.job}),
         h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices"))) : null,
+    reviewShortcuts(data),
     foldersCard({what: "invoices", current: FILTERS.folder, pick: v => { FILTERS = {...NO_FILTERS(), folder: v}; route(); },
                  exportControl: invoiceFolderExport(FILTERS.folder || "all")}),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
@@ -685,6 +716,14 @@ VIEWS.invoices = async () => {
 };
 
 function confirmBox(text) { return window.confirm(text); }
+
+// Review 2026-12-21: say so before a CSV or JSON download holds values still marked to check.
+// QuickBooks and AppFolio downloads already list them in their own window.
+function okToDownload(open, of) {
+  if (!open) return true;
+  return confirmBox((of > 1 ? `${open} of the ${of} chosen invoices still ${open === 1 ? "has" : "have"}` : "This invoice still has") +
+    " values marked to check. They may be wrong in the file.\n\nDownload anyway? Choose Cancel to go back and check them first.");
+}
 
 // Delete a folder: either keep what is in it (it moves to Unfiled) or delete everything in it too.
 function folderDeleteButton(fo, holds, current, pick) {
@@ -769,6 +808,19 @@ function statusBadge(d) {
   return d.review_count ? h("span", {class: "badge warn"}, d.review_count + " to check") : h("span", {class: "badge ok"}, "Looks complete");
 }
 
+// Review 2026-12-21: what needs attention, across every folder, one click away.
+function reviewShortcuts(data) {
+  const on = FILTERS.review === "flagged" || FILTERS.review === "duplicate";
+  const go = review => () => { FILTERS = {...NO_FILTERS(), review}; route(); };
+  if (!on && !data.needs_checking && !data.possible_duplicates) return null;
+  return h("div", {class: "banner " + (on ? "info" : "warn"), style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-start"},
+    on ? h("span", {}, h("strong", {}, FILTERS.review === "flagged" ? "Showing invoices that need checking" : "Showing possible duplicates"), ", from all folders.")
+       : h("strong", {}, "Needs your attention:"),
+    data.needs_checking && FILTERS.review !== "flagged" ? h("button", {class: "btn light small", onclick: go("flagged")}, `Needs checking (${fmt(data.needs_checking)})`) : null,
+    data.possible_duplicates && FILTERS.review !== "duplicate" ? h("button", {class: "btn light small", onclick: go("duplicate")}, `Possible duplicates (${fmt(data.possible_duplicates)})`) : null,
+    on ? h("button", {class: "btn light small", onclick: () => { FILTERS = NO_FILTERS(); route(); }}, "Show all invoices") : null);
+}
+
 function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
   const all = selectable ? h("input", {type: "checkbox", "aria-label": "Select all"}) : null;
   const boxes = [];
@@ -790,7 +842,7 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
           catch (e) { toast(e.message); } }}, "Delete") : null),
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
-      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d)),
+      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d), d.possible_duplicate_of ? h("div", {}, h("span", {class: "badge bad", title: "Same bill as one uploaded " + day(d.possible_duplicate_of.created_at)}, "Possible duplicate")) : null),
       h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small", title: "in " + daysLeft(d.expires_at) + " days"}, day(d.expires_at)) : null);
   });
   return h("div", {class: "table-wrap"}, h("table", {},
@@ -1151,7 +1203,7 @@ VIEWS.invoice = async id => {
   const fields = LABELS.filter(([k]) => (k !== "insurance" && k !== "tip") || f[k] != null || edits[k]).map(([k, label]) => {
     const v = f[k], show = v == null ? (optional.includes(k) && !flagged.has(k) ? "None on invoice" : "Not found") : money2.includes(k) ? money(v, null) : v;
     const isChecked = !flagged.has(k) && !!checkedMarks[k];
-    return h("div", {class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
+    return h("div", {id: "field-" + k, class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
       edits[k] ? h("span", {class: "muted small"}, "Read as: " + (edits[k].original ?? "nothing")) : null,
       flagged.has(k) ? h("button", {type: "button", class: "badge warn mark", onclick: markField(k, true),
         title: "Click when you have checked this value against the invoice", "aria-label": `Mark ${label} as checked`}, "Mark as checked") : null,
@@ -1163,8 +1215,8 @@ VIEWS.invoice = async id => {
   const amt = k => f[k] == null || f[k] === "" || isNaN(Number(f[k])) ? 0 : Number(f[k]);
   const otherCharges = (f.subtotal == null || f.total == null) ? 0
     : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance") + amt("tip"))) * 100) / 100;
-  if (Math.abs(otherCharges) >= 0.01) fields.push(h("div", {class: "field flag"}, h("span", {}, otherCharges > 0 ? "Other charges (not itemised)" : "Difference"),
-    h("b", {}, money(otherCharges, null)), h("span", {class: "muted small"}, "Total minus the amounts above. Check it on the original.")));
+  if (Math.abs(otherCharges) >= 0.01) fields.push(h("div", {class: "field flag"}, h("span", {}, otherCharges > 0 ? "Other charges (not itemised)" : "Amounts above are more than the total by"),
+    h("b", {}, money(Math.abs(otherCharges), null)), h("span", {class: "muted small"}, "Total minus the amounts above. Check it on the original.")));
   // Correct the extracted values (the first reading of each value is kept and shown).
   const detailsCard = () => {
     const box = h("div", {class: "card grid", style: "gap:14px"});
@@ -1192,7 +1244,7 @@ VIEWS.invoice = async id => {
     return box;
   };
   const items = r.line_items || [];
-  const itemTable = items.length ? h("div", {class: "table-wrap"}, h("table", {},
+  const itemTable = items.length ? h("div", {class: "table-wrap", id: "line-items"}, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, "Tax category"), h("th", {}, ""))),
     h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—", editedBadge(it.edits && Object.keys(it.edits).length ? {original: Object.entries(it.edits).map(([k, e]) => k + " " + (e.original ?? "nothing")).join(", ")} : null)), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
       h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
@@ -1205,20 +1257,22 @@ VIEWS.invoice = async id => {
   $("title").textContent = f.supplier_name || d.filename || "Invoice";
   return [
     h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoices & receipts"),
-      h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
-        items.length ? h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
-        h("button", {class: "btn light small", onclick: () => download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
+      h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => okToDownload(flagged.size, 1) && download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
+        items.length ? h("button", {class: "btn light small", onclick: () => okToDownload(flagged.size, 1) && download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
+        h("button", {class: "btn light small", onclick: () => okToDownload(flagged.size, 1) && download(`/web/api/invoices/${d.id}/download?format=json`).catch(e => toast(e.message))}, "Download JSON"),
         qbButton([d.id]),
         h("button", {class: "btn danger small", onclick: del}, "Delete"))),
     folderLine(d),
     directionLine(d, sent),
     d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
-    flagged.size ? h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${flagged.size} item${flagged.size > 1 ? "s" : ""} to check. `), "Highlighted fields were missing, guessed or didn't add up. Compare them with the original invoice.")) : Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
+    duplicateBanner(d),
+    flagged.size || Object.keys(checkedMarks).length || items.some(it => it.checked) ? reviewChecklist(flagged, checkedMarks, items, LABELS, edits, markField) : Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
       ? h("div", {class: "banner info"}, h("strong", {}, "The amounts add up. "), "One thing to confirm: the tax category below is a suggestion. As always, check the result against the original before relying on it.")
       : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     !flagged.size && Math.abs(otherCharges) >= 0.01 ? h("div", {class: "banner warn"}, h("strong", {}, otherCharges > 0 ? `The total includes ${money(otherCharges, null)} of other charges. ` : `The amounts are ${money(-otherCharges, null)} more than the total. `),
       "They are not shown as their own line (for example insurance or a fee). Check them on the original invoice.") : null,
+    addsUpCard(r, f, items),
     originalCard(d),
     detailsCard(),
     taxCategoryCard(d, r),
@@ -1232,6 +1286,89 @@ VIEWS.invoice = async id => {
       h("dt", {}, "Original file"), h("dd", {}, d.original ? "Kept, encrypted (" + size(d.original.bytes) + "). Deleted together with this result." : "Not kept"))),
   ];
 };
+
+// Review 2026-12-21: the arithmetic, spelled out ("Line items are $24.00 less than the subtotal"),
+// with Matches / Doesn't match on each check, instead of one bare difference to work out.
+function addsUpCard(r, f, items) {
+  const num = v => v == null || v === "" || isNaN(Number(v)) ? null : Number(v);
+  const cents = v => Math.round(v * 100) / 100;
+  const m = v => money(v, f.currency);
+  const out = [];
+  const row = (ok, title, text) => out.push(h("div", {class: "addrow", style: "display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line, #e3e7ee)"},
+    h("span", {class: "badge " + (ok === true ? "ok" : ok === false ? "warn" : "info"), style: "white-space:nowrap"}, ok === true ? "Matches" : ok === false ? "Doesn't match" : "Not enough information"),
+    h("div", {}, h("strong", {}, title), h("div", {class: "muted small"}, text))));
+  const sub = num(f.subtotal), tot = num(f.total), lines = num(r.line_items_total);
+  if (items.length && lines != null) {
+    if (sub == null) row(null, "Line items and subtotal", `Line items add up to ${m(lines)}. No subtotal was read, so they can't be compared.`);
+    else {
+      const d = cents(lines - sub), gap = Math.abs(d);
+      const same = ["shipping", "tax", "discount", "insurance"].find(k => num(f[k]) && Math.abs(Math.abs(num(f[k])) - gap) < 0.01);
+      if (gap < 0.01) row(true, "Line items and subtotal", `Line items add up to ${m(lines)}, the same as the subtotal.`);
+      else row(false, "Line items and subtotal", `Line items add up to ${m(lines)} and the subtotal is ${m(sub)}: line items are ${m(gap)} ${d < 0 ? "less" : "more"} than the subtotal.` +
+        (same ? ` The difference equals the ${same} (${m(Math.abs(num(f[same])))}), so the subtotal may ${d < 0 ? "include" : "leave out"} it. Check how the invoice shows it.`
+              : " Check the original for a line that was missed or read wrong."));
+    }
+  }
+  if (tot != null) {
+    if (sub == null) row(null, "Total", `The total is ${m(tot)}. No subtotal was read, so the total can't be worked out.`);
+    else {
+      const parts = ["discount", "tax", "shipping", "insurance", "tip"].filter(k => num(f[k]));
+      const expected = cents(parts.reduce((s, k) => s + (k === "discount" ? -Math.abs(num(f[k])) : num(f[k])), sub));
+      const words = "Subtotal" + parts.map(k => k === "discount" ? " − discount" : " + " + k).join("");
+      const d = cents(expected - tot);
+      if (Math.abs(d) < 0.01) row(true, "Total", `${words} = ${m(expected)}, the same as the total.`);
+      else {
+        const inside = d > 0 && parts.find(k => k !== "discount" && Math.abs(num(f[k]) - d) < 0.01);
+        row(false, "Total", `${words} = ${m(expected)}, but the total on the invoice is ${m(tot)}: ${m(Math.abs(d))} ${d > 0 ? "more" : "less"} than the total. ` +
+          (inside ? `If the subtotal already includes the ${inside}, the total matches: check the original.`
+                  : d < 0 ? "The total may include a charge that wasn't read, such as a fee." : "There may be a discount that wasn't read, or a value read wrong."));
+      }
+    }
+  }
+  if (!out.length) return null;
+  return h("div", {class: "card", id: "adds-up"}, h("h2", {}, "Does it add up?"),
+    h("p", {class: "muted small", style: "margin:0 0 4px"}, "RAMVORA's own arithmetic on the values read from the invoice. The invoice itself is never changed."), ...out);
+}
+
+// Review 2026-12-21: the flagged values as a list to work through, each one a click away, with progress.
+function reviewChecklist(flagged, checkedMarks, items, labels, edits, markField) {
+  const name = k => k === "line_items" ? "Line items" : ((labels.find(x => x[0] === k) || [k, k.replace(/_/g, " ")])[1]);
+  const go = target => () => { const el = document.getElementById(target); if (!el) return;
+    el.scrollIntoView({behavior: "smooth", block: "center"}); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); };
+  const linesOpen = items.filter(it => (it.fields_needing_review || []).length).length, linesDone = items.filter(it => it.checked).length;
+  const rows = [...[...flagged].filter(k => k !== "line_items").map(k => [name(k), false, "field-" + k]),
+    ...Object.keys(checkedMarks).filter(k => !flagged.has(k) && k !== "line_items").map(k => [name(k), true, "field-" + k])];
+  if (linesOpen || linesDone) rows.push([linesOpen ? `Line items (${linesOpen} line${linesOpen === 1 ? "" : "s"} to check)` : "Line items", !linesOpen, "line-items"]);
+  // The lines together don't add up to the subtotal, though no single line is wrong: checked as a whole.
+  else if (flagged.has("line_items")) rows.push(["Line items total", false, "line-items", markField("line_items", true)]);
+  else if (checkedMarks.line_items) rows.push(["Line items total", true, "line-items"]);
+  const open = rows.filter(x => !x[1]).length, done = rows.length - open;
+  const corrected = Object.keys(edits || {}).length;
+  if (!open) return h("div", {class: "banner ok"}, h("span", {}, h("strong", {}, "Invoice checked. "),
+    `You checked all ${rows.length} flagged value${rows.length === 1 ? "" : "s"}` + (corrected ? ` and corrected ${corrected}` : "") + ". Ready to export."));
+  return h("div", {class: "banner warn", style: "display:block"},
+    h("div", {}, h("strong", {}, `${open} to check`), ` · ${done} of ${rows.length} checked so far. Compare each one with the original invoice, then click "Mark as checked" or correct it.`),
+    h("ul", {class: "checklist", style: "list-style:none;padding:0;margin:8px 0 0;display:flex;flex-wrap:wrap;gap:6px"},
+      rows.map(([label, ok, target, mark]) => h("li", {}, h("button", {type: "button", class: "badge " + (ok ? "ok" : "warn"), style: "cursor:pointer;border:0", onclick: go(target),
+        "aria-label": (ok ? "Checked: " : "To check: ") + label}, (ok ? "✓ " : "○ ") + label),
+        mark ? h("button", {type: "button", class: "badge warn mark", style: "cursor:pointer;border:0;margin-left:4px", onclick: mark,
+          title: "Click when you have checked the line items against the subtotal on the invoice", "aria-label": "Mark the line items total as checked"}, "Mark as checked") : null))));
+}
+
+// Review 2026-12-21: the same bill uploaded twice gets paid twice. Nothing is deleted automatically.
+function duplicateBanner(d) {
+  const dup = d.possible_duplicate_of;
+  if (!dup) return null;
+  const notDup = async () => {
+    try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {not_duplicate: true}}); toast("Marked as not a duplicate."); refreshHere(); }
+    catch (e) { toast(e.message); }
+  };
+  return h("div", {class: "banner bad", style: "display:flex;flex-wrap:wrap;gap:8px;align-items:center"},
+    h("span", {}, h("strong", {}, "Possible duplicate. "), `This matches an invoice you uploaded on ${day(dup.created_at)}` + (dup.filename ? ` (${dup.filename})` : "") +
+      ": same total, and the same invoice number (or the same supplier and date). Make sure it isn't paid twice."),
+    h("a", {class: "btn light small", href: "#invoice/" + dup.id}, "Open the other one"),
+    h("button", {class: "btn light small", onclick: notDup}, "Not a duplicate"));
+}
 
 function size(n) { n = Number(n || 0); return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
 
