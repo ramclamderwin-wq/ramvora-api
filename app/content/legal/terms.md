@@ -45,7 +45,7 @@ Questions: [{{EMAIL}}](mailto:{{EMAIL}}).
 
 4.2 **Pages.** Usage is counted in pages. Each PDF page counts as one page, and an image or pasted text counts as one page. Invoice pages and bank statement pages come out of the same monthly allowance. Files that are rejected (for example unsupported, empty or unreadable) are not counted.
 
-4.3 **Allowance.** Allowances reset at the start of each calendar month (UTC). Unused pages do not roll over. When you reach your allowance, new uploads are refused until the next month or until you upgrade. **There are no overage charges.**
+4.3 **Allowance.** On the Free plan, your allowance resets at the start of each calendar month (00:00 UTC). On a paid plan, it resets each month on your subscription's billing date. Unused pages do not roll over. When you reach your allowance, new uploads are refused until the next reset or until you upgrade. **There are no overage charges.**
 
 4.4 **Payment.** Payments are processed by Stripe. By choosing a paid plan you authorise a monthly charge to your payment method until you cancel. Prices are in US dollars and do not include taxes; any tax we are required to collect is shown at checkout.
 

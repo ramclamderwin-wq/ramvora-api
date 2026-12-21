@@ -790,6 +790,8 @@ def dashboard():
 
 _LEGAL = Path(__file__).parent / "content" / "legal"
 LEGAL_UPDATED = "December 15, 2026"
+# Terms 4.3 (allowance resets) corrected 2026-12-21 with the owner's approval: paid plans reset on the billing date.
+LEGAL_UPDATED_BY_NAME = {"terms": "December 21, 2026"}
 
 
 def _subprocessors_md() -> str:
@@ -830,7 +832,7 @@ def _plans_md() -> str:
 
 def legal_markdown(name: str) -> str:
     text = (_LEGAL / f"{name}.md").read_text(encoding="utf-8")
-    for key, value in (("UPDATED", LEGAL_UPDATED), ("EMAIL", SUPPORT_EMAIL), ("PLANS", _plans_md()),
+    for key, value in (("UPDATED", LEGAL_UPDATED_BY_NAME.get(name, LEGAL_UPDATED)), ("EMAIL", SUPPORT_EMAIL), ("PLANS", _plans_md()),
                        ("SUBPROCESSORS", _subprocessors_md()), ("AI_INVOICES", _ai_invoices_md())):
         text = text.replace("{{" + key + "}}", value)
     return text

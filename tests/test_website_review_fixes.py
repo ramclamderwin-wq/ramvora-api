@@ -86,3 +86,14 @@ def test_sample_page_shows_an_unsure_invoice_read_by_the_real_reader(client):
     assert "152.82" in section and "(please check)" in section
     assert "does not equal the extracted total" in section       # the reader's own warning, not typed in
     assert page.count('href="/signup">Start free</a>') >= 3
+
+
+def test_terms_say_paid_plans_reset_on_the_billing_date(client):
+    terms = html(client, "/legal/terms")
+    assert "On the Free plan, your allowance resets at the start of each calendar month (00:00 UTC)." in terms
+    assert "On a paid plan, it resets each month on your subscription&#x27;s billing date." in terms or \
+           "On a paid plan, it resets each month on your subscription's billing date." in terms or \
+           "On a paid plan, it resets each month on your subscription&rsquo;s billing date." in terms
+    assert "Allowances reset at the start of each calendar month" not in terms
+    assert "December 21, 2026" in terms
+    assert "December 15, 2026" in html(client, "/legal/privacy")   # privacy did not change
