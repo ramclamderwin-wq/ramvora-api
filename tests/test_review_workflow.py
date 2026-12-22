@@ -278,6 +278,7 @@ def test_apply_to_all_lines_then_one_line_change_keeps_the_invoice_choice(env):
 def test_the_invoice_page_has_previous_next_and_redraws_after_a_line_category():
     assert "function stepper(d)" in APP and "/neighbours?" in APP and "Next →" in APP and "← Previous" in APP
     assert "steps[0]" in APP and "steps[1]" in APP                # top and bottom of the page
+    assert "originalCard(d),\n    steps[2]," in APP                  # and right under the photo of the receipt
     assert "Every line is set, so the invoice is now" in APP
 
 

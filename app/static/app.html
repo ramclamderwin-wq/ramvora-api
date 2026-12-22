@@ -1135,7 +1135,7 @@ function lineItemsCard(d, items, itemTable, footer) {
 // "Previous" / "Next" through the list the customer came from: the same folder, search and filters, in
 // list order, across pages (owner request 2026-12-22: no going back to the list for each receipt).
 function stepper(d) {
-  const bars = [0, 1].map(() => h("div", {class: "row stepper", style: "justify-content:space-between;gap:8px"}));
+  const bars = [0, 1, 2].map(() => h("div", {class: "row stepper", style: "justify-content:space-between;gap:8px"}));
   const {job_name: _j, offset: _o, status: _s, ...query} = FILTERS;
   const label = FILTERS.folder ? (FILTERS.folder === "unfiled" ? "Unfiled" : folderName(FILTERS.folder))
     : FILTERS.job ? (FILTERS.job_name || "this file") : "all invoices & receipts";
@@ -1321,6 +1321,7 @@ VIEWS.invoice = async id => {
       "They are not shown as their own line (for example insurance or a fee). Check them on the original invoice.") : null,
     addsUpCard(r, f, items),
     originalCard(d),
+    steps[2],                                   // right under the photo of the receipt (owner request 2026-12-22)
     detailsCard(),
     taxCategoryCard(d, r),
     noteCard(d),
