@@ -50,6 +50,7 @@ a{color:var(--accent-ink)}button{font:inherit}
 input,select,textarea{font:inherit;font-size:14.5px;border-radius:10px;padding:9px 12px;border:1px solid #CDD4DE;background:#fff;color:var(--slate);min-width:0}
 label.f{display:grid;gap:6px;font-size:13.5px;font-weight:600;color:var(--ink)}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.stepper:empty{display:none}
 .badge{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:650;padding:3px 9px;border-radius:999px;white-space:nowrap}
 .badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge.bad{background:var(--bad-bg);color:var(--bad)}
 .badge.info{background:var(--accent-soft);color:var(--accent-ink)}.badge.grey{background:var(--mist);color:var(--steel)}
@@ -1131,6 +1132,24 @@ function lineItemsCard(d, items, itemTable, footer) {
   return box;
 }
 
+// "Previous" / "Next" through the list the customer came from: the same folder, search and filters, in
+// list order, across pages (owner request 2026-12-22: no going back to the list for each receipt).
+function stepper(d) {
+  const bars = [0, 1].map(() => h("div", {class: "row stepper", style: "justify-content:space-between;gap:8px"}));
+  const {job_name: _j, offset: _o, status: _s, ...query} = FILTERS;
+  const label = FILTERS.folder ? (FILTERS.folder === "unfiled" ? "Unfiled" : folderName(FILTERS.folder))
+    : FILTERS.job ? (FILTERS.job_name || "this file") : "all invoices & receipts";
+  api(`/web/api/invoices/${d.id}/neighbours?` + new URLSearchParams(query)).then(n => {
+    if (!n.position || n.total < 2) return;
+    const go = id => () => { KEEP_SCROLL = false; location.hash = "#invoice/" + id; };
+    bars.forEach(bar => bar.replaceChildren(
+      h("button", {class: "btn light small", disabled: !n.previous, onclick: n.previous ? go(n.previous) : null, "aria-label": "Previous invoice"}, "← Previous"),
+      h("span", {class: "muted small"}, `${n.position} of ${n.total} in ${label}`),
+      h("button", {class: "btn primary small", disabled: !n.next, onclick: n.next ? go(n.next) : null, "aria-label": "Next invoice"}, "Next →")));
+  }).catch(() => {});
+  return bars;
+}
+
 const REMEMBER_SUPPLIER = {};
 function taxCategoryCard(d, r) {
   const tc = r.tax_category;
@@ -1143,7 +1162,8 @@ function taxCategoryCard(d, r) {
   const save = async (value, allLines) => {
     try {
       const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, remember: remember.checked, all_lines: !!allLines}});
-      toast(out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.");
+      const lines = allLines && (r.line_items || []).some(it => (it.fields_needing_review || []).length) ? " The lines are marked as checked." : "";
+      toast((out.remembered_for_supplier ? `Saved. Future invoices from ${out.supplier_name} will use ${catName(value)}.` : "Saved.") + lines);
       refreshHere();
     } catch (e) { toast(e.message); }
   };
@@ -1156,7 +1176,7 @@ function taxCategoryCard(d, r) {
     h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Tax category (suggested)"), status),
     h("div", {class: "row", style: "gap:12px;flex-wrap:wrap"}, catSelect(tc.category, value => save(value), "Tax category for this invoice"),
       (r.line_items || []).length > 1 ? h("button", {class: "btn light small", onclick: () => save(tc.category, true),
-        title: "Give every line on this invoice the category above"}, "Apply to all lines") : null,
+        title: "Give every line on this invoice the category above, and mark the lines as checked"}, "Apply to all lines") : null,
       d.supplier_name ? h("label", {class: "small row", style: "gap:6px"}, remember, `Use for future invoices from ${d.supplier_name}`) : null),
     h("p", {class: "muted small"}, tc.reason || ""),
     tc.note ? h("p", {class: "small"}, tc.note) : null,
@@ -1270,13 +1290,19 @@ VIEWS.invoice = async id => {
     h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—", editedBadge(it.edits && Object.keys(it.edits).length ? {original: Object.entries(it.edits).map(([k, e]) => k + " " + (e.original ?? "nothing")).join(", ")} : null)), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
       h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
       h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
-        try { await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}}); toast("Line category saved."); }
+        try { const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}});
+          const was = r.tax_category || {}, now = out.result && out.result.tax_category || {};
+          toast(now.status === "customer_set" && (was.status !== "customer_set" || was.category !== now.category)
+            ? `Line category saved. Every line is set, so the invoice is now ${catName(now.category)}.` : "Line category saved.");
+          refreshHere(); }
         catch (e) { toast(e.message); } }, "Tax category for line " + it.line_no) : "—"),
       h("td", {}, lineCheck(d, it))))))) : h("p", {class: "muted"}, "No item lines could be read from this document.");
   const warnings = [...(r.warnings || []), ...((r.line_item_issues || []).map(i => i.message))];
   const del = async () => { if (!confirmBox("Delete this saved result? This can't be undone.")) return; await api("/web/api/invoices/delete", {method: "POST", json: {ids: [d.id]}}); toast("Deleted."); location.hash = "#invoices"; };
   $("title").textContent = f.supplier_name || d.filename || "Invoice";
+  const steps = stepper(d);
   return [
+    steps[0],
     h("div", {class: "row", style: "justify-content:space-between"}, h("a", {href: "#invoices", class: "small"}, "← Invoices & receipts"),
       h("div", {class: "row"}, h("button", {class: "btn light small", onclick: () => okToDownload(flagged.size, 1) && download(`/web/api/invoices/${d.id}/download?format=csv`).catch(e => toast(e.message))}, "Download CSV"),
         items.length ? h("button", {class: "btn light small", onclick: () => okToDownload(flagged.size, 1) && download(`/web/api/invoices/${d.id}/download?format=items_csv`).catch(e => toast(e.message))}, "Line items CSV") : null,
@@ -1307,6 +1333,7 @@ VIEWS.invoice = async id => {
       h("dt", {}, "Deleted automatically"), h("dd", {}, day(d.expires_at) + " (in " + daysLeft(d.expires_at) + " days)"),
       h("dt", {}, "Original file"), h("dd", {}, d.original ? "Kept, encrypted (" + size(d.original.bytes) + "). Deleted together with this result." : "Not kept"))),
     historyCard(d),
+    steps[1],
   ];
 };
 

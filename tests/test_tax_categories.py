@@ -147,7 +147,9 @@ def test_line_category_can_be_changed_and_bad_input_is_refused(env):
     out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "repairs_maintenance", "line_no": 1}).json()
     assert out["result"]["line_items"][0]["tax_category"] == {"category": "repairs_maintenance", "schedule_c_line": "21",
                                                               "status": "customer_set"}
-    assert out["result"]["tax_category"]["category"] == "car_truck"   # the invoice keeps its own category
+    # One line only: setting it sets every line, so the invoice follows and shows as set by the customer
+    # (owner request 2026-12-22; before, the invoice kept its own category).
+    assert (out["result"]["tax_category"]["category"], out["result"]["tax_category"]["status"]) == ("repairs_maintenance", "customer_set")
     assert c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "yachts"}).status_code == 422
     assert c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "meals", "line_no": 99}).status_code == 422
     other = register(env, "other@corp.test")

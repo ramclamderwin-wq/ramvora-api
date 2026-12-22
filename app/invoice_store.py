@@ -634,6 +634,33 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
                    offset: int = 0) -> dict[str, Any]:
     """Newest first. Filters run on the decrypted summaries of this account only.
     ``folder``: "" = all, "unfiled" = in no folder, otherwise a folder id."""
+    items, filtered = _listing(account_id, q=q, status=status, review=review, currency=currency,
+                               date_from=date_from, date_to=date_to, folder=folder, job=job)
+    limit = max(1, min(MAX_LIST, limit))
+    return {"total": len(filtered), "items": filtered[offset: offset + limit],
+            "currencies": sorted({d["currency"] for d in items if d.get("currency")}),
+            # Shown as buttons above the list, across every folder.
+            "needs_checking": sum(1 for d in items if d["review_count"] and d["status"] == "done"),
+            "possible_duplicates": sum(1 for d in items if d.get("possible_duplicate_of"))}
+
+
+def neighbours(account_id: int, doc_id: str, **filters: str) -> dict[str, Any]:
+    """The invoices before and after this one in the list the customer came from (same folder, search
+    and filters, same order), counting only finished ones, which can be opened. For the "Previous" /
+    "Next" buttons on the invoice page (owner request 2026-12-22: go through a folder's receipts
+    without going back to the list each time)."""
+    _, filtered = _listing(account_id, **{k: v for k, v in filters.items() if v})
+    ids = [d["id"] for d in filtered if d["status"] == "done"]
+    if doc_id not in ids:
+        return {"position": None, "total": len(ids), "previous": None, "next": None}
+    i = ids.index(doc_id)
+    return {"position": i + 1, "total": len(ids), "previous": ids[i - 1] if i else None,
+            "next": ids[i + 1] if i + 1 < len(ids) else None}
+
+
+def _listing(account_id: int, *, q: str = "", status: str = "", review: str = "", currency: str = "",
+             date_from: str = "", date_to: str = "", folder: str = "", job: str = "") -> tuple[list, list]:
+    """(every document, the ones the filters keep), in list order."""
     with _connect() as conn:
         _fail_stale(conn, account_id)     # shown as failed (and selectable) at once, not after the hourly sweep
         rows = conn.execute(
@@ -684,13 +711,7 @@ def list_documents(account_id: int, *, q: str = "", status: str = "", review: st
                 return False
         return True
 
-    filtered = [d for d in items if keep(d)]
-    limit = max(1, min(MAX_LIST, limit))
-    return {"total": len(filtered), "items": filtered[offset: offset + limit],
-            "currencies": sorted({d["currency"] for d in items if d.get("currency")}),
-            # Shown as buttons above the list, across every folder.
-            "needs_checking": sum(1 for d in items if d["review_count"] and d["status"] == "done"),
-            "possible_duplicates": sum(1 for d in items if d.get("possible_duplicate_of"))}
+    return items, [d for d in items if keep(d)]
 
 
 def get_document(account_id: int, doc_id: str) -> dict[str, Any] | None:
@@ -936,10 +957,57 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
         target["tax_category"] = {"category": cid, "schedule_c_line": cline, "status": "customer_set",
                                   **({"name": cname} if own else {})}
         _log(summary, f"Line {line_no} tax category set to {cname}")
+        _invoice_from_lines(account_id, result, summary, lines)
     with _connect() as conn:
         conn.execute("UPDATE invoice_documents SET summary_enc=?, result_enc=? WHERE id=? AND account_id=?",
                      (_enc(summary), _enc(result), doc_id, account_id))
+    # Choosing a line's category means the customer has gone through that line: its "Check" becomes
+    # "Checked", the same as clicking it (owner request 2026-12-22; still undone by clicking it).
+    # "Apply to all lines" does this for every line. Lines with nothing flagged are left alone.
+    touched = lines if (line_no is None and all_lines) else [i for i in lines if line_no is not None and i.get("line_no") == line_no]
+    flagged = [{"line_no": i.get("line_no"), "checked": True} for i in touched if i.get("fields_needing_review")]
+    if flagged:
+        edit_document(account_id, doc_id, line_items=flagged)
     return get_document(account_id, doc_id)
+
+
+def _invoice_from_lines(account_id: int, result: dict, summary: dict, lines: list[dict]) -> None:
+    """Once the customer has set the category of every line one by one, the invoice's category follows
+    and shows as set by them (owner request 2026-12-22). Lines with different categories: the invoice
+    takes the one with the largest amount. Lines given the invoice's category ("Apply to all lines")
+    leave the invoice as the customer set it. No supplier rule is saved from this."""
+    from app import custom_categories as cc
+    from app.categories import BY_ID, DISCLAIMER, custom_block
+    cats = [(i.get("tax_category") or {}) for i in lines]
+    if not lines or any(c.get("status") != "customer_set" for c in cats):
+        return
+    amounts: dict[str, Decimal] = {}
+    for item, c in zip(lines, cats):
+        try:
+            amount = abs(Decimal(str(item.get("line_total") or 0)))
+        except InvalidOperation:
+            amount = Decimal(0)
+        amounts[c["category"]] = amounts.get(c["category"], Decimal(0)) + amount
+    chosen = max(amounts, key=lambda k: (amounts[k], k == cats[0]["category"]))
+    mixed = len(amounts) > 1
+    reason = ("You set a category on every line; the lines have different categories, so the invoice shows "
+              "the one with the largest amount." if mixed else "You set this category on every line.")
+    cat = BY_ID.get(chosen)
+    if cat:
+        block = {"category": cat.id, "name": cat.name, "schedule_c_line": cat.line, "status": "customer_set",
+                 "reason": reason, "disclaimer": DISCLAIMER}
+        if cat.note:
+            block["note"] = cat.note
+    else:
+        own = cc.get(account_id, chosen)
+        if own is None:
+            return
+        block = custom_block(own, "customer_set", reason)
+    before = (result.get("tax_category") or {})
+    result["tax_category"] = block
+    summary["tax_category"], summary["tax_category_status"] = chosen, "customer_set"
+    if (before.get("category"), before.get("status")) != (chosen, "customer_set"):
+        _log(summary, f"Tax category set to {block.get('name') or chosen} (from the line categories)")
 
 
 def bundle_documents(account_id: int, first_id: str) -> list[dict[str, Any]]:

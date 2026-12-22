@@ -823,6 +823,19 @@ def move_invoices(body: MoveBody, me: WebSession = Depends(current)) -> dict[str
     return {"status": "moved", "moved": moved}
 
 
+@router.get("/invoices/{doc_id}/neighbours")
+def invoice_neighbours(doc_id: str, me: WebSession = Depends(current), q: str = Query("", max_length=100),
+                       review: str = Query("", pattern="^(|flagged|clear|duplicate)$"),
+                       currency: str = Query("", max_length=3),
+                       date_from: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                       date_to: str = Query("", pattern=r"^(|\d{4}-\d{2}-\d{2})$"),
+                       folder: str = Query("", pattern="^(|unfiled|[0-9a-f]{32})$"),
+                       job: str = Query("", pattern="^(|[0-9a-f]{32})$")) -> dict[str, Any]:
+    """Previous / next invoice in the list the customer came from (same folder and filters)."""
+    return invoice_store.neighbours(int(me.account["id"]), doc_id, q=q, review=review, currency=currency,
+                                    date_from=date_from, date_to=date_to, folder=folder, job=job)
+
+
 @router.get("/invoices/{doc_id}")
 def get_invoice(doc_id: str, me: WebSession = Depends(current)) -> dict[str, Any]:
     doc = invoice_store.get_document(int(me.account["id"]), doc_id)

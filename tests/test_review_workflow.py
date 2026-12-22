@@ -214,3 +214,107 @@ def test_a_file_that_can_never_be_read_offers_no_try_again(env):
     assert failed["status"] == "failed" and not failed["original"]
     assert c.get(f"/web/api/invoices/{failed['id']}").json()["can_retry"] is False
     assert c.post(f"/web/api/invoices/{failed['id']}/retry").status_code == 422
+
+
+# --- Owner requests 2026-12-22: "Next" through a folder, and the invoice category following its lines.
+
+def test_previous_and_next_follow_the_folder_the_list_was_showing(env):
+    from tests.test_folders import folder
+    c = register(env)
+    box = folder(c, "Client A")["id"]
+    first = upload(c).json()
+    outside = upload(c, OTHER, "bayside.pdf").json()
+    last = upload(c, SAME_NUMBER_NEW_TOTAL, "acme-credit.pdf").json()
+    c.post("/web/api/invoices/move", json={"ids": [first["id"], last["id"]], "folder_id": box})
+    order = [d["id"] for d in c.get(f"/web/api/invoices?folder={box}").json()["items"]]
+    assert sorted(order) == sorted([first["id"], last["id"]])
+    top = c.get(f"/web/api/invoices/{order[0]}/neighbours?folder={box}").json()
+    assert top == {"position": 1, "total": 2, "previous": None, "next": order[1]}
+    end = c.get(f"/web/api/invoices/{order[1]}/neighbours?folder={box}").json()
+    assert end == {"position": 2, "total": 2, "previous": order[0], "next": None}
+    # Without a folder chosen: every invoice, in list order; one outside the list has no position.
+    every = c.get(f"/web/api/invoices/{outside['id']}/neighbours").json()
+    assert every["total"] == 3 and every["position"] is not None
+    assert c.get(f"/web/api/invoices/{outside['id']}/neighbours?folder={box}").json()["position"] is None
+
+
+def test_setting_every_line_makes_the_invoice_category_set_by_you(env):
+    c = register(env)
+    doc = upload(c).json()
+    lines = c.get(f"/web/api/invoices/{doc['id']}").json()["result"]["line_items"]
+    assert len(lines) == 3
+    for item in lines[:-1]:
+        out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies", "line_no": item["line_no"]}).json()
+        assert out["result"]["tax_category"]["status"] != "customer_set"          # not until every line is set
+    out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies", "line_no": lines[-1]["line_no"]}).json()
+    tc = out["result"]["tax_category"]
+    assert (tc["category"], tc["status"]) == ("supplies", "customer_set")
+    assert tc["reason"] == "You set this category on every line."
+    listed = c.get("/web/api/invoices").json()["items"][0]
+    assert (listed["tax_category"], listed["tax_category_status"]) == ("supplies", "customer_set")
+
+
+def test_lines_with_different_categories_give_the_invoice_the_largest_one(env):
+    c = register(env)
+    doc = upload(c).json()
+    lines = c.get(f"/web/api/invoices/{doc['id']}").json()["result"]["line_items"]
+    big = max(lines, key=lambda i: float(i["line_total"]))["line_no"]
+    for item in lines:
+        cat = "office_expense" if item["line_no"] == big else "supplies"
+        out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": cat, "line_no": item["line_no"]}).json()
+    tc = out["result"]["tax_category"]
+    assert (tc["category"], tc["status"]) == ("office_expense", "customer_set")
+    assert "largest amount" in tc["reason"]
+
+
+def test_apply_to_all_lines_then_one_line_change_keeps_the_invoice_choice(env):
+    c = register(env)
+    doc = upload(c).json()
+    c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies", "all_lines": True})
+    out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "office_expense", "line_no": 1}).json()
+    assert out["result"]["tax_category"]["category"] == "supplies"
+
+
+def test_the_invoice_page_has_previous_next_and_redraws_after_a_line_category():
+    assert "function stepper(d)" in APP and "/neighbours?" in APP and "Next →" in APP and "← Previous" in APP
+    assert "steps[0]" in APP and "steps[1]" in APP                # top and bottom of the page
+    assert "Every line is set, so the invoice is now" in APP
+
+
+ODD_LINES = ["Bayside Paper Co", "Invoice No: BP-78", "Date: 2026-03-21", "Qty Description Unit Price Amount",
+             "2 Napkins 5.00 20.00", "1 Cups 4.00 4.00", "Subtotal: 24.00", "Sales Tax: 1.98", "Total Due: USD 25.98"]
+
+
+def _flagged_lines(c, doc_id):
+    return [i["line_no"] for i in c.get(f"/web/api/invoices/{doc_id}").json()["result"]["line_items"] if i["fields_needing_review"]]
+
+
+def test_apply_to_all_lines_marks_flagged_lines_as_checked(env):
+    c = register(env)
+    doc = upload(c, ODD_LINES, "odd-lines.pdf").json()
+    assert _flagged_lines(c, doc["id"])                                    # 2 x 5.00 is not 20.00
+    out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies", "all_lines": True}).json()
+    lines = out["result"]["line_items"]
+    assert not any(i["fields_needing_review"] for i in lines) and any(i.get("checked") for i in lines)
+    assert "line_items" not in out["result"]["fields_needing_review"]
+    # Still undone by clicking "Checked" on the line.
+    n = next(i["line_no"] for i in lines if i.get("checked"))
+    back = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"line_items": [{"line_no": n, "checked": False}]}).json()
+    assert n in [i["line_no"] for i in back["result"]["line_items"] if i["fields_needing_review"]]
+
+
+def test_choosing_one_line_category_checks_that_line_only(env):
+    c = register(env)
+    doc = upload(c, ODD_LINES, "odd-lines.pdf").json()
+    flagged = _flagged_lines(c, doc["id"])
+    out = c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies", "line_no": flagged[0]}).json()
+    target = next(i for i in out["result"]["line_items"] if i["line_no"] == flagged[0])
+    assert target.get("checked") and not target["fields_needing_review"]
+
+
+def test_changing_only_the_invoice_category_does_not_check_lines(env):
+    c = register(env)
+    doc = upload(c, ODD_LINES, "odd-lines.pdf").json()
+    before = _flagged_lines(c, doc["id"])
+    c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies"})
+    assert _flagged_lines(c, doc["id"]) == before
