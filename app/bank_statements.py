@@ -132,7 +132,7 @@ def _valid(day: int, month: int) -> bool:
 
 # --------------------------------------------------------------------------- labels
 
-_OPENING = re.compile(r"\b(opening|beginning|previous|starting|start)\s+balance\b|\bbalance\s+(brought|b/?f|forward|bfwd)\b"
+_OPENING = re.compile(r"\b(opening|beginning|previous|starting|start)\s+(statement\s+)?balance\b|\bbalance\s+(brought|b/?f|forward|bfwd)\b"
                       r"|\bbrought\s+forward\b|\bbal(ance)?\s+fwd\b", re.I)
 _CLOSING = re.compile(r"\b(closing|ending|new|final|end)\s+balance\b|\bbalance\s+(carried|c/?f)\b|\bcarried\s+forward\b", re.I)
 _OUT_HEAD = re.compile(r"^(debits?|withdrawals?|money\s*out|paid\s*out|payments?|charges?|dr|debit\s*amount|amount\s*debited|cheques?)$", re.I)
@@ -152,6 +152,12 @@ _SECTION_OUT = re.compile(r"^(checks?\s+paid|cheques?\s+paid|checks?|withdrawals
                           r"|(electronic|other|atm|card|atm\s*(&|and)\s*debit\s+card|debit\s+card|online)\s+withdrawals"
                           r"|(debit\s+)?card\s+purchases|other\s+debits|debits|subtractions|money\s+out|paid\s+out"
                           r"|fees(\s*(and|&)\s*(other\s+)?charges)?|service\s+(fees|charges)|bank\s+fees|outgoing\s+(transfers|wires))$", re.I)
+# Card statements (bookkeeper review 2026-12-22): payments and credits listed in their own section,
+# printed without a minus. Only used on card statements; the next card section title ends it.
+_CARD_PAY_SECTION = re.compile(r"^payments?(\s*,?\s*(and|&)\s*(other\s+)?credits)?(\s*,?\s*(and|&)\s*adjustments)?$"
+                               r"|^payments?,\s*credits\s*(and|&)\s*adjustments$|^(other\s+)?credits\s*(and|&)\s*payments$", re.I)
+_CARD_OUT_SECTION = re.compile(r"^(purchases(\s*,?\s*(and|&)\s*(adjustments|other\s+(charges|debits)))?|transactions|new\s+charges"
+                               r"|interest\s+charged|interest\s+charge(\s+on\s+purchases)?|fees(\s+charged)?|cash\s+advances?)$", re.I)
 _SECTION_NOISE = re.compile(r"\*?\s*(start|end)\s*\*|\(?\s*continued\s*\)?|:$", re.I)
 
 
@@ -384,6 +390,8 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
     """Read transactions from the lines of each page. Returns the statement as plain data."""
     rows: list[Row] = []
     opening = closing = None
+    openings: list[tuple[int, Decimal]] = []     # every opening balance, with the row it comes before
+    closings: list[Decimal] = []
     cols = Columns()
     currency_votes: dict[str, int] = {}
     full_dates: list[RawDate] = []
@@ -468,12 +476,23 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
             # the rows under it, across pages, until the next title.
             if not amounts and not _parse_date_start(text):
                 found_section = _section_of(text)
-                if found_section:
+                card_title = re.sub(r"\s+", " ", _SECTION_NOISE.sub(" ", text)).strip(" *-–:")
+                titled = True
+                if section in (None, "pay_in", "card_out") and _CARD_PAY_SECTION.match(card_title):
+                    section, section_key = "pay_in", None
+                elif section in ("pay_in", "card_out") and (_CARD_OUT_SECTION.match(card_title) or found_section):
+                    section, section_key = (found_section, _section_key(text)) if found_section else ("card_out", None)
+                elif found_section:
                     section = found_section
                     section_key = _section_key(text)
+                else:
+                    titled = False
+                if titled:
                     in_bal_table = False
                     last_row = None
                     continue
+            elif section == "pay_in" and re.match(r"total\b", text, re.I):
+                section = None                 # "Total payments and other credits ...": the section ends
             # A summary line: a section's name, maybe how many transactions, and its total. No date.
             if amounts and not _parse_date_start(text) and not _NOT_A_ROW.search(text):
                 last_i, last_a = amounts[-1]
@@ -547,12 +566,14 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
             if _OPENING.search(label_text) and amounts:
                 if opening is None:
                     opening = _signed(amounts[-1][1])
+                openings.append((len(rows), _signed(amounts[-1][1])))
                 last_row = None
                 continue
             if _CLOSING.search(label_text):
                 period_closing.extend(dated)
                 if amounts:
                     closing = _signed(amounts[-1][1])
+                    closings.append(closing)
                 else:
                     pending_closing = words[0].left
                 last_row = None
@@ -631,7 +652,15 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
         warnings.append("The dates on this statement could be read day-first or month-first; they were read "
                         "day-first. Check a few dates against the statement.")
     year_hint = _year_hint(full_dates, order)
-    period = _period(period_labelled or period_ranges or period_closing, order)
+    period_found = period_labelled or period_ranges or period_closing
+    period_order = order
+    if not any(d.kind == "num" for d in [r.raw_date for r in rows] + full_dates):
+        # Rows dated "DEC 03" say nothing about day/month order: the period's own dates do
+        # ("STATEMENT DATE 12/31/2025" is month-first). Without this, 12/01/2025 was read as
+        # 12 January and every December row landed a year early (bookkeeper review 2026-12-22).
+        period_order = _date_order(period_found)
+        period_order = order if period_order == "ambiguous" else period_order
+    period = _period(period_found, period_order)
     for r in rows:
         _assign(r, r.cols or Columns(), card)
     # One signed "Amount" column: when some amounts carry a minus (or brackets / DR) and others do
@@ -641,7 +670,19 @@ def read_lines(pages: list[list[Line]]) -> dict[str, Any]:
             if "direction guessed" in r.notes and r.balance is None:
                 r.money_in, r.money_out = r.money_out, None
                 r.notes.remove("direction guessed")
-    _apply_balances(rows, opening, card)
+    # Several accounts on one statement (a credit union's savings and checking): each has its own
+    # opening and ending balance, and its own running balance (bookkeeper review 2026-12-22).
+    starts = {}
+    for at, value in openings:
+        starts.setdefault(at, value)
+    several = (len(starts) > 1 and len(set(closings)) > 1 and len(set(closings)) == len(starts)
+               and len(set(starts.values())) == len(starts))
+    _apply_balances(rows, opening, card, starts if several else None)
+    if several:
+        opening, closing = sum(starts.values(), Decimal("0")), sum(set(closings), Decimal("0"))
+        warnings.append(f"This statement has {len(starts)} accounts. Their transactions are listed together, and the "
+                        "opening and closing balances shown are the accounts added up. To import into QuickBooks, "
+                        "upload each account's pages separately or check which account each row belongs to.")
     section_checks = _section_checks(rows, summary_lines, opening, closing, warnings) if not card else []
     txs = []
     prev_day: date | None = None
@@ -742,6 +783,13 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
         # No header: the last amount on a line with two or more is the running balance.
         r.balance = _signed(amts[-1])
         amts = amts[:-1]
+    elif (len(amts) == 1 and cols.bal_x is not None and (cols.out_x is not None or cols.in_x is not None)
+          and abs(amts[0].x - cols.bal_x) < min(abs(amts[0].x - x) for x in (cols.out_x, cols.in_x) if x is not None)
+          and abs(amts[0].x - cols.bal_x) < 40):
+        # Only the running balance was readable ("INTEREST PAID  1:37  5,616.12" on a scan): it is the
+        # balance, not a deposit; the amount is worked out from it below (bookkeeper review 2026-12-22).
+        r.balance = _signed(amts[0])
+        amts = []
     if not amts:
         r.notes.append("no amount found")
         return
@@ -750,6 +798,9 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
     if len(amts) > 1:
         r.notes.append("more than one amount on the line")
     a = amts[0]
+    if card and r.section == "pay_in" and a.mark is None and a.sign is None:
+        r.money_in = a.value           # listed under "Payments and Other Credits" without a minus
+        return
     if card and a.mark is not None:
         # On a card statement a minus, brackets or CR is a payment or refund; DR or + is a charge.
         if a.mark in ("minus", "cr"):
@@ -768,7 +819,7 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
         else:
             r.money_in = a.value
         return
-    if r.section and not card:
+    if r.section in ("in", "out") and not card:
         # A sectioned statement: the section title says which way the money went.
         (r.__setattr__("money_in", a.value) if r.section == "in" else r.__setattr__("money_out", a.value))
         return
@@ -777,11 +828,28 @@ def _assign(r: Row, cols: Columns, card: bool = False) -> None:
         r.notes.append("direction guessed")
 
 
-def _apply_balances(rows: list[Row], opening: Decimal | None, card: bool = False) -> None:
-    """Use the running balance to set (or confirm) money in / out, and flag rows that disagree."""
+def _apply_balances(rows: list[Row], opening: Decimal | None, card: bool = False,
+                    starts: dict[int, Decimal] | None = None) -> None:
+    """Use the running balance to set (or confirm) money in / out, and flag rows that disagree.
+    ``starts``: row index -> opening balance, when several accounts are on one statement."""
     prev = opening
-    for r in rows:
+    for index, r in enumerate(rows):
+        if starts and index in starts:
+            prev = starts[index]
         amount = r.money_out if r.money_out is not None else r.money_in
+        if amount is None and r.balance is not None and prev is not None and r.balance != prev \
+                and "no amount found" in r.notes:
+            # The amount could not be read but the running balance could: the change in balance is the
+            # amount. Flagged, so the customer checks it against the statement.
+            delta = r.balance - prev
+            if (delta < 0) != card:
+                r.money_out = abs(delta)
+            else:
+                r.money_in = abs(delta)
+            r.notes.remove("no amount found")
+            r.notes.append("amount worked out from the running balance; check it")
+            prev = r.balance
+            continue
         if r.balance is not None and prev is not None and amount is not None:
             delta = r.balance - prev
             if abs(delta) == amount:
