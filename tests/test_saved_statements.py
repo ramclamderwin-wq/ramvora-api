@@ -197,7 +197,7 @@ def test_statements_go_with_the_account_and_expire(on):
 
 def test_website_has_folder_types_saved_statements_and_folder_export():
     html = open("app/static/app.html", encoding="utf-8").read()
-    for needle in ('KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank statements only"}',
+    for needle in ('KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank & card statements only"}',
                    'uploadFolderPicker("statements")', 'foldersCard({what: "statements"', 'foldersCard({what: "invoices"',
                    "/web/api/statements/export-folder", "/web/api/invoices/export-folder", "/web/api/statements/move",
                    "/web/api/folders/${fo.id}/kind", "Corrections are saved automatically.", "savedStatementView(arg)"):

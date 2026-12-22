@@ -270,9 +270,24 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "tax_categories": _tax_categories(int(acc["id"])),
         "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on(), "appfolio_export": _appfolio_on()},
         "currency_choices": _currency_choices(),
+        "settings": accounts.get_settings(int(acc["id"])),
         "is_owner": _is_owner(me),
         "csrf": me.csrf,
     }
+
+
+class SettingBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    value: bool
+
+
+@router.post("/settings")
+def change_setting(body: SettingBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Website choices for the account, such as "I categorize in QuickBooks"."""
+    try:
+        return {"settings": accounts.set_setting(int(me.account["id"]), body.name, body.value)}
+    except ValueError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
 
 
 def _is_owner(me: WebSession) -> bool:
@@ -861,6 +876,7 @@ class LineEdit(BaseModel):
     unit_price: str | None = Field(default=None, max_length=30)
     line_total: str | None = Field(default=None, max_length=30)
     checked: bool | None = None     # the customer looked at the line: it no longer needs checking
+    remove: bool | None = None      # take the line off the invoice (it is not an item)
 
 
 class EditBody(BaseModel):

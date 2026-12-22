@@ -256,7 +256,7 @@ def test_app_never_says_the_amounts_add_up_when_the_rows_dont():
     banner naming the difference, instead of "The amounts add up" / "Nothing was flagged"."""
     assert 'Other charges (not itemised)' in APP_HTML
     assert 'amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance")' in APP_HTML
-    assert "Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category" in APP_HTML      # no "add up" claim then
+    assert "Math.abs(otherCharges) >= 0.01 ? null : !catsOff() && ((r.tax_category" in APP_HTML      # no "add up" claim then
     assert "of other charges. " in APP_HTML
 
 
@@ -457,10 +457,12 @@ def test_app_says_invoices_and_receipts():
 def test_bank_statements_have_their_own_upload_menu_item():
     """Owner request 2026-12-14: same two menu items as invoices, so customers know where to upload."""
     html = open("app/static/app.html").read()
-    assert '["statement-upload", "Upload bank statements"], ["statements", "Bank statements"]' in html
+    assert '["statement-upload", "Upload bank & card statements"], ["statements", "Bank & card statements"]' in html
     assert 'VIEWS["statement-upload"] = () => VIEWS.statements(undefined, "upload")' in html
-    assert '"statement-upload": "Upload bank statements"' in html
-    assert 'href: "#statement-upload"}, "Upload bank statements")' in html   # button on the saved list
+    assert '"statement-upload": "Upload bank & card statements"' in html
+    assert 'href: "#statement-upload"}, "Upload bank & card statements")' in html   # button on the saved list
+    # Bookkeeper review 2026-12-22: credit card statements are read too, so the menu says so.
+    assert '"Upload bank statements"' not in html and '"Bank statements"' not in html
 
 
 def test_statement_upload_page_matches_the_invoice_upload_page():
@@ -468,10 +470,10 @@ def test_statement_upload_page_matches_the_invoice_upload_page():
     html = open("app/static/app.html").read()
     assert "Drop your bank and credit card statements here, or click to choose" in html
     assert '"Try a sample statement"' in html and "/sample-bank-statement.pdf" in html
-    assert 'h("h2", {}, "Upload bank statements")' in html
+    assert 'h("h2", {}, "Upload bank & card statements")' in html
     assert html.count('h("h2", {}, "What you get")') == 2 and html.count('h("h2", {}, "Always review")') == 2
     # The top button follows the section: statements pages upload statements.
-    assert 'id="top-upload"' in html and '"Upload bank statements" : "Upload invoices & receipts"' in html
+    assert 'id="top-upload"' in html and '"Upload bank & card statements" : "Upload invoices & receipts"' in html
 
 
 def test_failed_uploads_can_be_selected_and_deleted():

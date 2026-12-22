@@ -319,3 +319,56 @@ def test_changing_only_the_invoice_category_does_not_check_lines(env):
     before = _flagged_lines(c, doc["id"])
     c.post(f"/web/api/invoices/{doc['id']}/category", json={"category": "supplies"})
     assert _flagged_lines(c, doc["id"]) == before
+
+
+# --- Bookkeeper review 2026-12-22.
+
+def test_i_categorize_in_quickbooks_is_saved_per_account(env):
+    c = register(env)
+    assert c.get("/web/api/me").json()["settings"] == {"categories_in_quickbooks": False}
+    r = c.post("/web/api/settings", json={"name": "categories_in_quickbooks", "value": True})
+    assert r.status_code == 200 and r.json()["settings"]["categories_in_quickbooks"] is True
+    assert c.get("/web/api/me").json()["settings"]["categories_in_quickbooks"] is True
+    other = register(env, email="someone-else@acme.test")
+    assert other.get("/web/api/me").json()["settings"]["categories_in_quickbooks"] is False
+    assert c.post("/web/api/settings", json={"name": "plan", "value": True}).status_code == 422
+    c.post("/web/api/settings", json={"name": "categories_in_quickbooks", "value": False})
+    assert c.get("/web/api/me").json()["settings"]["categories_in_quickbooks"] is False
+
+
+def test_the_page_hides_categories_when_they_are_done_in_quickbooks():
+    assert "const catsOff = () =>" in APP and "function quickbooksCategoriesCard()" in APP
+    assert "if (!tc || catsOff()) return null;" in APP                                   # invoice card
+    assert 'catsOff() ? null : h("th", {}, "Tax category")' in APP                        # list + lines
+    assert 'catsOff() ? null : catBulk' in APP                                            # bulk "Set tax category"
+    assert '...(catsOff() ? [] : ["Category"])' in APP and 'catsOff() ? null : h("td", {}, catCell(r, i))' in APP
+    assert "const n = catsOff() ? 0 :" in APP                                             # no "categories to check"
+
+
+def test_a_line_that_is_not_an_item_can_be_removed_and_is_kept_in_history(env):
+    c = register(env)
+    doc = upload(c).json()
+    lines = c.get(f"/web/api/invoices/{doc['id']}").json()["result"]["line_items"]
+    assert len(lines) == 3
+    r = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"line_items": [{"line_no": 3, "remove": True}]})
+    assert r.status_code == 200
+    out = r.json()
+    assert [i["line_no"] for i in out["result"]["line_items"]] == [1, 2]
+    assert out["result"]["removed_lines"][0]["line_no"] == 3
+    assert out["result"]["line_items_total"] == "97.50"                     # 82.50 + 15.00
+    assert any("Line 3 removed" in e["text"] for e in out["history"])
+    assert c.post(f"/web/api/invoices/{doc['id']}/edit", json={"line_items": [{"line_no": 3, "remove": True}]}).status_code == 422
+
+
+def test_editing_a_line_total_updates_the_sum_of_line_items(env):
+    c = register(env)
+    doc = upload(c).json()
+    out = c.post(f"/web/api/invoices/{doc['id']}/edit", json={"line_items": [{"line_no": 3, "line_total": "12.50"}]}).json()
+    assert out["result"]["line_items_total"] == "110.00"
+
+
+def test_quick_fixes_on_the_pages():
+    assert '"Upload an invoice"' not in APP and "dropzone(true)" not in APP          # no upload box on Overview
+    assert '`${f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`' in APP
+    assert 'removeBtn(it)' in APP and '{line_no: it.line_no, remove: true}' in APP
+    assert '"Upload bank & card statements"' in APP and '"Bank & card statements"' in APP

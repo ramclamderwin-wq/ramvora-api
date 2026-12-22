@@ -283,6 +283,10 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account
         # without a developer key yet; 1 = key created from the Developer page.
         conn.execute("ALTER TABLE api_keys ADD COLUMN key_issued INTEGER")
+    # Per-account choices on the website ("I categorize in QuickBooks"). No row = the default.
+    conn.execute("""CREATE TABLE IF NOT EXISTS account_settings (
+        account_id INTEGER NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY(account_id, name), FOREIGN KEY(account_id) REFERENCES api_keys(id))""")
 
 
 def _default_product_id() -> str:

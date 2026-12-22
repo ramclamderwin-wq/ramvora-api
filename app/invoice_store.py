@@ -858,6 +858,14 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
         target = next((i for i in lines if i.get("line_no") == change.get("line_no")), None)
         if target is None:
             raise ValueError("That line was not found on this invoice.")
+        if change.get("remove"):
+            # A line that is not an item ("2022" read as an amount): taken off the invoice. It is kept
+            # in removed_lines, so nothing read is lost (bookkeeper review 2026-12-22).
+            lines.remove(target)
+            result.setdefault("removed_lines", []).append({**target, "removed_at": when})
+            events.append(f"Line {target.get('line_no')} removed ({target.get('description') or 'no description'}, "
+                          f"{shown(target.get('line_total'))})")
+            continue
         for name in EDITABLE_LINE_FIELDS:
             if name not in change:
                 continue
@@ -879,6 +887,13 @@ def edit_document(account_id: int, doc_id: str, fields: dict[str, Any] | None = 
             target["fields_needing_review"] = sorted(set(target.get("fields_needing_review") or [])
                                                      | set(target.pop("checked").get("fields") or []))
             events.append(f"Line {target.get('line_no')} marked to check again")
+    if line_items:
+        result["line_items"] = lines
+        totals = [_line_amount(i.get("line_total")) for i in lines]
+        if "line_items_total" in result or lines:
+            result["line_items_total"] = (f"{sum(t for t in totals if t is not None):.2f}"
+                                          if lines and all(t is not None for t in totals) else None)
+        summary["line_items"] = len(lines)
     # Cleared by working on the lines themselves, not as a side effect of correcting another value
     # (review 2026-12-21: the invoice list said "4 to check" while the page listed 3).
     if line_items and lines and not any(i.get("fields_needing_review") for i in lines):
@@ -969,6 +984,13 @@ def set_tax_category(account_id: int, doc_id: str, category_id: str, line_no: in
     if flagged:
         edit_document(account_id, doc_id, line_items=flagged)
     return get_document(account_id, doc_id)
+
+
+def _line_amount(value: Any) -> Decimal | None:
+    try:
+        return Decimal(str(value).replace(",", "")) if value not in (None, "") else None
+    except InvalidOperation:
+        return None
 
 
 def _invoice_from_lines(account_id: int, result: dict, summary: dict, lines: list[dict]) -> None:

@@ -245,7 +245,7 @@ function holdBanner() {
 
 function paintChrome() {
   const cur = (location.hash.slice(1).split("/")[0]) || "overview";
-  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statement-upload", "Upload bank statements"], ["statements", "Bank statements"], ...NAV.slice(3)] : NAV;
+  const nav = (ME.features || {}).bank_statements ? [...NAV.slice(0, 3), ["statement-upload", "Upload bank & card statements"], ["statements", "Bank & card statements"], ...NAV.slice(3)] : NAV;
   $("nav").replaceChildren(...nav.map(([id, label]) => id ? h("a", {href: "#" + id, "aria-current": (cur === id || (cur === "invoice" && id === "invoices")) ? "page" : null}, svg(id), label) : h("div", {class: "group"}, "Account")));
   if (ME.is_owner) $("nav").append(h("div", {class: "group"}, "Owner"), h("a", {href: "/owner", id: "owner-link"}, svg("overview"), "Owner dashboard"));
   $("who").textContent = ME.user.name || ME.user.email;
@@ -253,7 +253,7 @@ function paintChrome() {
   // The top button uploads what this section is about: statements on the statement pages, invoices elsewhere.
   const inStatements = cur === "statements" || cur === "statement-upload";
   $("top-upload").setAttribute("href", inStatements ? "#statement-upload" : "#upload");
-  $("top-upload").replaceChildren(h("span", {class: "long"}, inStatements ? "Upload bank statements" : "Upload invoices & receipts"),
+  $("top-upload").replaceChildren(h("span", {class: "long"}, inStatements ? "Upload bank & card statements" : "Upload invoices & receipts"),
     h("span", {class: "short"}, "Upload"));
   $("top-usage").textContent = `${fmt(ME.usage.remaining)} of ${fmt(ME.usage.monthly_limit)} pages left`;
 }
@@ -277,9 +277,8 @@ VIEWS.overview = async () => {
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Pages remaining"), h("span", {class: "v"}, fmt(ME.usage.remaining)), h("span", {class: "muted small"}, "of " + fmt(ME.usage.monthly_limit) + " this period")),
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Allowance resets"), h("span", {class: "v", style: "font-size:22px"}, resetDay(ME.usage.resets_at)), h("span", {class: "muted small"}, "Website and API share it")),
       h("div", {class: "card metric"}, h("span", {class: "l"}, "Need review"), h("span", {class: "v"}, fmt(flagged)), h("span", {class: "muted small"}, "in your recent invoices"))),
-    h("div", {class: "grid g2"},
-      h("div", {class: "card"}, h("h2", {}, "Usage this period"), h("p", {class: "muted"}, "Pages processed through the website and the API, combined."), usageBlock(ME.usage)),
-      h("div", {class: "card"}, h("h2", {}, "Upload an invoice"), h("p", {class: "muted"}, "PDF, scan or phone photo. Results in seconds."), dropzone(true))),
+    // No upload box here: uploading has its own page, in the menu and the top bar (bookkeeper review 2026-12-22).
+    h("div", {class: "card"}, h("h2", {}, "Usage this period"), h("p", {class: "muted"}, "Pages processed through the website and the API, combined."), usageBlock(ME.usage)),
     h("div", {class: "card"}, h("div", {class: "row", style: "justify-content:space-between"}, h("h2", {}, "Recent invoices"), h("a", {href: "#invoices", class: "small"}, "View all")),
       recent.items.length ? invoiceTable(recent.items, false) : emptyState("No invoices yet", "Upload your first invoice to see the extracted data here.")),
   ];
@@ -296,7 +295,7 @@ let FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0};
 async function loadFolders() { try { FOLDERS = await api("/web/api/folders"); } catch (e) { FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0}; } return FOLDERS; }
 function folderName(id) { const f = FOLDERS.items.find(x => x.id === id); return f ? f.name : ""; }
 const stOn = () => !!(ME && (ME.features || {}).bank_statements);
-const KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank statements only"};
+const KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank & card statements only"};
 // Whether a folder may hold "invoices" or "statements" (folders made before folder types hold both).
 const accepts = (f, what) => !what || !f.kind || f.kind === "both" || f.kind === what;
 let UPLOAD_FOLDER = ""; try { UPLOAD_FOLDER = localStorage.getItem("rv-upload-folder") || ""; } catch (e) {}
@@ -340,6 +339,10 @@ function folderOptions(current, {all = false, unfiledLabel = "Unfiled (no folder
   return [all ? h("option", {value: "", selected: current === "" ? true : null}, "All folders") : null,
     h("option", {value: all ? "unfiled" : "", selected: current === (all ? "unfiled" : "") ? true : null}, unfiledLabel),
     ...FOLDERS.items.filter(f => accepts(f, what)).map(f => h("option", {value: f.id, selected: f.id === current ? true : null}, f.name)),
+    // Where a folder can be chosen for new work, folders of the other kind are listed too, greyed out,
+    // so nobody thinks their folders are missing (bookkeeper review 2026-12-22).
+    ...(create && what ? FOLDERS.items.filter(f => !accepts(f, what)).map(f => h("option", {value: "__other_" + f.id, disabled: true},
+      `${f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`)) : []),
     create ? h("option", {value: "__new"}, "+ New folder…") : null];
 }
 // "Save to folder" on the upload pages. Invoices and statements remember their own choice.
@@ -714,7 +717,7 @@ VIEWS.invoices = async () => {
                  exportControl: invoiceFolderExport(FILTERS.folder || "all")}),
     h("div", {class: "card grid", style: "gap:14px"}, filters),
     h("div", {class: "card grid", style: "gap:12px"},
-      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, catBulk, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
+      h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, countLabel), h("div", {class: "bulk"}, moveSel, catsOff() ? null : catBulk, mk("Export CSV", exp("csv")), mk("Line items CSV", exp("items_csv")), mk("Export JSON", exp("json")), (ME.features || {}).quickbooks_export ? mk("QuickBooks…", () => quickbooksDialog([...sel])) : null, (ME.features || {}).appfolio_export ? mk("AppFolio…", () => appfolioDialog([...sel])) : null, mk("Delete", del, "danger"))),
       table,
       pages > 1 ? h("div", {class: "row", style: "justify-content:space-between"}, h("span", {class: "muted small"}, `${fmt(data.total)} invoices · page ${page} of ${pages}`),
         h("div", {class: "row"}, h("button", {class: "btn light small", disabled: page <= 1, onclick: () => { FILTERS.offset -= 25; route(); }}, "Previous"), h("button", {class: "btn light small", disabled: page >= pages, onclick: () => { FILTERS.offset += 25; route(); }}, "Next"))) : h("span", {class: "muted small"}, `${fmt(data.total)} invoice${data.total === 1 ? "" : "s"} · results are deleted automatically ${ME.storage.retention_days} days after processing`)),
@@ -864,11 +867,11 @@ function invoiceTable(items, selectable, sel, onSel, showFolder = false) {
           catch (e) { toast(e.message); } }}, "Delete") : null),
       showFolder ? h("td", {class: "small"}, d.folder_name || h("span", {class: "muted"}, "Unfiled")) : null,
       h("td", {}, d.invoice_number || "—"), h("td", {}, d.invoice_date ? day(d.invoice_date + "T12:00:00") : "—"),
-      h("td", {class: "num"}, money(d.total, d.currency)), h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d), reviewReasons(d), d.possible_duplicate_of ? h("div", {}, h("span", {class: "badge bad", title: "Same bill as one uploaded " + day(d.possible_duplicate_of.created_at)}, "Possible duplicate")) : null),
+      h("td", {class: "num"}, money(d.total, d.currency)), catsOff() ? null : h("td", {class: "small"}, catLabel(d.tax_category, d.tax_category_status)), h("td", {}, statusBadge(d), reviewReasons(d), d.possible_duplicate_of ? h("div", {}, h("span", {class: "badge bad", title: "Same bill as one uploaded " + day(d.possible_duplicate_of.created_at)}, "Possible duplicate")) : null),
       h("td", {class: "muted small"}, day(d.created_at)), selectable ? h("td", {class: "muted small", title: "in " + daysLeft(d.expires_at) + " days"}, day(d.expires_at)) : null);
   });
   return h("div", {class: "table-wrap"}, h("table", {},
-    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), h("th", {}, "Tax category"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
+    h("thead", {}, h("tr", {}, selectable ? h("th", {}, all) : null, h("th", {}, "Supplier"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Invoice no."), h("th", {}, "Invoice date"), h("th", {class: "num"}, "Total"), catsOff() ? null : h("th", {}, "Tax category"), h("th", {}, "Status"), h("th", {}, "Processed"), selectable ? h("th", {}, "Deleted") : null)),
     h("tbody", {}, rows)));
 }
 
@@ -1115,17 +1118,26 @@ function lineItemsCard(d, items, itemTable, footer) {
   const edit = () => {
     const rows = items.map(it => ({it, el: Object.fromEntries(["description", "quantity", "unit_price", "line_total"].map(k =>
       [k, h("input", {value: it[k] ?? "", "aria-label": `${k.replace("_", " ")} for line ${it.line_no}`, maxlength: k === "description" ? "300" : "30"})]))}));
+    // "Remove": a line that is not an item (a year or an account number read as an amount).
+    const removed = new Set();
+    const removeBtn = it => { const b = h("button", {type: "button", class: "btn light small", "aria-label": `Remove line ${it.line_no}`}, "Remove");
+      b.addEventListener("click", () => { const tr = b.closest("tr"), on = !removed.has(it.line_no);
+        if (on) removed.add(it.line_no); else removed.delete(it.line_no);
+        tr.style.opacity = on ? "0.45" : ""; tr.style.textDecoration = on ? "line-through" : ""; b.textContent = on ? "Undo" : "Remove"; });
+      return b; };
     const save = async () => {
       const changes = rows.map(({it, el}) => { const c = {line_no: it.line_no};
+        if (removed.has(it.line_no)) return {line_no: it.line_no, remove: true};
         Object.entries(el).forEach(([k, input]) => { if ((input.value.trim() || null) !== (it[k] == null ? null : String(it[k]))) c[k] = input.value.trim(); });
         return c; }).filter(c => Object.keys(c).length > 1);
       if (!changes.length) return view();
-      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast("Line items saved."); refreshHere(); }
+      if (removed.size && !confirmBox(`Remove ${removed.size} line${removed.size === 1 ? "" : "s"} from this invoice? The line is kept in the invoice history.`)) return;
+      try { await api(`/web/api/invoices/${d.id}/edit`, {method: "POST", json: {line_items: changes}}); toast(removed.size ? `Saved. ${removed.size} line${removed.size === 1 ? "" : "s"} removed.` : "Line items saved."); refreshHere(); }
       catch (e) { toast(e.message); }
     };
     box.replaceChildren(h("h2", {}, "Edit line items"),
-      h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {}, "Qty"), h("th", {}, "Unit price"), h("th", {}, "Line total"))),
-        h("tbody", {}, rows.map(({it, el}) => h("tr", {}, h("td", {}, it.line_no), h("td", {}, el.description), h("td", {}, el.quantity), h("td", {}, el.unit_price), h("td", {}, el.line_total)))))),
+      h("div", {class: "table-wrap"}, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {}, "Qty"), h("th", {}, "Unit price"), h("th", {}, "Line total"), h("th", {}, ""))),
+        h("tbody", {}, rows.map(({it, el}) => h("tr", {}, h("td", {}, it.line_no), h("td", {}, el.description), h("td", {}, el.quantity), h("td", {}, el.unit_price), h("td", {}, el.line_total), h("td", {}, removeBtn(it))))))),
       h("div", {class: "row"}, h("button", {class: "btn primary small", onclick: save}, "Save"), h("button", {class: "btn light small", onclick: view}, "Cancel")));
   };
   view();
@@ -1150,10 +1162,30 @@ function stepper(d) {
   return bars;
 }
 
+// "I categorize in QuickBooks" (Account page): RAMVORA's suggested categories are hidden everywhere and
+// never asked about; dates, amounts, descriptions, suppliers and numbers stay (bookkeeper review 2026-12-22).
+const catsOff = () => !!((ME && ME.settings) || {}).categories_in_quickbooks;
+
+function quickbooksCategoriesCard() {
+  const box = h("input", {type: "checkbox", checked: catsOff() ? true : null, "aria-label": "I categorize in QuickBooks"});
+  box.addEventListener("change", async () => {
+    try {
+      const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: box.checked}});
+      ME.settings = d.settings;
+      toast(box.checked ? "Done. RAMVORA's categories are hidden; you categorize in QuickBooks." : "Done. RAMVORA's suggested categories are shown again.");
+      refreshHere();
+    } catch (e) { toast(e.message); box.checked = !box.checked; }
+  });
+  return h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Categories"),
+    h("label", {class: "opt"}, box, h("span", {}, h("strong", {}, "I categorize in QuickBooks"),
+      h("span", {class: "muted small", style: "display:block"}, "Hide RAMVORA's suggested tax categories on invoices, receipts and bank statements, and never ask you to confirm them. "
+        + "You only review dates, amounts, descriptions, suppliers and invoice numbers. Downloads still work the same. You can turn this off at any time."))));
+}
+
 const REMEMBER_SUPPLIER = {};
 function taxCategoryCard(d, r) {
   const tc = r.tax_category;
-  if (!tc) return null;
+  if (!tc || catsOff()) return null;
   // The customer's tick/untick is kept while they work on this supplier's invoices (the card is redrawn after
   // every save; it used to come back ticked and the next change silently saved a supplier rule).
   const key = (d.supplier_name || "").toLowerCase();
@@ -1286,10 +1318,10 @@ VIEWS.invoice = async id => {
   };
   const items = r.line_items || [];
   const itemTable = items.length ? h("div", {class: "table-wrap", id: "line-items"}, h("table", {},
-    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), h("th", {}, "Tax category"), h("th", {}, ""))),
+    h("thead", {}, h("tr", {}, h("th", {}, "#"), h("th", {}, "Description"), h("th", {class: "num"}, "Qty"), h("th", {}, "Unit"), h("th", {class: "num"}, "Unit price"), h("th", {class: "num"}, "Line total"), catsOff() ? null : h("th", {}, "Tax category"), h("th", {}, ""))),
     h("tbody", {}, items.map(it => h("tr", {}, h("td", {}, it.line_no), h("td", {}, it.description || "—", editedBadge(it.edits && Object.keys(it.edits).length ? {original: Object.entries(it.edits).map(([k, e]) => k + " " + (e.original ?? "nothing")).join(", ")} : null)), h("td", {class: "num"}, it.quantity ?? "—"), h("td", {}, it.unit_of_measure || ""),
       h("td", {class: "num"}, money(it.unit_price)), h("td", {class: "num"}, money(it.line_total)),
-      h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
+      catsOff() ? null : h("td", {}, it.tax_category ? catSelect(it.tax_category.category, async value => {
         try { const out = await api(`/web/api/invoices/${d.id}/category`, {method: "POST", json: {category: value, line_no: it.line_no}});
           const was = r.tax_category || {}, now = out.result && out.result.tax_category || {};
           toast(now.status === "customer_set" && (was.status !== "customer_set" || was.category !== now.category)
@@ -1314,7 +1346,7 @@ VIEWS.invoice = async id => {
     d.bundle_count > 1 ? h("div", {class: "banner info"}, h("span", {}, h("strong", {}, `Invoice ${d.bundle_index} of ${d.bundle_count}. `),
       `This file held ${d.bundle_count} invoices; this result is for ${pagesLabel(d).toLowerCase()}. The others are separate rows in your invoice history.`)) : null,
     duplicateBanner(d),
-    flagged.size || Object.keys(checkedMarks).length || items.some(it => it.checked) ? reviewChecklist(flagged, checkedMarks, items, LABELS, edits, markField) : Math.abs(otherCharges) >= 0.01 ? null : ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
+    flagged.size || Object.keys(checkedMarks).length || items.some(it => it.checked) ? reviewChecklist(flagged, checkedMarks, items, LABELS, edits, markField) : Math.abs(otherCharges) >= 0.01 ? null : !catsOff() && ((r.tax_category || {}).status === "check" || (r.tax_category || {}).status === "uncategorised")
       ? h("div", {class: "banner info"}, h("strong", {}, "The amounts add up. "), "One thing to confirm: the tax category below is a suggestion. As always, check the result against the original before relying on it.")
       : h("div", {class: "banner ok"}, "Nothing was flagged. As always, check the result against the original before relying on it."),
     !flagged.size && Math.abs(otherCharges) >= 0.01 ? h("div", {class: "banner warn"}, h("strong", {}, otherCharges > 0 ? `The total includes ${money(otherCharges, null)} of other charges. ` : `The amounts are ${money(-otherCharges, null)} more than the total. `),
@@ -1551,11 +1583,11 @@ async function refreshStJobs() {
   }
   if (items.some(j => j.status === "queued" || j.status === "reading")) ST_JOBS_TIMER = setTimeout(refreshStJobs, 1500);
 }
-// Two menu items, like invoices: "Upload bank statements" (upload + the result just read) and
-// "Bank statements" (folders and saved statements, with a button to upload).
+// Two menu items, like invoices: "Upload bank & card statements" (upload + the result just read) and
+// "Bank & card statements" (folders and saved statements, with a button to upload).
 VIEWS["statement-upload"] = () => VIEWS.statements(undefined, "upload");
 VIEWS.statements = async (arg, mode = "list") => {
-  if (!stOn()) return h("div", {class: "card"}, h("h2", {}, "Bank statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
+  if (!stOn()) return h("div", {class: "card"}, h("h2", {}, "Bank & card statements"), h("p", {class: "muted"}, "This feature is not switched on yet."));
   await loadFolders();
   if (arg) return savedStatementView(arg);
   if (ST_FOLDER && ST_FOLDER !== "unfiled" && !FOLDERS.items.some(f => f.id === ST_FOLDER && accepts(f, "statements"))) ST_FOLDER = "";
@@ -1617,7 +1649,7 @@ VIEWS.statements = async (arg, mode = "list") => {
       } catch (e) { toast(e.message); }
     }}, "Try a sample statement"),
     h("span", {class: "muted small"}, "A made-up statement. Its pages count against your allowance."));
-  const upload = h("div", {class: "card"}, h("h2", {}, "Upload bank statements"),
+  const upload = h("div", {class: "card"}, h("h2", {}, "Upload bank & card statements"),
     h("p", {class: "muted"}, "Each page counts once against your monthly allowance (a 3-page statement uses 3 pages). RAMVORA lists every transaction and checks it against the opening and closing balance."),
     h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")), zone, sample, input, queue),
     ST_JOBS_BOX);
@@ -1660,12 +1692,12 @@ VIEWS.statements = async (arg, mode = "list") => {
   const table = data.items.length ? h("div", {class: "table-wrap"}, h("table", {},
     h("thead", {}, h("tr", {}, h("th", {}, all), h("th", {}, "Statement"), showFolder ? h("th", {}, "Folder") : null, h("th", {}, "Period"), h("th", {class: "num"}, "Transactions"), h("th", {}, "Check"), h("th", {}, "Saved"), h("th", {}, "Deleted"))),
     h("tbody", {}, rows)))
-    : h("div", {class: "empty"}, ST_FOLDER ? "No saved statements in this folder yet. Choose it under \"Save to folder\" on Upload bank statements, then upload." : h("span", {}, "No saved statements yet. ", h("a", {href: "#statement-upload"}, "Upload a bank statement"), "."));
+    : h("div", {class: "empty"}, ST_FOLDER ? "No saved statements in this folder yet. Choose it under \"Save to folder\" on Upload bank & card statements, then upload." : h("span", {}, "No saved statements yet. ", h("a", {href: "#statement-upload"}, "Upload a bank statement"), "."));
   const list = h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Saved statements"),
     h("div", {class: "row", style: "justify-content:space-between"}, h("div", {class: "bulk"}, label), h("div", {class: "bulk"}, moveSel, del)),
     table, h("span", {class: "muted small"}, `${fmt(data.total)} statement${data.total === 1 ? "" : "s"} · deleted automatically ${ME.storage.retention_days} days after reading`));
   const box = h("div", {class: "grid", style: "gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)"},
-    h("div", {class: "row", style: "justify-content:flex-end"}, h("a", {class: "btn primary small", href: "#statement-upload"}, "Upload bank statements")),
+    h("div", {class: "row", style: "justify-content:flex-end"}, h("a", {class: "btn primary small", href: "#statement-upload"}, "Upload bank & card statements")),
     foldersCard({what: "statements", current: ST_FOLDER, pick: v => { ST_FOLDER = v; route(); },
                  exportControl: h("button", {class: "btn light small", onclick: () => statementFolderDialog(ST_FOLDER, data.total)}, "Export this folder…")}),
     list);
@@ -1706,7 +1738,7 @@ function statementFolderDialog(folder, count) {
   const inp = (ph, label, v) => h("input", {type: "text", maxlength: "100", placeholder: ph, value: v || "", "aria-label": label});
   const bank = inp("Checking", "Bank account name in QuickBooks", saved.bank_account), card = inp("Credit Card", "Credit card account name in QuickBooks", saved.card_account);
   const outA = inp("Uncategorized Expense", "Account for money out", saved.out_account), inA = inp("Uncategorized Income", "Account for money in", saved.in_account);
-  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories ?? !catsOff(), "aria-label": "Book each transaction to its category"});
   const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
     h("span", {class: "small"}, "Bank account name"), bank, h("span", {class: "small"}, "Credit card account name"), card,
     h("span", {class: "small"}, "Money out goes to"), outA, h("span", {class: "small"}, "Money in goes to"), inA),
@@ -1799,7 +1831,7 @@ function statementResult() {
   // Categories that are only guesses, counted live as the customer confirms or changes them.
   const catBanner = h("div");
   const paintCatBanner = () => {
-    const n = s.rows.filter(r => r.category_status === "check" || r.category_status === "uncategorised").length;
+    const n = catsOff() ? 0 : s.rows.filter(r => r.category_status === "check" || r.category_status === "uncategorised").length;
     catBanner.replaceChildren(...(n ? [h("div", {class: "banner warn"}, h("span", {}, h("strong", {}, `${fmt(n)} categor${n === 1 ? "y" : "ies"} to check. `),
       "They are highlighted in amber in the Category column below. Choose the right one, or click ✓ Correct if the suggestion is right."))] : []));
   };
@@ -1886,11 +1918,11 @@ function statementResult() {
   };
   const table = h("div", {class: "card st-tbl-card", style: "overflow:auto"}, h("h2", {}, "Transactions"),
     h("p", {class: "muted small"}, "Highlighted rows need a look. Fix any value here before downloading; the files use what you see. ", saveState),
-    h("p", {class: "muted small"}, "Each transaction has a suggested category; an amber one means please confirm it. Change one and RAMVORA remembers it for that payee. ",
+    catsOff() ? null : h("p", {class: "muted small"}, "Each transaction has a suggested category; an amber one means please confirm it. Change one and RAMVORA remembers it for that payee. ",
       h("br"), "Not an expense: ", h("strong", {}, "Transfer"), " = money moved between your own accounts (including paying your credit card); ",
       h("strong", {}, "Owner draw"), " = money you took for yourself; ", h("strong", {}, "Owner money in"),
       " = your own money put into the business (for example a paycheck from a job). None of these go on Schedule C. ", (ME.tax_categories || {}).disclaimer || ""),
-    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["", "Date", "Description", "Money out", "Money in", "Balance", "Category"].map(x => h("th", {}, x)))),
+    h("table", {class: "tbl st-tbl"}, h("thead", {}, h("tr", {}, ...["", "Date", "Description", "Money out", "Money in", "Balance", ...(catsOff() ? [] : ["Category"])].map(x => h("th", {}, x)))),
       h("tbody", {}, ...s.rows.map((r, i) => h("tr", {class: r.needs_review ? "flag" : null, title: (r.notes || []).join("; ") || null},
         h("td", {}, rowCheck(r, i)),
         h("td", {}, cell(r, "date", {type: "date", "aria-label": "Date, row " + (i + 1), style: "width:136px"})),
@@ -1898,9 +1930,9 @@ function statementResult() {
         h("td", {class: "num"}, cell(r, "money_out", {inputmode: "decimal", "aria-label": "Money out, row " + (i + 1), style: "width:86px"})),
         h("td", {class: "num"}, cell(r, "money_in", {inputmode: "decimal", "aria-label": "Money in, row " + (i + 1), style: "width:86px"})),
         h("td", {class: "num small"}, r.balance != null ? money(r.balance) : "—"),
-        h("td", {}, catCell(r, i)))))));
+        catsOff() ? null : h("td", {}, catCell(r, i)))))));
   // Totals by category
-  const cats = h("div", {class: "card", style: "overflow:auto"});
+  const cats = h("div", {class: "card", style: "overflow:auto", hidden: catsOff() ? true : null});
   const paintCats = () => {
     paintCatBanner();
     const by = {};
@@ -1930,7 +1962,7 @@ function statementResult() {
   acctType.addEventListener("change", acctHint); acctHint();   // the example name follows the account type
   const outAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Expense", value: saved.out_account || "", "aria-label": "Account for money out"});
   const inAcct = h("input", {type: "text", maxlength: "100", placeholder: "Uncategorized Income", value: saved.in_account || "", "aria-label": "Account for money in"});
-  const useCats = h("input", {type: "checkbox", checked: saved.use_categories !== false, "aria-label": "Book each transaction to its category"});
+  const useCats = h("input", {type: "checkbox", checked: saved.use_categories ?? !catsOff(), "aria-label": "Book each transaction to its category"});
   const desk = h("fieldset", {}, h("legend", {}, "QuickBooks Desktop accounts"), h("div", {class: "qb-acc"},
     h("span", {class: "small"}, "Statement is for"), acctType, h("span", {class: "small"}, "Its name in QuickBooks"), acct,
     h("span", {class: "small"}, "Money out goes to"), outAcct, h("span", {class: "small"}, "Money in goes to"), inAcct),
@@ -1985,7 +2017,8 @@ VIEWS.account = async () => {
       h("div", {class: "card grid", style: "gap:12px"}, h("h2", {}, "Change password"),
         h("label", {class: "f"}, "Current password", cur), h("label", {class: "f"}, "New password (at least 10 characters)", nw),
         h("div", {}, h("button", {class: "btn", onclick: async () => { try { const d = await api("/web/api/password/change", {method: "POST", json: {current_password: cur.value, new_password: nw.value}}); CSRF = d.csrf; cur.value = nw.value = ""; toast("Password changed. Other devices were signed out."); } catch (e) { toast(e.message); } }}, "Change password")))),
-    ownCategoriesCard(),
+    quickbooksCategoriesCard(),
+    catsOff() ? null : ownCategoriesCard(),
     h("div", {class: "card grid", style: "gap:10px"}, h("h2", {}, "Your data"),
       h("p", {class: "muted"}, "Your invoices and their extracted results are saved encrypted so you can look at them again. Only your account can see them. Every invoice and result is deleted automatically " + ME.storage.retention_days + " days after processing, and you can delete them yourself at any time. Encrypted server backups are kept for disaster recovery and expire on their own schedule."),
       h("div", {}, h("button", {class: "btn danger", onclick: async () => { if (!confirmBox("Delete ALL saved invoice results now? This can't be undone.")) return; const d = await api("/web/api/invoices/delete", {method: "POST", json: {all: true}}); toast(d.deleted + " results deleted."); }}, "Delete all saved results"))),
@@ -2083,7 +2116,7 @@ VIEWS.developer = async () => {
 };
 
 // ----------------------------------------------------------------- router
-const TITLES = {statements: "Bank statements", "statement-upload": "Upload bank statements", overview: "Overview", upload: "Upload invoices & receipts", invoices: "Invoices & receipts", account: "Account", billing: "Plan & billing", developer: "Developer API"};
+const TITLES = {statements: "Bank & card statements", "statement-upload": "Upload bank & card statements", overview: "Overview", upload: "Upload invoices & receipts", invoices: "Invoices & receipts", account: "Account", billing: "Plan & billing", developer: "Developer API"};
 // The app is one page: moving between sections never reloads it, so a tab left open across
 // an update would keep showing the old version. Check the running build (at most once a
 // minute) and reload when it has changed.

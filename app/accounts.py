@@ -272,3 +272,29 @@ def get_session(raw: str) -> dict[str, Any] | None:
 def delete_session(raw: str) -> None:
     with _connect() as conn:
         conn.execute("DELETE FROM sessions WHERE token_hash=?", (hash_key(raw),))
+
+
+# --------------------------------------------------------------------------- website settings
+# Choices a customer makes for their account on the website. Only names listed here are accepted.
+SETTINGS = {"categories_in_quickbooks": False}   # True: hide RAMVORA's categories (they categorize in QuickBooks)
+
+
+def get_settings(account_id: int) -> dict[str, Any]:
+    with _connect() as conn:
+        rows = conn.execute("SELECT name, value FROM account_settings WHERE account_id=?", (account_id,)).fetchall()
+    out = dict(SETTINGS)
+    for row in rows:
+        if row["name"] in SETTINGS:
+            out[row["name"]] = row["value"] == "1"
+    return out
+
+
+def set_setting(account_id: int, name: str, value: bool) -> dict[str, Any]:
+    if name not in SETTINGS:
+        raise ValueError("Unknown setting.")
+    now = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute("INSERT INTO account_settings(account_id, name, value, updated_at) VALUES(?,?,?,?) "
+                     "ON CONFLICT(account_id, name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                     (account_id, name, "1" if value else "0", now))
+    return get_settings(account_id)
