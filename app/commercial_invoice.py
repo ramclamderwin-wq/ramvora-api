@@ -177,6 +177,7 @@ def _build_row(m: dict[str, Any], header: str, currency: str | None) -> dict[str
 
 
 _MONEY_TOKEN = re.compile(r"^\d[\d,]*[.,]\d{2}$")
+_YEAR = re.compile(r"(?:19[89]\d|20\d\d)")
 
 
 def _garbled_price_row(tokens: list[str], currency: str | None) -> dict[str, Any] | None:
@@ -226,11 +227,31 @@ def _parse_row(line: str, header: str, currency: str | None) -> dict[str, Any] |
         numeric_tail.insert(0, tokens.pop())
         if len(numeric_tail) == 3:
             break
-    if len(numeric_tail) < 2:
+    # A year ending the description ("Annual Permit 2022  35.00") is not a quantity (bookkeeper
+    # review 2026-12-22: "2022" was read as an amount). It stays a quantity only when quantity x
+    # price = line total proves it.
+    year_row = False
+    if len(numeric_tail) == 3 and re.fullmatch(r"\(\d{1,3}\)", numeric_tail[0]):
+        tokens.append(numeric_tail.pop(0))     # "Bait Station Check (6)  45.00  45.00": a count in the name
+        if tokens and re.fullmatch(r"\d+(?:\.\d+)?", tokens[0]):
+            numeric_tail.insert(0, tokens.pop(0))
+    if len(numeric_tail) >= 2 and _YEAR.fullmatch(numeric_tail[0]):
+        rest = [_to_dec(t) for t in numeric_tail[1:]]
+        proven = len(rest) == 2 and None not in rest and Decimal(numeric_tail[0]) * rest[0] == rest[1]
+        if not proven:
+            tokens.append(numeric_tail.pop(0))
+            if len(numeric_tail) == 1:
+                if tokens and re.fullmatch(r"\d+(?:\.\d+)?", tokens[0]):
+                    numeric_tail.insert(0, tokens.pop(0))     # "1  Annual Permit 2022  35.00"
+                else:
+                    year_row = True
+    if len(numeric_tail) < 2 and not year_row:
         return None  # a line-item row needs at least quantity/price/total style numbers
 
     quantity = unit = unit_price = line_total = None
-    if len(numeric_tail) == 3:
+    if year_row:
+        line_total = numeric_tail[0]
+    elif len(numeric_tail) == 3:
         quantity, unit_price, line_total = numeric_tail
     else:
         # Two numbers: "<qty> <uom?> ... <price> <total>" or "<desc> <qty> <total>".
@@ -344,6 +365,44 @@ def _order_lines(lines: list[str], currency: str | None, expected_total: Decimal
     return items
 
 
+_DESC_AMOUNT_HEADER = re.compile(r"^(?:description|item|services?|charges?)\b.*\b(?:amount|charges?|total)$", re.I)
+# "Fuel Recovery Fee  01/01/2022 - 01/31/2022  21.33": description, an optional service period, an
+# amount with cents at the end of the line.
+_AMOUNT_ROW = re.compile(r"^(?P<desc>.*?[A-Za-z].*?)(?:\s+\d{1,2}/\d{1,2}/\d{2,4}\s*(?:-|to|–)\s*\d{1,2}/\d{1,2}/\d{2,4})?"
+                         r"\s+\$?\s?(?P<amt>-?\d{1,3}(?:,\d{3})*\.\d{2})$")
+
+
+def _amount_only_rows(text: str, expected_total: Decimal | None, currency: str | None) -> list[dict[str, Any]]:
+    """A table with only a description and an amount column, as on service bills ("Description
+    Service Period   Amount"; bookkeeper review 2026-12-22). Each row is a description and one
+    amount with cents (a year such as "2022" is never an amount). Kept only when the amounts add
+    up exactly to the invoice's own figure, so nothing is guessed."""
+    if expected_total is None:
+        return []
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    start = next((i for i, line in enumerate(rows) if _DESC_AMOUNT_HEADER.match(re.sub(r"\s+", " ", line))
+                  and not _HEADER_QTY.search(line)), None)
+    if start is None:
+        return []
+    items: list[dict[str, Any]] = []
+    for line in rows[start + 1:]:
+        if _END_OF_TABLE.match(line) or re.match(r"(?:current|new)\s+charges|previous\s+balance|amount\s+due", line, re.I):
+            break
+        row = _AMOUNT_ROW.match(line)
+        if row is None or not re.search(r"[A-Za-z]{2,}", row["desc"]):
+            break                                  # the table ends at the first line that is not a row
+        value = _normalise_amount(row["amt"])
+        items.append({"description": row["desc"].strip(), "sku": None, "hs_code_as_printed": None, "quantity": "1",
+                      "unit_of_measure": None, "unit_price": value, "line_total": value, "currency": currency,
+                      "country_of_origin": None})
+    if len(items) < 2 or sum(Decimal(i["line_total"]) for i in items) != expected_total:
+        return []
+    for number, item in enumerate(items, start=1):
+        item["line_no"] = number
+        item["fields_needing_review"] = []
+    return items
+
+
 def extract_line_items(text: str, currency: str | None = None, expected_total: Decimal | None = None
                        ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Rows of the line-item table. Without a readable column header (a scan that lost the header
@@ -357,6 +416,10 @@ def extract_line_items(text: str, currency: str | None = None, expected_total: D
         ordered = _order_lines(lines, currency, expected_total)
         if ordered:
             return ordered, issues
+    if headerless:
+        priced = _amount_only_rows(text, expected_total, currency)
+        if priced:
+            return priced, issues
     if headerless and expected_total is None:
         issues.append({"severity": "warning", "field": "line_items",
                        "message": "No line-item table header (quantity and price/amount columns) was found."})

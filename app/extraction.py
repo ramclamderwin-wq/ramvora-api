@@ -463,9 +463,11 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
             if not m or _NOT_INVOICE_DATE.search(seg[:m.end() + 2]):
                 continue
             value = seg[m.end():]
-            if not value.strip(" :#-.") and idx + 1 < len(segs):
+            if not value.strip(" :#-.") and idx + 1 < len(segs) and _DATE_TOKEN.search(segs[idx + 1]):
                 value = segs[idx + 1]          # "Date :   03/14/2024": the value is in the next column
             elif not value.strip(" :#-.") and line_no + 1 < len(all_lines):
+                # (Also when the next column is another label: "Invoice Number   Invoice Date   Due Date"
+                # over "0412-002281734   02/01/2022   02/21/2022", bookkeeper review 2026-12-22.)
                 # "Billed to     Date of issue" over "Riverside Group     Oct 19, 2025": the value is
                 # under the label, in the same column of the next line.
                 below = re.split(r"\s{3,}", all_lines[line_no + 1].strip())
@@ -495,6 +497,28 @@ def _invoice_date(text: str) -> tuple[str | None, bool, bool]:
             if iso:
                 return iso, True, False
     return None, found_label, False
+
+
+_NUMBER_LABEL_ONLY = re.compile(r"^(?:tax\s+)?invoice\s*(?:number|no\.?|n[o°º]\.?|#|num)\s*[:#.]?$", re.I)
+_NUMBER_VALUE = re.compile(r"^#?\s*((?=[A-Z0-9./_-]*\d)[A-Z0-9][A-Z0-9./_-]{1,})$", re.I)
+
+
+def _number_below_label(column_text: str) -> str | None:
+    """A row of labels over a row of values ("Account Number   Invoice Number   Invoice Date" over
+    "3-0412-0098812   0412-002281734   02/01/2022"): the invoice number is the value in the same
+    column. Only when both rows have the same number of columns (bookkeeper review 2026-12-22)."""
+    rows = [line.strip() for line in column_text.splitlines() if line.strip()]
+    for i, line in enumerate(rows[:-1]):
+        segs = re.split(r"\s{3,}", line)
+        hit = next((k for k, seg in enumerate(segs) if _NUMBER_LABEL_ONLY.match(seg.strip())), None)
+        if hit is None:
+            continue
+        below = re.split(r"\s{3,}", rows[i + 1])
+        if len(below) == len(segs):
+            m = _NUMBER_VALUE.match(below[hit].strip())
+            if m and not _DATE_TOKEN.fullmatch(below[hit].strip()):
+                return m.group(1)
+    return None
 
 
 def _date_order(label_line: str) -> str | None:
@@ -541,8 +565,16 @@ def _fix_legal_suffix(name: str | None) -> str | None:
     return name
 
 
+_LOGO_MARKS = re.compile(r"^(?:[^\w\s]{1,3}\s+)(?:\d{1,2}\s+)?(?=[A-Z][a-z])")
+
+
 def _supplier(lines: list[str]) -> str | None:
-    return _fix_legal_suffix(_supplier_raw(lines))
+    name = _supplier_raw(lines)
+    if name:
+        # A logo read as text before the name ("& 7 Summit Ridge Waste Services"): a name never
+        # starts with a lone symbol, so the symbol (and a route number after it) is dropped.
+        name = _LOGO_MARKS.sub("", name) or name
+    return _fix_legal_suffix(name)
 
 
 # "Make all checks payable to Riverbend Repair Shop. Thank you ..." names who is paid: the supplier.
@@ -1028,6 +1060,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         # Online orders print no invoice number: "Final Details for Order #112-3456789-0123456".
         r"\border\s*(?:#|number|no\.?)\s*:?\s*((?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{5,})",
     ], text)
+    if invoice_number is None:
+        invoice_number = _number_below_label(column_text)
     invoice_date, date_label_found, date_inferred = _invoice_date(column_text)
     supplier = _supplier(column_lines)
     payee = _payee(text)
@@ -1062,7 +1096,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     total = _label_amount(
         text,
         r"(?:total\s+(?:invoice\s+)?amount\s+payable|(?:total\s+)?amount\s+payable|total\s+payable|"
-        r"grand\s+total|invoice\s+total|total\s+due|amount\s+due|total\s+a\s+pagar|importe\s+total|"
+        r"grand\s+total|invoice\s+total|total\s+(?:amount\s+)?due|amount\s+due|total\s+a\s+pagar|importe\s+total|"
         r"total\s+(?:credit|refund)|gesamtbetrag|rechnungsbetrag|total\s+ttc|net\s+[àa]\s+payer)",
     ) or _label_amount(text, r"(?:total)") or _label_amount(segment_text, r"(?:total)") or _label_amount(text, r"(?:balance\s+due)")
     # Summary tables often print net, tax and gross on one "Total" line
