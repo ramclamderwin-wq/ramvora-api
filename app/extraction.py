@@ -962,6 +962,12 @@ def _tax_rate_mismatch(segment_text: str, subtotal: str | None, tax: str | None,
     except InvalidOperation:
         return None
     bases = {sub, sub - abs(disc), sub + ship, sub - abs(disc) + ship}
+    # Receipts mark untaxed items with "N" after the price ("85-GOURMET FOOD 026546399 $3.99 N"):
+    # the tax is then on the other items only (Marshalls photo, 2026-12-22: 10.25% of 21.96 = 2.25).
+    untaxed = [Decimal(m.group(1).replace(",", ".")) for m in
+               re.finditer(r"(\d{1,5}[.,]\d{2})\s*N\s*$", segment_text, re.M)]
+    if untaxed and sum(untaxed) < sub:
+        bases.add(sub - sum(untaxed))
     expected = [b * rate / 100 for b in bases if b > 0]
     if tot is not None and tot > 0:
         expected.append(tot - tot / (1 + rate / 100))   # prices that already include the tax
@@ -975,6 +981,22 @@ def _tax_rate_mismatch(segment_text: str, subtotal: str | None, tax: str | None,
     return (f"The tax ({tax}) does not match the {rate_txt}% rate printed on the invoice: {rate_txt}% of the "
             f"subtotal ({subtotal}) would be about {(sub * rate / 100).quantize(Decimal('0.01'))}. "
             "Check the tax rate and amount.")
+
+
+def _worded_code(text: str) -> "re.Match[str] | None":
+    """A currency code printed away from any amount ("Prices in USD", "All amounts in CAD"). Only
+    from a line that reads as words: OCR noise from a barcode or QR code ("HULU ULE DOP AAN") can
+    spell a code by chance (Marshalls photo, 2026-12-22)."""
+    code_re = re.compile(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b")
+    for line in text.splitlines():
+        m = code_re.search(line)
+        if not m:
+            continue
+        rest = code_re.sub(" ", line).strip(" :.-")
+        if (not rest or re.search(r"[a-z]{3,}", rest)
+                or re.search(r"\b(?:currency|prices?|amounts?|in|dollars?|total)\b", rest, re.I)):
+            return m
+    return None
 
 
 def _tidy_punctuation(name: str | None) -> str | None:
@@ -1109,7 +1131,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             currency = "GBP"
         else:
             # Codes are printed in capitals: case-sensitive, so "Copperline" or "cop" is never COP.
-            currency_match = re.search(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text)
+            currency_match = _worded_code(text)
             if currency_match:
                 currency = currency_match.group(1).upper()
             elif "$" in amount_context:
@@ -1130,7 +1152,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     # "TOTAL USD US$ 179.62" ... "TOTAL INVOICE AMOUNT PAYABLE ZAR R 3 314,20").
     multi_currency = False
     if total is not None:
-        seen = {c for c in re.findall(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", text)}
+        seen = {c for c in re.findall(r"\b(" + "|".join(sorted(_CURRENCY_CODES)) + r")\b", amount_context)}
+        seen |= {m.group(1) for m in [_worded_code(text)] if m}
         seen |= {code for pattern, code in _LOCAL_SYMBOLS if pattern.search(text)}
         seen |= {"EUR"} if "€" in text and not _stray_symbol("€", amount_context, text) else set()
         seen |= {"GBP"} if "£" in text and not _stray_symbol("£", amount_context, text) else set()

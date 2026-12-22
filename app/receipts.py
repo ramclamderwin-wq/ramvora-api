@@ -304,6 +304,23 @@ def _rated_tax(lines: list[str]) -> Decimal | None:
     return None
 
 
+_PRINTED_RATE = re.compile(r"(\d{1,2}[.,]\d{1,4}|\d{1,2})\s*%")
+
+
+def _rate_confirms(lines: list[str], subtotal: Decimal, tax: Decimal) -> str | None:
+    """"CA 10.250% Sales Tax": does the printed rate give exactly this tax, on the subtotal or on the
+    items not marked "N" (untaxed)? Returns a description of the rate ("10.25% tax rate"), or None."""
+    untaxed = sum((a for ln in lines if re.search(r"\d[.,]\d{2}\s*N\s*$", ln) for a in _amounts(ln)[-1:]), Decimal(0))
+    rates = {Decimal(m.group(1).replace(",", ".")) for ln in lines if _TAX_LINE.search(ln) for m in _PRINTED_RATE.finditer(ln)}
+    for rate in rates:
+        if not 0 < rate < 30:
+            continue
+        for base, what in ((subtotal, ""), (subtotal - untaxed, " on the taxed items")):
+            if base > 0 and (base * rate / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) == tax:
+                return f"{format(rate.normalize(), 'f')}% tax rate{what}"
+    return None
+
+
 def _one_digit_misread(a: Decimal, b: Decimal) -> bool:
     x, y = f"{a:.2f}", f"{b:.2f}"
     diff = [(p, q) for p, q in zip(x, y) if p != q]
@@ -381,8 +398,9 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
                 value = Decimal(f"{colon.group(1)}.{colon.group(2)}")
                 if value in votes and value > 0:
                     votes[value].add("payment")
-    if (rated is not None and expected is not None and current is not None and expected != current
-            and _one_digit_misread(current, expected)):
+    if (rated is not None and expected is not None and tax_value == rated and expected != current
+            and (current is None or _one_digit_misread(current, expected))):
+        # (current None: the total line itself is unreadable, "TOTAL $6.€é")
         # "TOTAL $6.66" for 6.68: the printed tax rate and amount taxed make it 6.68, and the two
         # differ only by one look-alike digit (6/8, 3/8, 5/6 ...) on a photo (Target, 2026-12-19).
         votes.setdefault(expected, set()).add("tax rate")
@@ -513,6 +531,14 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
         fix.review.add("invoice_date")
         fix.notes.append(f"The date {fix.invoice_date} is more than five years old; the year may be misread. Check it.")
     worked_tax = False
+    rated = _rated_tax(lines)
+    if rated is not None and tax and Decimal(tax) != rated and _one_digit_misread(Decimal(tax), rated):
+        # "CA TAX 11.25000 on $6.00  $0.66": the rate and the amount it applies to are printed on the
+        # tax line itself and make 0.68; a faded 8 read as 6 (Target photo, 2026-12-22). Flagged.
+        fix.notes.append(f"The tax line read as {tax}, but the rate and amount printed on the same line make "
+                         f"{rated}; {rated} was used. Check it against the receipt.")
+        fix.tax, tax = str(rated), str(rated)
+        fix.review.add("tax")
     new_total, new_sub, note = _total(lines, total, subtotal, tax)
     if note is not None:
         fix.total, fix.subtotal = new_total, new_sub
@@ -530,6 +556,16 @@ def receipt_fix(text: str, lines: list[str], *, supplier: str | None, invoice_nu
             fix.notes.append(f"The tax amount could not be read; it was worked out as the total minus the "
                              f"subtotal ({fix.tax}). Check it against the receipt.")
             worked_tax = True
+            rate = _rate_confirms(lines, Decimal(fix.subtotal), Decimal(fix.tax))
+            if rate:
+                # The worked-out tax is exactly the printed rate on the taxed amount, so subtotal, rate
+                # and total agree: the total is cross-checked after all (Marshalls photo, 2026-12-22).
+                cross = "The total could not be cross-checked"
+                if any(n.startswith(cross) for n in fix.notes):
+                    fix.notes = [n for n in fix.notes if not n.startswith(cross)]
+                    fix.review.discard("total")
+                fix.notes[-1] = (f"The tax amount could not be read; it was worked out as the total minus the subtotal "
+                                 f"({fix.tax}), which is exactly the {rate} printed on the receipt. Check it against the receipt.")
     if fix.total and fix.subtotal:
         _subtotal_from_items(text, fix, worked_tax)
     tips = [a for ln in lines if _TIP_LINE.search(ln) and not _SUGGESTED_TIP.search(ln) for a in _amounts(ln)[-1:]]
@@ -668,7 +704,9 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
 # "fajita a la plancha   $22.66", "2x margarita   $24.72", "REFRIGERANT 080319027790   12.97 X".
 # A stray "l" after the price is the paper's edge read as a letter ("13.90   l", tester photo 2026-12-17).
 # A stray mark from the paper's edge after the price: "$6.00   )", "$7.99. |" (owner's photos, 2026-12-19).
-_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\.?\s*(?:[A-Z]{1,2}\b)?(?:\s*[|\])}]|\s+[l1])?\s*$")
+# After the price: a tax letter ("T", "N"), a column edge read as "|" or "]", or one stray mark
+# where a crease or the paper's edge was read as a letter ("$6.00   p", Target photo 2026-12-22).
+_ITEM_PRICE = re.compile(r"(?<![\d.,])\$?\s?(\d{1,4})[.,](\d{2})\.?\s*(?:[A-Z]{1,2}\b)?(?:\s*[|\])}]|\s+[l1]|\s+[a-z,;:'`](?![A-Za-z]))?\s*$")
 _ONLY_PRICE = re.compile(r"^\W{0,3}\$?\s?(\d{1,4})[.,](\d{2})\s*(?:[A-Z]{1,2})?\s*[|\]]?\s*$")
 # The items end at the first Subtotal / Total / Tax / payment line, wherever OCR put stray marks.
 _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total|\bbalance\b|\bamount\s+due|\btotal\b|"
@@ -861,6 +899,8 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
         if q and (1 <= int(q.group(1)) <= 9 or (q.group(2).strip() and int(q.group(1)) <= 50)):
             qty, name = q.group(1), name[q.end():].strip()
         unit = (amount / int(qty)).quantize(Decimal("0.01")) if qty else amount
+        # Stray marks OCR leaves at the end of a name ("Goodfel 1 W&Co [", a crease read as a bracket).
+        name = re.sub(r"(?:\s+[\[\]{}|()<>_~^`'\"]+)+$", "", name).strip() or name
         review = [] if adds_up else ["line_total"]
         if (i - 1) in misread or (i - 1) in worked_out or cut:
             review.append("line_total")
