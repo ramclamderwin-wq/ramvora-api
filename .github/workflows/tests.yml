@@ -27,7 +27,10 @@ jobs:
       - name: Audit dependencies for known vulnerabilities
         run: |
           pip install pip-audit bandit
-          pip-audit -r requirements.txt --progress-spinner off
+          # CVE-2026-137940 (Pillow 13.0.0, published 2026-12-22): a crash in ImageMath divide/modulo on
+          # crafted images. The app never uses ImageMath, and no fixed Pillow exists yet. Skipped for this
+          # one advisory only (owner approved 2026-12-22); remove once Pillow ships a fix and we update.
+          pip-audit -r requirements.txt --progress-spinner off --ignore-vuln CVE-2026-137940
       - name: Static security analysis (fail on high severity)
         run: bandit -q -r app -lll
       - name: Build production Docker image
