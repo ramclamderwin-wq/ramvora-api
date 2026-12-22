@@ -643,7 +643,7 @@ function jobsCard() {
 }
 
 VIEWS.upload = async () => (await loadFolders(), [
-  holdBanner(), limitBanner(),
+  holdBanner(), limitBanner(), categoriesQuestion(),
   h("div", {class: "card"}, h("h2", {}, "Upload invoices and receipts"), h("p", {class: "muted"}, "Each page counts once against your monthly allowance. Pages that can't be read are not counted. A PDF with several invoices or receipts is split into one result each."), dropzone(false)),
   jobsCard(),
   h("div", {class: "grid g3"},
@@ -1166,11 +1166,36 @@ function stepper(d) {
 // never asked about; dates, amounts, descriptions, suppliers and numbers stay (bookkeeper review 2026-12-22).
 const catsOff = () => !!((ME && ME.settings) || {}).categories_in_quickbooks;
 
+// Asked once, on the upload pages, so QuickBooks users never see category flags (owner request
+// 2026-12-22). Not shown once answered, or when the Account page switch is already on.
+function categoriesQuestion() {
+  const set = (ME && ME.settings) || {};
+  if (set.categories_asked || set.categories_in_quickbooks) return null;
+  const box = h("div", {class: "banner info", role: "group", "aria-label": "Do you categorize in QuickBooks?"});
+  const answer = async yes => {
+    try {
+      await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: yes}});
+      const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_asked", value: true}});
+      ME.settings = d.settings;
+      box.remove();
+      toast(yes ? "Got it. RAMVORA won't suggest categories or ask you to check them. You can change this on the Account page."
+                : "Got it. RAMVORA will suggest a tax category for each invoice and transaction. You can change this on the Account page.");
+    } catch (e) { toast(e.message); }
+  };
+  box.append(h("div", {}, h("strong", {}, "Do you categorize in QuickBooks? "),
+      "If you do, RAMVORA won't suggest categories or ask you to check them: you only review dates, amounts, descriptions, vendors and invoice numbers."),
+    h("div", {class: "row", style: "gap:8px;margin-top:8px;flex-wrap:wrap"},
+      h("button", {class: "btn primary small", type: "button", onclick: () => answer(true)}, "Yes, I categorize in QuickBooks"),
+      h("button", {class: "btn light small", type: "button", onclick: () => answer(false)}, "No, suggest categories for me")));
+  return box;
+}
+
 function quickbooksCategoriesCard() {
   const box = h("input", {type: "checkbox", checked: catsOff() ? true : null, "aria-label": "I categorize in QuickBooks"});
   box.addEventListener("change", async () => {
     try {
-      const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: box.checked}});
+      await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: box.checked}});
+      const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_asked", value: true}});
       ME.settings = d.settings;
       toast(box.checked ? "Done. RAMVORA's categories are hidden; you categorize in QuickBooks." : "Done. RAMVORA's suggested categories are shown again.");
       refreshHere();
@@ -1654,7 +1679,7 @@ VIEWS.statements = async (arg, mode = "list") => {
     h("div", {class: "grid", style: "gap:12px"}, h("div", {class: "grid g2", style: "gap:12px"}, uploadFolderPicker("statements")), zone, sample, input, queue),
     ST_JOBS_BOX);
   refreshStJobs();
-  if (mode === "upload") return [holdBanner(), limitBanner(), upload, ...(STATEMENT ? statementResult() : []),
+  if (mode === "upload") return [holdBanner(), limitBanner(), categoriesQuestion(), upload, ...(STATEMENT ? statementResult() : []),
     h("div", {class: "grid g3"},
       h("div", {class: "card"}, h("h2", {}, "What you get"), h("p", {class: "muted"}, "Every transaction with its date, description and amount, the opening and closing balance, and files for Excel and QuickBooks.")),
       h("div", {class: "card"}, h("h2", {}, "Your files"), h("p", {class: "muted"}, "What is read is saved encrypted for " + ME.storage.retention_days + " days so you can look at it again, then deleted automatically (the PDF itself is not kept). Delete it sooner at any time.")),

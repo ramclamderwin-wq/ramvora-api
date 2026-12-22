@@ -276,7 +276,8 @@ def delete_session(raw: str) -> None:
 
 # --------------------------------------------------------------------------- website settings
 # Choices a customer makes for their account on the website. Only names listed here are accepted.
-SETTINGS = {"categories_in_quickbooks": False}   # True: hide RAMVORA's categories (they categorize in QuickBooks)
+SETTINGS = {"categories_in_quickbooks": False,   # True: hide RAMVORA's categories (they categorize in QuickBooks)
+            "categories_asked": False}           # True once the customer answered "Do you categorize in QuickBooks?"
 
 
 def get_settings(account_id: int) -> dict[str, Any]:

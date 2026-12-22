@@ -325,7 +325,7 @@ def test_changing_only_the_invoice_category_does_not_check_lines(env):
 
 def test_i_categorize_in_quickbooks_is_saved_per_account(env):
     c = register(env)
-    assert c.get("/web/api/me").json()["settings"] == {"categories_in_quickbooks": False}
+    assert c.get("/web/api/me").json()["settings"] == {"categories_in_quickbooks": False, "categories_asked": False}
     r = c.post("/web/api/settings", json={"name": "categories_in_quickbooks", "value": True})
     assert r.status_code == 200 and r.json()["settings"]["categories_in_quickbooks"] is True
     assert c.get("/web/api/me").json()["settings"]["categories_in_quickbooks"] is True
@@ -372,3 +372,14 @@ def test_quick_fixes_on_the_pages():
     assert '`${f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`' in APP
     assert 'removeBtn(it)' in APP and '{line_no: it.line_no, remove: true}' in APP
     assert '"Upload bank & card statements"' in APP and '"Bank & card statements"' in APP
+
+
+def test_the_categories_question_is_asked_once_on_the_upload_pages(env):
+    # Owner request 2026-12-22: ask "Do you categorize in QuickBooks?" once, so QBO users never see category flags.
+    assert "holdBanner(), limitBanner(), categoriesQuestion()," in APP                    # invoice upload page
+    assert "holdBanner(), limitBanner(), categoriesQuestion(), upload," in APP            # statement upload page
+    assert "if (set.categories_asked || set.categories_in_quickbooks) return null;" in APP
+    assert '"Yes, I categorize in QuickBooks"' in APP and '"No, suggest categories for me"' in APP
+    c = register(env)
+    c.post("/web/api/settings", json={"name": "categories_asked", "value": True})
+    assert c.get("/web/api/me").json()["settings"] == {"categories_in_quickbooks": False, "categories_asked": True}
