@@ -115,3 +115,18 @@ def test_no_currency_printed_with_a_us_address_is_usd_without_a_flag():
 def test_no_currency_printed_and_no_us_address_is_still_flagged():
     r = x(us("No address line", "Subtotal 71.04", "Sales Tax 4.97", "Total 76.01"))
     assert r["fields"]["currency"] is None and "currency" in r["fields_needing_review"]
+
+
+SUPERMARKET = ["CORNER GROCERS", "STORE 12", "891 Market St Millbrook", "SPARKLING WTR 2.47 F", "CEREAL OAT 2.05 F",
+               "MFR COUPON 0.25-", "MILK 1GAL 5.86 F", "SUBTOTAL 10.13", "TAX 0.33", "**** BALANCE 10.46",
+               "EBT SNAP 10.46", "CHANGE 0.00", "TOTAL NUMBER OF ITEMS SOLD = 3", "STORE CARD SAVINGS + COUPONS 0.25",
+               "03/19/2025 2:47pm 684 7 481 2596"]
+
+
+def test_a_supermarket_receipt_that_adds_up_is_not_flagged():
+    # Made-up copy of the supermarket check receipt (owner request 2026-12-23): an item count is not a
+    # total without decimals, EBT SNAP means US dollars, and a receipt prints no invoice number.
+    r = x("\n".join(SUPERMARKET))
+    assert r["fields"]["total"] == "10.46" and r["fields"]["currency"] == "USD"
+    assert r["fields_needing_review"] == [], (r["fields_needing_review"], r["warnings"])
+    assert not any("without a decimal point" in w for w in r["warnings"])

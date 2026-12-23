@@ -891,7 +891,9 @@ def _convert_foreign_subtotal(text: str, subtotal: str | None, tax: str | None, 
 
 
 _DECIMAL_FIELD_LABELS = {
-    "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva|in\s+words))", re.I),
+    # Not a count or part-total: "TOTAL NUMBER OF ITEMS SOLD = 7", "Total Savings", "Total Bottle Deposit".
+    "total": re.compile(r"^\s*(?:grand\s+)?total\b(?!\s+(?:tax|vat|gst|iva|in\s+words|number|no\.?\s+of|items?|"
+                        r"qty|quantity|units?|savings?|coupons?|discounts?|(?:bottle\s+|can\s+)?deposits?|crv|points))", re.I),
     "subtotal": re.compile(r"^\s*sub[\s_\-]*total\b", re.I),
     "tax": re.compile(r"^\s*(?:sales\s+)?(?:tax|vat|gst)(?![A-Za-z])(?!\.?\s*(?:-?\s*id|no\b|number|reg|invoice))", re.I),
     "discount": re.compile(r"^\s*(?:less\s+)?discount\b", re.I),
@@ -935,6 +937,8 @@ def _stray_symbol(symbol: str, amount_context: str, text: str) -> bool:
     return money == 1 and lines <= 1 and dollars >= 3
 
 _US_ADDRESS = re.compile(r"\b(?:" + _US_STATES + r")\s+\d{5}(?:-\d{4})?\b|\bUnited States\b|\bU\.?S\.?A\.?\b")
+# Payment programs that exist only in the US (food stamps): a receipt that shows them is in US dollars.
+_US_ONLY_PAYMENT = re.compile(r"\b(?:EBT|SNAP|WIC)\b")
 # Another dollar country on the page (e.g. a Canadian supplier billing a US customer): '$' stays flagged.
 _OTHER_DOLLAR_COUNTRY = re.compile(r"\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b|\b(?:Canada|Australia|New Zealand|Singapore|Hong Kong|"
                                    r"Mexico|Jamaica|Bahamas|Barbados|Trinidad|Belize|Guyana|Taiwan)\b", re.I)
@@ -1204,7 +1208,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             if on_line and on_line != currency:
                 currency, currency_inferred = on_line, False
             break
-    if not currency and total is not None and _US_ADDRESS.search(text) and not _OTHER_DOLLAR_COUNTRY.search(text) \
+    if not currency and total is not None and (_US_ADDRESS.search(text) or _US_ONLY_PAYMENT.search(text)) \
+            and not _OTHER_DOLLAR_COUNTRY.search(text) \
             and os.getenv("DOLLAR_SIGN_CURRENCY", "USD").strip().upper() == "USD":
         # No currency printed at all (many receipts print bare numbers) and a US address: US dollars
         # (owner's decision 2026-12-23, alongside a plain '$' counting as USD).
@@ -1366,6 +1371,12 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         review_fields.update(no_decimals)
         warnings.append("An amount was printed without a decimal point while the other amounts have one ("
                         + ", ".join(no_decimals) + "); the decimal point may have been lost in reading. Check it.")
+
+    if receipt and not invoice_number and total is not None and "total" not in review_fields:
+        # Shop receipts rarely print an invoice number: a missing one on a receipt that adds up is
+        # expected, not a reason to check it (owner request 2026-12-23).
+        review_fields.discard("invoice_number")
+        warnings[:] = [w for w in warnings if w != "Invoice number was not confidently identified."]
 
     document_type = "invoice"
     if _is_statement(column_text):
