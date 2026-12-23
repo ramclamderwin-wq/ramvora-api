@@ -102,7 +102,9 @@ def test_an_ai_answer_that_does_not_add_up_is_not_trusted(env, ai_on):
     doc = upload(register(env), SHORT).json()
     r = doc["result"]
     assert len(ai_on.calls) == 1
-    assert [i["description"] for i in r["line_items"]] == ["Olive oil"]  # the free reading is kept
+    # The paid AI reading is used where the free reader doubted its lines, but still flagged
+    # (owner, 2026-12-23: a paid reading must not be thrown away).
+    assert [i["description"] for i in r["line_items"]] == ["Olive oil", "Paper towels"]
     assert "line_items" in r["fields_needing_review"]
 
 
@@ -284,3 +286,25 @@ def test_a_supplier_the_free_reader_was_sure_of_is_kept():
               "line_items": [], "line_item_issues": [], "fields_needing_review": ["line_items"], "warnings": []}
     assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
     assert result["fields"]["supplier_name"] == "Acme"
+
+
+def test_a_doubted_total_and_lines_are_replaced_even_when_they_do_not_add_up():
+    # A paid AI reading is used wherever the free reader doubted itself, flagged for checking.
+    ai = {**GOOD, "total": "13.66", "subtotal": "12.53", "tax": "1.13",
+          "line_items": [line("Water", None, None, "1.49"), line("Haircare", None, None, "9.99")]}   # misread: does not add up
+    result = {"fields": {"supplier_name": "Corner Outlet", "subtotal": None, "tax": None, "total": "1366"},
+              "line_items": [line("junk", None, None, "0.05")], "line_item_issues": [],
+              "fields_needing_review": ["line_items", "total"], "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
+    f = result["fields"]
+    assert (f["total"], f["subtotal"], f["tax"]) == ("13.66", "12.53", "1.13")
+    assert [i["description"] for i in result["line_items"]] == ["Water", "Haircare"]
+    assert {"total", "line_items"} <= set(result["fields_needing_review"])     # not adding up: still checked
+
+
+def test_a_total_the_free_reader_was_sure_of_is_not_replaced_by_lines_that_do_not_add_up():
+    ai = {**GOOD, "total": "99.00", "line_items": [line("Water", None, None, "1.49")]}
+    result = {"fields": {"supplier_name": "Acme", "subtotal": "100.00", "tax": "8.25", "total": "108.25"},
+              "line_items": [], "line_item_issues": [], "fields_needing_review": ["line_items"], "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
+    assert result["fields"]["total"] == "108.25"

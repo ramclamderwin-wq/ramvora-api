@@ -228,7 +228,8 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
                 review.discard(name)
             fields[name] = new
             changed.append(LABELS[name])
-    elif ai_lines and not result.get("line_items"):
+    elif ai_lines and (not result.get("line_items") or "line_items" in doubted):
+        # Claude's lines replace the free reader's when it found none or flagged its own.
         result["line_items"] = ai_lines
         result["line_items_total"] = None
         review.add("line_items")
@@ -243,8 +244,12 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
             # A value the free reader found is kept, unless it doubted it itself and Claude read
             # something else with confidence (owner's Marshalls photo, 2026-12-23: supplier
             # "BSITE FOR CO" from "SEE WEBSITE FOR COMPLETE RULES" was kept over Claude's "Marshalls").
-            if name in AMOUNTS or name not in doubted or name in unsure or _same(name, new, old):
+            # Amounts too (owner, 2026-12-23: "I will get charged and the results are wrong"): a paid
+            # AI reading must not be thrown away where the free reader doubted itself. Still flagged.
+            if name not in doubted or name in unsure or _same(name, new, old):
                 continue
+            if name == "total" and (_dec(ai_fields.get("tip")) or Decimal(0)) > 0:
+                continue        # a total with a tip only via the subtotal + tax + tip check below
             _warn(result, f"The {LABELS[name]} was first read as {old}; the AI reader read {new}.")
         fields[name] = new
         changed.append(LABELS[name])
