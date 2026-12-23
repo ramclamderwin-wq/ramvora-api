@@ -83,7 +83,7 @@ message for older integrations (for validation errors it lists each invalid fiel
 | 415 | `unsupported_media_type` | File type not accepted |
 | 422 | `invalid_request` | A field is missing or invalid |
 | 429 | `rate_limited` | Too many requests per minute: slow down and retry |
-| 429 | `quota_exceeded` | Monthly allowance for this product used up |
+| 429 | `quota_exceeded` | Monthly page allowance used up (shared by invoices, receipts and bank statements) |
 | 501 | `not_implemented` | The product is coming soon |
 | 503 | `unavailable` | Temporarily unavailable: retry later |
 
@@ -103,9 +103,9 @@ Every response has an `X-Request-ID` header. Quote it when you contact support.
 
 # Billing
 
-One Stripe customer and one subscription per account, with **one item per product**. Add a
-product from the dashboard (or `POST /v1/billing/add-product`); Stripe prorates the change
-and access starts as soon as Stripe confirms it. Manage cards, invoices and cancellation in
+One Stripe customer and one monthly subscription per account. Every plan covers invoices,
+receipts and bank statements from one page allowance; there is nothing extra to add. Choose or
+change your plan on the [pricing](/pricing) page or under Billing in your account. Manage cards, invoices and cancellation in
 the Stripe billing portal (`POST /v1/billing/portal`). If a renewal fails, access continues
 for 72 hours while payment is retried.
 

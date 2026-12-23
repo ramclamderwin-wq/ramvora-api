@@ -271,6 +271,7 @@ def me_view(me: WebSession = Depends(current)) -> dict[str, Any]:
         "features": {"quickbooks_export": _quickbooks_on(), "bank_statements": _statements_on(), "appfolio_export": _appfolio_on()},
         "currency_choices": _currency_choices(),
         "settings": accounts.get_settings(int(acc["id"])),
+        "payments_mode": _payments_mode(),
         "is_owner": _is_owner(me),
         "csrf": me.csrf,
     }
@@ -1319,6 +1320,12 @@ def web_portal(request: Request, me: WebSession = Depends(current)) -> dict[str,
     except RuntimeError as exc:
         logger.error("web_portal_unavailable reason=%s", exc)
         raise ApiError(503, "unavailable", "The billing portal is temporarily unavailable.") from exc
+
+
+def _payments_mode() -> str:
+    """"test" while the server uses a Stripe test key, so the billing page can say no real card is charged."""
+    from app.owner import payments_mode
+    return payments_mode()
 
 
 @router.get("/billing/history")

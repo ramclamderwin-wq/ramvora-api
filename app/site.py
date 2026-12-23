@@ -658,14 +658,15 @@ def pricing():
     upcoming = [p for p in visible_products() if p.status == "coming_soon"]
     blocks = "".join(
         f'<div class="card" style="margin-bottom:16px"><div style="display:flex;gap:12px;align-items:center">{icon(p.icon)}'
-        f'<div><h2 style="margin:0">{esc(p.name)} {badge(p)}</h2><p class="muted" style="margin:0">{esc(p.tagline)}</p></div></div>'
+        f'<div><h2 style="margin:0">{esc("RAMVORA plans: invoices, receipts and bank statements" if statements_on() else p.name)} {badge(p)}</h2>'
+        f'<p class="muted" style="margin:0">{esc("Every plan covers invoices, receipts and bank statements, on the website and the API." if statements_on() else p.tagline)}</p></div></div>'
         f'{plans_html(p)}</div>' for p in purchasable)
     soon = ""
     if upcoming:
         soon = ('<p class="section-title" style="margin-top:30px">Coming soon (not yet available to buy)</p><div class="grid">'
                 + "".join(product_card(p) for p in upcoming) + "</div>")
     body = f"""<section class="hero"><div class="inner"><p class="eyebrow">Pricing</p>
-<h1>One account. One bill. Pay only for the products you use.</h1>
+<h1>One account. One bill. One page allowance for everything.</h1>
 <p class="lead">{allowance_rules()}</p></div></section>
 <main><div class="inner">{blocks}
 <div class="card"><h2>How billing works</h2><ul class="ticks">
