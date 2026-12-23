@@ -89,3 +89,31 @@ def test_shared_validation_agrees_with_rule_engine_on_clean_invoice():
     rules = extract_commercial_invoice(text)
     assert rules["fields_needing_review"] == []
     assert validate_commercial_invoice(rules)["fields_needing_review"] == []
+
+
+def test_schema_stays_under_the_api_limit_for_union_types():
+    # Live error 2026-12-23: "Schemas contains too many parameters with union types (23 ...)
+    # (limit: 16 parameters with unions)". No field may be "string or null" any more.
+    from app.ai_extraction import AI_SCHEMA
+    unions = []
+
+    def walk(s, path=""):
+        if isinstance(s, dict):
+            if isinstance(s.get("type"), list) or "anyOf" in s:
+                unions.append(path)
+            for k, v in (s.get("properties") or {}).items():
+                walk(v, f"{path}.{k}")
+            if "items" in s:
+                walk(s["items"], path + "[]")
+    walk(AI_SCHEMA)
+    assert unions == []
+
+
+def test_blank_answers_become_empty_values():
+    from app.ai_extraction import _blank_to_none
+    raw = {"seller": {"name": "BULKWAY", "address": "", "tax_id": ""}, "buyer": {"name": "", "address": " ", "tax_id": ""},
+           "total": "198.43", "tax": "", "line_items": [{"description": "MILK", "sku": ""}]}
+    out = _blank_to_none(raw)
+    assert out["seller"] == {"name": "BULKWAY", "address": None, "tax_id": None}
+    assert out["buyer"] is None and out["tax"] is None and out["total"] == "198.43"
+    assert out["line_items"] == [{"description": "MILK", "sku": None}]

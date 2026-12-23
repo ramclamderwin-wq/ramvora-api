@@ -37,8 +37,11 @@ PRICES = {
 MEDIA_TYPES = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
                ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
-_S = {"type": ["string", "null"]}
-_PARTY = {"type": ["object", "null"], "properties": {"name": _S, "address": _S, "tax_id": _S},
+# Plain strings, not "string or null": the API allows at most 16 union-typed parameters in a
+# schema and this one has 29 fields (live error 2026-12-23). "" means "not printed" and is turned
+# back into null by _blank_to_none before validation.
+_S = {"type": "string"}
+_PARTY = {"type": "object", "properties": {"name": _S, "address": _S, "tax_id": _S},
           "required": ["name", "address", "tax_id"], "additionalProperties": False}
 _LINE_FIELDS = ("description", "sku", "hs_code_as_printed", "quantity", "unit_of_measure",
                 "unit_price", "line_total", "currency", "country_of_origin")
@@ -62,18 +65,32 @@ AI_SCHEMA = {
 AI_INSTRUCTIONS = """Extract the commercial invoice in the attached document into the JSON schema.
 
 Rules:
-- Copy only values printed on the document. If a value is not printed, use null. Never guess.
+- Copy only values printed on the document. If a value is not printed, use an empty string "". Never guess.
 - Do not infer or suggest tariff/HS codes. Fill hs_code_as_printed only if the invoice prints one for that line.
 - country_of_origin only when explicitly printed (header or line).
 - Amounts: plain decimals with a dot separator and no thousands separators or currency symbols, e.g. "1625.00".
   Negative amounts (credits) with a leading minus.
 - quantity: the printed number only, e.g. "50" or "2.5"; unit_of_measure separately, e.g. "pcs", "kg".
-- invoice_date: ISO YYYY-MM-DD only when day and month are unambiguous; otherwise null and add
+- invoice_date: ISO YYYY-MM-DD only when day and month are unambiguous; otherwise "" and add
   "invoice_date" to unreadable_or_uncertain.
 - currency: ISO 4217 code only if printed or unambiguous from a symbol (e.g. "€" is EUR); a bare "$" alone is
-  ambiguous: use null and list "currency" as uncertain.
+  ambiguous: use "" and list "currency" as uncertain.
 - List one line item per invoice row in printed order. Do not merge or split rows.
 - Put any field you could not read confidently in unreadable_or_uncertain (e.g. "line_items[3].quantity")."""
+
+
+def _blank_to_none(value: Any) -> Any:
+    """The schema uses "" for "not printed"; the rest of RAMVORA expects None."""
+    if isinstance(value, dict):
+        out = {k: _blank_to_none(v) for k, v in value.items()}
+        if out and all(v is None for v in out.values()) and set(out) == {"name", "address", "tax_id"}:
+            return None
+        return out
+    if isinstance(value, list):
+        return [_blank_to_none(v) for v in value]
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
 
 
 class AIEngineDisabled(RuntimeError):
@@ -154,6 +171,7 @@ class ClaudeExtractionEngine:
             raw = json.loads(text)
         except json.JSONDecodeError:
             return AIExtraction(None, seconds, cost, served, usage, "invalid JSON")
+        raw = _blank_to_none(raw)
         uncertain = raw.pop("unreadable_or_uncertain", []) or []
         result = validate_commercial_invoice({**raw, "schema_version": SCHEMA_VERSION}, extra_uncertain=uncertain)
         result["extraction_metadata"] = {"engine": "ai", "model": served, "method": "document_model"}
