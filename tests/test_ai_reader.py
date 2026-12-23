@@ -177,3 +177,11 @@ def test_lines_that_add_up_but_have_a_flagged_detail_are_not_sent_unless_asked(m
     assert ai_fallback.problems(part) == []
     monkeypatch.setenv("RAMVORA_AI_RECHECK_FLAGGED_LINES", "true")
     assert ai_fallback.problems(part) == ["some line items could not be read cleanly"]
+
+
+def test_every_ai_call_is_logged_at_warning_level():
+    # The live server only shows warnings and above; a failed AI call must not be invisible.
+    import inspect
+    from app import ai_fallback
+    src = inspect.getsource(ai_fallback.improve)
+    assert 'logger.warning("ai_reader called ok=%s' in src

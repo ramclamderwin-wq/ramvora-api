@@ -220,7 +220,9 @@ def improve(result: dict[str, Any], data: bytes, suffix: str, *, pages: int | No
         # the privacy policy must say so before real customers use it.
         out = engine.extract(data, suffix, data_sharing_confirmed=True)
         _add_spend(out.cost_usd)
-        logger.info("ai_reader called ok=%s seconds=%.1f cost_usd=%.4f model=%s error=%s",
+        # Warning level: the server logs only warnings and above, and the owner needs to see every
+        # paid call (its cost) and any error from the AI provider (go-live 2026-12-23).
+        logger.warning("ai_reader called ok=%s seconds=%.1f cost_usd=%.4f model=%s error=%s",
                     out.result is not None, out.seconds, out.cost_usd, out.model, out.error)
         if out.result is None:
             return False
