@@ -53,3 +53,13 @@ def test_restricted_stripe_keys_are_accepted(monkeypatch):
                               ("sk_live_x", "live", "iia_live_"), ("sk_test_x", "test", "iia_test_")):
         monkeypatch.setenv("STRIPE_SECRET_KEY", key)
         assert (payments_mode(), security._key_prefix()) == (mode, prefix)
+
+
+def test_sign_in_is_easy_to_find_on_the_home_page():
+    # Owner request 2026-12-23: people who already have an account need a Sign in at the start,
+    # on phones too (the top-bar link was hidden on small screens).
+    from fastapi.testclient import TestClient
+    from app.main import app
+    html = TestClient(app).get("/", headers={"accept": "text/html"}).text
+    assert 'class="" id="nav-signin">Sign in</a>' in html
+    assert 'Already have an account? <a href="/login">Sign in</a>' in html

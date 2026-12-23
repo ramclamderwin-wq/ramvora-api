@@ -66,6 +66,7 @@ a{color:var(--accent-ink)}img,svg{max-width:100%}
 .hero h1{font-size:44px;line-height:1.08;letter-spacing:-.025em;margin:0 0 14px;max-width:760px}
 .hero p.lead{color:#C3CBD7;font-size:18px;max-width:640px;margin:0}
 .hero .actions{margin-top:26px;display:flex;gap:10px;flex-wrap:wrap}
+.hero .signin-line{margin:16px 0 0;color:#C3CBD7;font-size:15px}.hero .signin-line a{color:#fff;font-weight:600}
 .btn{display:inline-block;font:inherit;font-size:15px;font-weight:600;border-radius:10px;padding:11px 18px;border:1px solid transparent;cursor:pointer;text-decoration:none;background:var(--ink);color:#fff}
 .btn.primary{background:var(--accent)}.btn.primary:hover{background:var(--accent-ink)}
 .btn.ghost{background:transparent;color:#fff;border-color:#ffffff40}.btn.ghost:hover{background:#ffffff14}
@@ -415,8 +416,8 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 <a class="brand" href="/" aria-label="RAMVORA home">{WORDMARK}</a>
 <nav class="nav" aria-label="Main">
 <details><summary>Products &#9662;</summary><div class="menu">{menu}</div></details>
-{nav("/pricing", "Pricing", "pricing", "hide-sm")}{nav("/docs", "Docs", "docs")}
-{nav("/login", "Sign in", "login", "hide-sm", "nav-signin")}{nav("/signup", "Start free", "signup", "cta", "nav-start")}
+{nav("/pricing", "Pricing", "pricing", "hide-sm")}{nav("/docs", "Docs", "docs", "hide-sm")}
+{nav("/login", "Sign in", "login", "", "nav-signin")}{nav("/signup", "Start free", "signup", "cta", "nav-start")}
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
@@ -515,6 +516,7 @@ def home(request: Request):
 <p class="eyebrow">RAMVORA platform</p>
 {_home_heading()} {_exports_line()}Free to start: {free_pages():,} pages a month, no card needed.</p>
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample">See a sample</a><a class="btn ghost" href="/pricing">See plans</a><a class="btn ghost" href="/docs">Developer docs</a></div>
+<p class="signin-line">Already have an account? <a href="/login">Sign in</a></p>
 </div></section>
 <main><div class="inner">
 {_how_it_works()}
