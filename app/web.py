@@ -756,6 +756,7 @@ def list_invoices(me: WebSession = Depends(current), q: str = Query("", max_leng
 class FolderBody(BaseModel):
     name: str = Field(max_length=200)
     kind: str = Field(default="both", pattern="^(both|invoices|statements)$")  # ignored by rename
+    parent_id: str | None = Field(default=None, max_length=64)   # create inside this folder; ignored by rename
 
 
 class FolderKindBody(BaseModel):
@@ -771,7 +772,7 @@ class MoveBody(BaseModel):
 def get_folders(me: WebSession = Depends(current)) -> dict[str, Any]:
     account_id = int(me.account["id"])
     out = {"items": invoice_store.list_folders(account_id), "unfiled": invoice_store._unfiled_count(account_id),
-           "max": invoice_store.MAX_FOLDERS}
+           "max": invoice_store.MAX_FOLDERS, "max_depth": invoice_store.MAX_FOLDER_DEPTH}
     if _statements_on():
         from app import statement_store
         out["unfiled_statements"] = statement_store.folder_counts(account_id)[1]
@@ -782,7 +783,7 @@ def get_folders(me: WebSession = Depends(current)) -> dict[str, Any]:
 def create_folder(body: FolderBody, me: WebSession = Depends(current)) -> dict[str, Any]:
     try:
         kind = body.kind if _statements_on() else "both"   # folder types only matter once statements exist
-        return invoice_store.create_folder(int(me.account["id"]), body.name, kind)
+        return invoice_store.create_folder(int(me.account["id"]), body.name, kind, body.parent_id or None)
     except invoice_store.FolderError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
 
@@ -803,6 +804,22 @@ def set_folder_kind(folder_id: str, body: FolderKindBody, me: WebSession = Depen
     """What a folder holds: invoices and statements, invoices only, or statements only."""
     try:
         folder = invoice_store.set_folder_kind(int(me.account["id"]), folder_id, body.kind)
+    except invoice_store.FolderError as exc:
+        raise ApiError(422, "invalid_request", str(exc)) from exc
+    if not folder:
+        raise ApiError(404, "not_found", "That folder was not found. It may have been deleted.")
+    return folder
+
+
+class FolderMoveBody(BaseModel):
+    parent_id: str | None = Field(default=None, max_length=64)   # null = top level
+
+
+@router.post("/folders/{folder_id}/move")
+def move_folder(folder_id: str, body: FolderMoveBody, me: WebSession = Depends(current)) -> dict[str, Any]:
+    """Put a folder inside another folder, or back at the top level."""
+    try:
+        folder = invoice_store.move_folder(int(me.account["id"]), folder_id, body.parent_id or None)
     except invoice_store.FolderError as exc:
         raise ApiError(422, "invalid_request", str(exc)) from exc
     if not folder:

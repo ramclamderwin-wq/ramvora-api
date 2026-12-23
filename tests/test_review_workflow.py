@@ -369,7 +369,7 @@ def test_editing_a_line_total_updates_the_sum_of_line_items(env):
 
 def test_quick_fixes_on_the_pages():
     assert '"Upload an invoice"' not in APP and "dropzone(true)" not in APP          # no upload box on Overview
-    assert '`${f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`' in APP
+    assert '`${f.path || f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`' in APP
     assert 'removeBtn(it)' in APP and '{line_no: it.line_no, remove: true}' in APP
     assert '"Upload bank & card statements"' in APP and '"Bank & card statements"' in APP
 

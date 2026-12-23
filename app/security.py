@@ -278,6 +278,9 @@ def _migrate_web_accounts(conn: sqlite3.Connection) -> None:
         # What a folder holds: NULL = invoices and statements (every existing folder), or
         # 'invoices' / 'statements' for customers who keep them apart.
         conn.execute("ALTER TABLE folders ADD COLUMN kind TEXT")
+    if "parent_id" not in folder_cols:
+        # Folders inside folders (owner request 2026-12-23). NULL = top level (every existing folder).
+        conn.execute("ALTER TABLE folders ADD COLUMN parent_id TEXT")
     key_cols = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)").fetchall()}
     if "key_issued" not in key_cols:
         # NULL = an API key was issued the old way (every existing customer); 0 = web account

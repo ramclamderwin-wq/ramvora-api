@@ -117,7 +117,7 @@ def _view(row, names: dict[str, str]) -> dict[str, Any]:
 
 
 def _names(account_id: int) -> dict[str, str]:
-    return {f["id"]: f["name"] for f in list_folders(account_id)}
+    return {f["id"]: f["path"] for f in list_folders(account_id)}
 
 
 def list_statements(account_id: int, *, folder: str = "", limit: int = 50, offset: int = 0) -> dict[str, Any]:

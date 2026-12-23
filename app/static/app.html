@@ -293,7 +293,10 @@ function emptyState(title, text) {
 // or only one of them (the customer's choice). Deleting a folder never deletes anything in it.
 let FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0};
 async function loadFolders() { try { FOLDERS = await api("/web/api/folders"); } catch (e) { FOLDERS = {items: [], unfiled: 0, unfiled_statements: 0}; } return FOLDERS; }
-function folderName(id) { const f = FOLDERS.items.find(x => x.id === id); return f ? f.name : ""; }
+// Folders can sit inside folders (owner request 2026-12-23): "path" is "Client A / 2025".
+function folderName(id) { const f = FOLDERS.items.find(x => x.id === id); return f ? (f.path || f.name) : ""; }
+const maxDepth = () => FOLDERS.max_depth || 3;
+const canHoldFolders = f => (f.depth || 0) + 1 < maxDepth();
 const stOn = () => !!(ME && (ME.features || {}).bank_statements);
 const KIND_LABEL = {both: "Invoices and statements", invoices: "Invoices only", statements: "Bank & card statements only"};
 // Whether a folder may hold "invoices" or "statements" (folders made before folder types hold both).
@@ -301,18 +304,19 @@ const accepts = (f, what) => !what || !f.kind || f.kind === "both" || f.kind ===
 let UPLOAD_FOLDER = ""; try { UPLOAD_FOLDER = localStorage.getItem("rv-upload-folder") || ""; } catch (e) {}
 let STATEMENT_FOLDER = ""; try { STATEMENT_FOLDER = localStorage.getItem("rv-statement-folder") || ""; } catch (e) {}
 // New folder. With bank statements switched on, the customer also chooses what it is for.
-function newFolder(what) {
-  if (!stOn()) {
-    const name = window.prompt("Name for the new folder (for example the client's business name):");
-    if (name == null || !name.trim()) return Promise.resolve(null);
-    return api("/web/api/folders", {method: "POST", json: {name}}).then(async f => { await loadFolders(); toast(`Folder "${f.name}" created.`); return f; }, e => { toast(e.message); return null; });
-  }
+function newFolder(what, parentId = "") {
   return new Promise(resolve => {
     const name = h("input", {type: "text", maxlength: "60", placeholder: "For example the client's business name", "aria-label": "Folder name"});
     const kinds = h("fieldset", {}, h("legend", {}, "This folder is for"),
       ...["both", "invoices", "statements"].map(k => h("label", {class: "opt"}, h("input", {type: "radio", name: "fold-kind", value: k, checked: k === "both"}),
         h("span", {}, h("strong", {}, KIND_LABEL[k]), h("span", {class: "muted small", style: "display:block"},
           k === "both" ? "One folder per client for everything" : k === "invoices" ? "Bank statements can't be put here" : "Invoices can't be put here")))));
+    const inside = h("select", {"aria-label": "Put the new folder inside"}, h("option", {value: ""}, "Nowhere (a main folder)"),
+      ...FOLDERS.items.filter(canHoldFolders).map(f => h("option", {value: f.id, selected: f.id === parentId ? true : null}, f.path || f.name)));
+    const parentKind = () => (FOLDERS.items.find(f => f.id === inside.value) || {}).kind || "both";
+    // A folder made inside another starts with the same purpose (still changeable).
+    const syncKind = () => { const r = kinds.querySelector(`input[value="${inside.value ? parentKind() : "both"}"]`); if (r) r.checked = true; };
+    inside.addEventListener("change", syncKind);
     const err = h("p", {class: "small", style: "color:var(--bad);margin:0"});
     const overlay = h("div", {class: "qb-overlay", role: "dialog", "aria-modal": "true", "aria-label": "New folder"});
     const done = f => { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(f); };
@@ -321,28 +325,30 @@ function newFolder(what) {
     const submit = async () => {
       if (!name.value.trim()) { err.textContent = "Give the folder a name."; name.focus(); return; }
       create.disabled = true;
-      try { const f = await api("/web/api/folders", {method: "POST", json: {name: name.value, kind: kinds.querySelector("input:checked").value}});
-        await loadFolders(); toast(`Folder "${f.name}" created.`); done(f); }
+      try { const f = await api("/web/api/folders", {method: "POST", json: {name: name.value, kind: stOn() ? kinds.querySelector("input:checked").value : "both", parent_id: inside.value || null}});
+        await loadFolders(); toast(`Folder "${f.path || f.name}" created.`); done(f); }
       catch (e) { err.textContent = e.message; create.disabled = false; }
     };
     create.addEventListener("click", submit);
     name.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
     overlay.append(h("div", {class: "qb-box", style: "max-width:480px"}, h("h2", {}, "New folder"),
-      h("label", {class: "f"}, "Name", name), kinds, err,
+      h("label", {class: "f"}, "Name", name), FOLDERS.items.some(canHoldFolders) ? h("label", {class: "f"}, "Put it inside", inside) : null,
+      stOn() ? kinds : null, err,
       h("div", {class: "row", style: "justify-content:flex-end;gap:8px"}, h("button", {class: "btn light", onclick: () => done(null)}, "Cancel"), create)));
     overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
     document.addEventListener("keydown", onKey);
+    if (parentId) syncKind();
     document.body.append(overlay); name.focus();
   });
 }
 function folderOptions(current, {all = false, unfiledLabel = "Unfiled (no folder)", create = false, what = ""} = {}) {
   return [all ? h("option", {value: "", selected: current === "" ? true : null}, "All folders") : null,
     h("option", {value: all ? "unfiled" : "", selected: current === (all ? "unfiled" : "") ? true : null}, unfiledLabel),
-    ...FOLDERS.items.filter(f => accepts(f, what)).map(f => h("option", {value: f.id, selected: f.id === current ? true : null}, f.name)),
+    ...FOLDERS.items.filter(f => accepts(f, what)).map(f => h("option", {value: f.id, selected: f.id === current ? true : null}, f.path || f.name)),
     // Where a folder can be chosen for new work, folders of the other kind are listed too, greyed out,
     // so nobody thinks their folders are missing (bookkeeper review 2026-12-22).
     ...(create && what ? FOLDERS.items.filter(f => !accepts(f, what)).map(f => h("option", {value: "__other_" + f.id, disabled: true},
-      `${f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`)) : []),
+      `${f.path || f.name} (${what === "invoices" ? "bank statements only" : "invoices only"})`)) : []),
     create ? h("option", {value: "__new"}, "+ New folder…") : null];
 }
 // "Save to folder" on the upload pages. Invoices and statements remember their own choice.
@@ -739,16 +745,18 @@ function folderDeleteButton(fo, holds, current, pick) {
   const box = h("span", {class: "row", style: "gap:6px"});
   const done = (msg) => { if (current === fo.id) pick(""); toast(msg); route(); };
   const keep = async () => {
-    try { await api(`/web/api/folders/${fo.id}/delete`, {method: "POST", json: {delete_contents: false}}); done("Folder deleted. What was in it is now in Unfiled."); }
+    try { await api(`/web/api/folders/${fo.id}/delete`, {method: "POST", json: {delete_contents: false}});
+      done("Folder deleted. What was in it is now in Unfiled." + ((fo.children || []).length ? " The folders inside it moved up one level." : "")); }
     catch (e) { toast(e.message); } };
   const all = async () => {
-    if (!confirmBox(`Permanently delete the folder "${fo.name}" AND its ${holds(fo)}? The saved results and original files are deleted. This can't be undone.`)) return;
+    const sub = (fo.children || []).length ? ", and every folder inside it with everything in them," : "";
+    if (!confirmBox(`Permanently delete the folder "${fo.path || fo.name}" AND its ${holds(fo)}${sub}? The saved results and original files are deleted. This can't be undone.`)) return;
     try { const d = await api(`/web/api/folders/${fo.id}/delete`, {method: "POST", json: {delete_contents: true}});
       const g = d.deleted || {}; done(`Folder deleted with ${fmt(g.invoices || 0)} invoice(s)` + (stOn() ? ` and ${fmt(g.statements || 0)} statement(s).` : ".")); }
     catch (e) { toast(e.message); } };
   const closed = () => box.replaceChildren(h("button", {class: "btn danger small", onclick: open}, "Delete"));
   const open = () => box.replaceChildren(
-    h("button", {class: "btn light small", onclick: keep, title: "The folder goes; its files move to Unfiled"}, "Delete folder, keep files"),
+    h("button", {class: "btn light small", onclick: keep, title: "The folder goes; its files move to Unfiled and folders inside it move up one level"}, "Delete folder, keep files"),
     h("button", {class: "btn danger small", onclick: all, title: "The folder and every file in it are deleted"}, "Delete folder and its files"),
     h("button", {class: "btn light small", onclick: closed}, "Cancel"));
   closed();
@@ -762,7 +770,33 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
   const n = f => what === "statements" ? (f.statements || 0) : f.count;
   const unfiled = what === "statements" ? (FOLDERS.unfiled_statements || 0) : FOLDERS.unfiled;
   const noun = what === "statements" ? "statement" : "invoice";
-  const chip = (label, count, value) => h("button", {class: "btn small " + (current === value ? "primary" : "light"), onclick: () => pick(value)}, `${label} (${fmt(count)})`);
+  const chip = (label, count, value, on) => h("button", {class: "btn small " + ((on ?? current === value) ? "primary" : "light"), onclick: () => pick(value)}, `${label} (${fmt(count)})`);
+  // Folders inside folders: the main row shows main folders; an open folder shows the folders inside it.
+  const byId = id => FOLDERS.items.find(f => f.id === id);
+  const shows = f => accepts(f, what) || (f.children || []).some(id => byId(id) && shows(byId(id)));
+  const inside = fo => (fo.children || []).map(byId).filter(f => f && shows(f));
+  const below = fo => { const out = []; const todo = [...(fo.children || [])]; while (todo.length) { const i = todo.shift(); const f = byId(i); if (f && !out.includes(f)) { out.push(f); todo.push(...(f.children || [])); } } return out; };
+  const chain = fo => { const out = []; let f = fo; while (f && out.length < 10) { out.unshift(f); f = f.parent_id ? byId(f.parent_id) : null; } return out; };
+  const open = byId(current);
+  const root = open ? chain(open)[0] : null;
+  const subRow = open ? h("div", {class: "row", style: "gap:6px;flex-wrap:wrap;align-items:center"},
+    ...chain(open).flatMap((f, i, all) => [i ? h("span", {class: "muted"}, "›") : null,
+      i === all.length - 1 ? h("strong", {class: "small"}, f.name) : h("a", {href: "#", class: "small", onclick: e => { e.preventDefault(); pick(f.id); }}, f.name)]),
+    inside(open).length ? h("span", {class: "muted small"}, " · inside:") : null,
+    ...inside(open).map(f => chip("📁 " + f.name, n(f), f.id)),
+    canHoldFolders(open) ? h("button", {class: "btn light small", onclick: async () => { const f = await newFolder(what, open.id); if (f) { pick(f.id); } }}, "+ Folder inside") : null) : null;
+  const moveSel = fo => {
+    const no = new Set([fo.id, ...below(fo).map(f => f.id)]);
+    const levels = 1 + Math.max(0, ...below(fo).map(f => (f.depth || 0) - (fo.depth || 0)));
+    const sel = h("select", {"aria-label": `Put "${fo.name}" inside another folder`},
+      h("option", {value: "", selected: !fo.parent_id ? true : null}, "Main folder"),
+      ...FOLDERS.items.filter(f => !no.has(f.id) && (f.depth || 0) + 1 + levels <= maxDepth()).map(f => h("option", {value: f.id, selected: f.id === fo.parent_id ? true : null}, "Inside " + (f.path || f.name))));
+    sel.addEventListener("change", async () => {
+      try { const r = await api(`/web/api/folders/${fo.id}/move`, {method: "POST", json: {parent_id: sel.value || null}}); toast(`Moved. It is now "${r.path || r.name}".`); route(); }
+      catch (e) { toast(e.message); sel.value = fo.parent_id || ""; }
+    });
+    return sel;
+  };
   const holds = fo => [`${fmt(fo.count)} invoice${fo.count === 1 ? "" : "s"}`, stOn() ? `${fmt(fo.statements || 0)} statement${fo.statements === 1 ? "" : "s"}` : null].filter(Boolean).join(" · ");
   const kindSel = fo => {
     const sel = h("select", {"aria-label": `What "${fo.name}" is for`}, ...["both", "invoices", "statements"].map(k => h("option", {value: k, selected: (fo.kind || "both") === k ? true : null}, KIND_LABEL[k])));
@@ -774,8 +808,9 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
   };
   // Manage lists every folder, so one made for the other kind can still be renamed, changed or deleted here.
   const manage = h("div", {class: "grid hidden", style: "gap:8px"}, ...FOLDERS.items.map(fo => h("div", {class: "row", style: "justify-content:space-between;gap:8px"},
-    h("span", {}, fo.name, h("span", {class: "muted small"}, " · " + holds(fo))),
+    h("span", {style: `padding-left:${(fo.depth || 0) * 22}px`}, fo.depth ? h("span", {class: "muted"}, "↳ ") : null, fo.name, h("span", {class: "muted small"}, " · " + holds(fo))),
     h("div", {class: "row"},
+      FOLDERS.items.length > 1 ? moveSel(fo) : null,
       stOn() ? kindSel(fo) : null,
       h("button", {class: "btn light small", onclick: async () => { const name = window.prompt("New name for this folder:", fo.name); if (name == null || !name.trim() || name.trim() === fo.name) return;
         try { await api(`/web/api/folders/${fo.id}/rename`, {method: "POST", json: {name}}); toast("Folder renamed."); route(); } catch (e) { toast(e.message); } }}, "Rename"),
@@ -788,7 +823,8 @@ function foldersCard({what = "invoices", current = "", pick, exportControl = nul
     h("div", {class: "row", style: "justify-content:space-between"}, h("div", {}, h("h2", {}, "Folders"),
       h("p", {class: "muted small", style: "margin:0"}, hint)),
       h("div", {class: "row"}, FOLDERS.items.length ? toggle : null, h("button", {class: "btn light small", onclick: async () => { if (await newFolder(what)) route(); }}, "+ New folder"))),
-    h("div", {class: "bulk"}, chip("All", total, ""), ...items.map(fo => chip(fo.name, n(fo), fo.id)), chip("Unfiled", unfiled, "unfiled")),
+    h("div", {class: "bulk"}, chip("All", total, ""), ...FOLDERS.items.filter(fo => !fo.parent_id && shows(fo)).map(fo => chip(fo.name, n(fo), fo.id, !!root && root.id === fo.id)), chip("Unfiled", unfiled, "unfiled")),
+    subRow,
     exportControl && (current || what === "invoices") ? (() => { const k = !current ? total : current === "unfiled" ? unfiled : n(FOLDERS.items.find(f => f.id === current) || {count: 0, statements: 0});
       // No count here: failed uploads are in the chip's count but have nothing to export (Re-check 22).
       return k ? h("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, h("span", {class: "small"}, h("strong", {}, !current ? "All" : current === "unfiled" ? "Unfiled" : folderName(current)), !current ? ` · every ${noun} you have, in one file${what === "invoices" ? " (failed uploads are left out)" : ""}:` : ` · everything in this folder, in one file${what === "invoices" ? " (failed uploads are left out)" : ""}:`), exportControl) : null; })() : null,

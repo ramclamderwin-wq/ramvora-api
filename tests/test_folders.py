@@ -189,3 +189,88 @@ def test_an_existing_database_upgrades_and_old_invoices_are_unfiled(env):
     assert listing(c, folder="unfiled")["total"] == 1
     a = folder(c, "Smith Bakery")
     assert c.post("/web/api/invoices/move", json={"ids": [doc["id"]], "folder_id": a["id"]}).json()["moved"] == 1
+
+
+# ---- folders inside folders (owner request 2026-12-23)
+
+def sub(c, name, parent):
+    r = c.post("/web/api/folders", json={"name": name, "parent_id": parent["id"]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_folder_can_be_made_inside_a_folder(env):
+    c = register(env)
+    smith = folder(c, "Smith Bakery")
+    y25 = sub(c, "2025", smith)
+    assert (y25["parent_id"], y25["path"], y25["depth"]) == (smith["id"], "Smith Bakery / 2025", 1)
+    acme = folder(c, "Acme Plumbing")
+    sub(c, "2025", acme)                                     # same name inside another folder is fine
+    items = c.get("/web/api/folders").json()["items"]
+    assert [f["path"] for f in items] == ["Acme Plumbing", "Acme Plumbing / 2025", "Smith Bakery", "Smith Bakery / 2025"]
+    assert next(f for f in items if f["id"] == smith["id"])["children"] == [y25["id"]]
+    r = c.post("/web/api/folders", json={"name": "2025", "parent_id": smith["id"]})
+    assert r.status_code == 422 and "inside" in r.json()["error"]["message"]
+
+
+def test_invoices_go_in_a_folder_inside_a_folder(env):
+    c = register(env)
+    y25 = sub(c, "2025", folder(c, "Smith Bakery"))
+    doc = upload(c, FUEL, y25["id"])
+    assert doc["folder_name"] == "Smith Bakery / 2025"
+    assert listing(c, folder=y25["id"])["total"] == 1
+
+
+def test_folders_go_three_levels_deep(env):
+    c = register(env)
+    a = folder(c, "Smith Bakery")
+    b = sub(c, "2025", a)
+    q = sub(c, "Receipts", b)
+    r = c.post("/web/api/folders", json={"name": "Too deep", "parent_id": q["id"]})
+    assert r.status_code == 422 and "3 levels" in r.json()["error"]["message"]
+    r = c.post("/web/api/folders", json={"name": "X", "parent_id": "0" * 32})
+    assert r.status_code == 422
+
+
+def test_a_folder_can_be_moved_inside_another_and_back(env):
+    c = register(env)
+    a, b = folder(c, "Smith Bakery"), folder(c, "2025")
+    r = c.post(f"/web/api/folders/{b['id']}/move", json={"parent_id": a["id"]})
+    assert r.status_code == 200 and r.json()["path"] == "Smith Bakery / 2025"
+    r = c.post(f"/web/api/folders/{a['id']}/move", json={"parent_id": b["id"]})       # not inside itself
+    assert r.status_code == 422
+    r = c.post(f"/web/api/folders/{b['id']}/move", json={"parent_id": None})
+    assert r.status_code == 200 and r.json()["path"] == "2025" and r.json()["parent_id"] is None
+
+
+def test_deleting_a_folder_keeps_the_folders_inside_it(env):
+    c = register(env)
+    a = folder(c, "Smith Bakery")
+    b = sub(c, "2025", a)
+    doc = upload(c, FUEL, b["id"])
+    assert c.post(f"/web/api/folders/{a['id']}/delete").status_code == 200
+    items = c.get("/web/api/folders").json()["items"]
+    assert [(f["path"], f["parent_id"]) for f in items] == [("2025", None)]
+    assert c.get(f"/web/api/invoices/{doc['id']}").json()["folder_id"] == b["id"]
+
+
+def test_deleting_a_folder_and_its_files_includes_the_folders_inside(env):
+    c = register(env)
+    a = folder(c, "Smith Bakery")
+    b = sub(c, "2025", a)
+    keep = upload(c, ODD)
+    upload(c, FUEL, b["id"])
+    r = c.post(f"/web/api/folders/{a['id']}/delete", json={"delete_contents": True})
+    assert r.status_code == 200 and r.json()["deleted"] == {"invoices": 1, "statements": 0}
+    assert c.get("/web/api/folders").json()["items"] == []
+    assert [d["id"] for d in listing(c)["items"]] == [keep["id"]]
+
+
+def test_someone_elses_folder_cannot_be_used_as_a_parent(env):
+    c = register(env)
+    theirs = folder(c, "Theirs")
+    c.cookies.clear()
+    other = register(env, email="other@example.com")
+    assert other.post("/web/api/folders", json={"name": "Mine", "parent_id": theirs["id"]}).status_code == 422
+    mine = other.post("/web/api/folders", json={"name": "Mine"}).json()
+    assert other.post(f"/web/api/folders/{mine['id']}/move", json={"parent_id": theirs["id"]}).status_code == 422

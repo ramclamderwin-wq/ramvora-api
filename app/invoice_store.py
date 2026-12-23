@@ -346,6 +346,7 @@ MAX_FOLDERS = 200
 # What a folder may hold. "both" (stored as NULL) is every folder made before 2026-12-08.
 FOLDER_KINDS = ("both", "invoices", "statements")
 MAX_FOLDER_NAME = 60
+MAX_FOLDER_DEPTH = 3          # a folder, a folder inside it, and one more level
 
 
 class FolderError(ValueError):
@@ -368,7 +369,8 @@ def list_folders(account_id: int) -> list[dict[str, Any]]:
     statements ("statements") it holds, and what it may hold ("kind")."""
     now = _now().isoformat()
     with _connect() as conn:
-        rows = conn.execute("SELECT id, name_enc, created_at, kind FROM folders WHERE account_id=?", (account_id,)).fetchall()
+        rows = conn.execute("SELECT id, name_enc, created_at, kind, parent_id FROM folders WHERE account_id=?",
+                            (account_id,)).fetchall()
         counts = {r["folder_id"]: r["n"] for r in conn.execute(
             "SELECT folder_id, COUNT(*) AS n FROM invoice_documents WHERE account_id=? AND expires_at>? "
             "GROUP BY folder_id", (account_id, now))}
@@ -377,8 +379,53 @@ def list_folders(account_id: int) -> list[dict[str, Any]]:
             "GROUP BY folder_id", (account_id, now))}
     out = [{"id": r["id"], "name": (_dec(r["name_enc"]) or {}).get("name") or "Folder",
             "created_at": r["created_at"], "count": counts.get(r["id"], 0),
-            "statements": statements.get(r["id"], 0), "kind": r["kind"] or "both"} for r in rows]
-    return sorted(out, key=lambda f: f["name"].lower())
+            "statements": statements.get(r["id"], 0), "kind": r["kind"] or "both",
+            "parent_id": r["parent_id"]} for r in rows]
+    return _with_paths(out)
+
+
+def _with_paths(folders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Adds "path" ("Client A / 2025 / Receipts"), "depth" (0 = top level) and "children" (ids of the
+    folders directly inside), and orders folders as a tree: each one followed by those inside it, A to Z.
+    A parent that no longer exists makes the folder top level, so nothing is ever hidden."""
+    by_id = {f["id"]: f for f in folders}
+    for f in folders:
+        if f["parent_id"] not in by_id:
+            f["parent_id"] = None
+        f["children"] = []
+    for f in folders:
+        if f["parent_id"]:
+            by_id[f["parent_id"]]["children"].append(f["id"])
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def walk(items: list[dict[str, Any]], path: str, depth: int) -> None:
+        for f in sorted(items, key=lambda x: x["name"].lower()):
+            if f["id"] in seen:
+                continue
+            seen.add(f["id"])
+            f["path"], f["depth"] = (f"{path} / {f['name']}" if path else f["name"]), depth
+            f["children"] = sorted(f["children"], key=lambda i: by_id[i]["name"].lower())
+            out.append(f)
+            walk([by_id[i] for i in f["children"]], f["path"], depth + 1)
+
+    walk([f for f in folders if not f["parent_id"]], "", 0)
+    walk([f for f in folders if f["id"] not in seen], "", 0)   # a loop of parents can never hide a folder
+    return out
+
+
+def _descendants(account_id: int, folder_id: str) -> list[str]:
+    """Ids of every folder inside this one, at any depth (not the folder itself)."""
+    by_id = {f["id"]: f for f in list_folders(account_id)}
+    out: list[str] = []
+    todo = list((by_id.get(folder_id) or {}).get("children") or [])
+    while todo:
+        i = todo.pop(0)
+        if i in out:
+            continue
+        out.append(i)
+        todo.extend(by_id[i]["children"])
+    return out
 
 
 def folder_accepts(folder: dict[str, Any] | None, what: str) -> bool:
@@ -423,44 +470,87 @@ def get_folder(account_id: int, folder_id: str | None) -> dict[str, Any] | None:
     return next((f for f in list_folders(account_id) if f["id"] == folder_id), None)
 
 
-def _check_unique(account_id: int, name: str, except_id: str | None = None) -> None:
+def _check_unique(account_id: int, name: str, except_id: str | None = None, parent_id: str | None = None) -> None:
+    """Two folders side by side can't share a name; the same name inside different folders is fine
+    (e.g. "2025" inside each client's folder)."""
     for f in list_folders(account_id):
-        if f["id"] != except_id and f["name"].lower() == name.lower():
-            raise FolderError(f"You already have a folder called \"{f['name']}\".")
+        if f["id"] != except_id and f["parent_id"] == parent_id and f["name"].lower() == name.lower():
+            where = f" inside \"{get_folder(account_id, parent_id)['path']}\"" if parent_id else ""
+            raise FolderError(f"You already have a folder called \"{f['name']}\"{where}.")
 
 
-def create_folder(account_id: int, name: Any, kind: Any = "both") -> dict[str, Any]:
+def create_folder(account_id: int, name: Any, kind: Any = "both", parent_id: str | None = None) -> dict[str, Any]:
     _fernet()
     kind = _check_kind(kind)
     clean = _clean_folder_name(name)
+    parent_id = parent_id or None
+    if parent_id is not None:
+        parent = get_folder(account_id, parent_id)
+        if not parent:
+            raise FolderError("The folder to put it in was not found. It may have been deleted.")
+        if parent["depth"] + 1 >= MAX_FOLDER_DEPTH:
+            raise FolderError(f"Folders can go {MAX_FOLDER_DEPTH} levels deep. \"{parent['path']}\" is already at the "
+                              "last level.")
     if len(list_folders(account_id)) >= MAX_FOLDERS:
         raise FolderError(f"You can have up to {MAX_FOLDERS} folders.")
-    _check_unique(account_id, clean)
+    _check_unique(account_id, clean, parent_id=parent_id)
     folder_id = uuid.uuid4().hex
     now = _now().isoformat()
     with _connect() as conn:
-        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at, kind) VALUES (?,?,?,?,?)",
-                     (folder_id, account_id, _enc({"name": clean}), now, None if kind == "both" else kind))
-    return {"id": folder_id, "name": clean, "created_at": now, "count": 0, "statements": 0, "kind": kind}
+        conn.execute("INSERT INTO folders(id, account_id, name_enc, created_at, kind, parent_id) VALUES (?,?,?,?,?,?)",
+                     (folder_id, account_id, _enc({"name": clean}), now, None if kind == "both" else kind, parent_id))
+    return get_folder(account_id, folder_id) or {"id": folder_id, "name": clean, "created_at": now, "count": 0,
+                                                 "statements": 0, "kind": kind, "parent_id": parent_id}
 
 
 def rename_folder(account_id: int, folder_id: str, name: Any) -> dict[str, Any] | None:
     clean = _clean_folder_name(name)
-    if not get_folder(account_id, folder_id):
+    folder = get_folder(account_id, folder_id)
+    if not folder:
         return None
-    _check_unique(account_id, clean, except_id=folder_id)
+    _check_unique(account_id, clean, except_id=folder_id, parent_id=folder["parent_id"])
     with _connect() as conn:
         conn.execute("UPDATE folders SET name_enc=? WHERE id=? AND account_id=?",
                      (_enc({"name": clean}), folder_id, account_id))
     return get_folder(account_id, folder_id)
 
 
+def move_folder(account_id: int, folder_id: str, parent_id: str | None) -> dict[str, Any] | None:
+    """Put a folder (with everything inside it) inside another folder, or back at the top level (None)."""
+    folder = get_folder(account_id, folder_id)
+    if not folder:
+        return None
+    parent_id = parent_id or None
+    if parent_id == folder["parent_id"]:
+        return folder
+    inside = _descendants(account_id, folder_id)
+    if parent_id is not None:
+        parent = get_folder(account_id, parent_id)
+        if not parent:
+            raise FolderError("The folder to put it in was not found. It may have been deleted.")
+        if parent_id == folder_id or parent_id in inside:
+            raise FolderError(f"\"{folder['name']}\" can't go inside itself or a folder inside it.")
+        by_id = {f["id"]: f for f in list_folders(account_id)}
+        levels = 1 + max([by_id[i]["depth"] - folder["depth"] for i in inside] or [0])
+        if parent["depth"] + 1 + levels > MAX_FOLDER_DEPTH:
+            raise FolderError(f"Folders can go {MAX_FOLDER_DEPTH} levels deep, so \"{folder['name']}\" "
+                              f"can't go inside \"{parent['path']}\".")
+    _check_unique(account_id, folder["name"], except_id=folder_id, parent_id=parent_id)
+    with _connect() as conn:
+        conn.execute("UPDATE folders SET parent_id=? WHERE id=? AND account_id=?", (parent_id, folder_id, account_id))
+    return get_folder(account_id, folder_id)
+
+
 def delete_folder(account_id: int, folder_id: str) -> int | None:
-    """Remove the folder; its invoices move to Unfiled (never deleted). Returns how many moved."""
-    if not get_folder(account_id, folder_id):
+    """Remove the folder; its invoices move to Unfiled (never deleted). Folders inside it are kept and
+    move up one level. Returns how many invoices moved."""
+    folder = get_folder(account_id, folder_id)
+    if not folder:
         return None
     from app.categories import forget_folder
     with _connect() as conn:
+        conn.execute("UPDATE folders SET parent_id=? WHERE account_id=? AND parent_id=?",
+                     (folder["parent_id"], account_id, folder_id))
         moved = conn.execute("UPDATE invoice_documents SET folder_id=NULL WHERE account_id=? AND folder_id=?",
                              (account_id, folder_id)).rowcount
         # Saved bank statements in the folder are kept too.
@@ -472,19 +562,22 @@ def delete_folder(account_id: int, folder_id: str) -> int | None:
 
 
 def delete_folder_and_contents(account_id: int, folder_id: str) -> dict[str, int] | None:
-    """Remove the folder AND permanently delete every saved invoice and bank statement in it
-    (with their stored original files). Returns how many of each were deleted."""
+    """Remove the folder AND the folders inside it, and permanently delete every saved invoice and bank
+    statement in all of them (with their stored original files). Returns how many of each were deleted."""
     if not get_folder(account_id, folder_id):
         return None
     from app import statement_store
+    folders = [folder_id, *_descendants(account_id, folder_id)]
+    marks = ",".join("?" for _ in folders)
     with _connect() as conn:
         doc_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM invoice_documents WHERE account_id=? AND folder_id=?", (account_id, folder_id))]
+            f"SELECT id FROM invoice_documents WHERE account_id=? AND folder_id IN ({marks})", (account_id, *folders))]
         st_ids = [r["id"] for r in conn.execute(
-            "SELECT id FROM bank_statements WHERE account_id=? AND folder_id=?", (account_id, folder_id))]
+            f"SELECT id FROM bank_statements WHERE account_id=? AND folder_id IN ({marks})", (account_id, *folders))]
     invoices = sum(delete_documents(account_id, doc_ids[i:i + MAX_LIST]) for i in range(0, len(doc_ids), MAX_LIST))
     statements = sum(statement_store.delete(account_id, st_ids[i:i + 200]) for i in range(0, len(st_ids), 200))
-    delete_folder(account_id, folder_id)
+    for fid in reversed(folders):          # deepest first, so nothing is moved up on the way
+        delete_folder(account_id, fid)
     return {"invoices": invoices, "statements": statements}
 
 
@@ -515,7 +608,7 @@ def move_documents(account_id: int, ids: Iterable[str], folder_id: str | None) -
 
 def _with_folder_names(account_id: int, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if any(d.get("folder_id") for d in docs):
-        names = {f["id"]: f["name"] for f in list_folders(account_id)}
+        names = {f["id"]: f["path"] for f in list_folders(account_id)}
     else:
         names = {}
     for d in docs:
