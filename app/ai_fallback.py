@@ -201,6 +201,7 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
     exact = trusted and _adds_up_exactly(ai_lines, ai_fields)
     changed: list[str] = []
     review = set(result.get("fields_needing_review") or [])
+    doubted = set(review)        # fields the free reader itself was unsure of
     if trusted:
         for i in ai_lines:
             i["fields_needing_review"] = [f for f in (i.get("fields_needing_review") or []) if f not in _NOT_PRINTED_ON_RECEIPTS]
@@ -236,8 +237,15 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
                       "Check them against the invoice.")
     for name in TEXTS + (() if trusted else AMOUNTS):
         new, old = ai_fields.get(name), fields.get(name)
-        if new in (None, "") or old not in (None, ""):
-            continue                     # only fill what the free reader could not find
+        if new in (None, ""):
+            continue
+        if old not in (None, ""):
+            # A value the free reader found is kept, unless it doubted it itself and Claude read
+            # something else with confidence (owner's Marshalls photo, 2026-12-23: supplier
+            # "BSITE FOR CO" from "SEE WEBSITE FOR COMPLETE RULES" was kept over Claude's "Marshalls").
+            if name in AMOUNTS or name not in doubted or name in unsure or _same(name, new, old):
+                continue
+            _warn(result, f"The {LABELS[name]} was first read as {old}; the AI reader read {new}.")
         fields[name] = new
         changed.append(LABELS[name])
         if name in unsure or not trusted:

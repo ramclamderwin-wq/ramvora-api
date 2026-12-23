@@ -264,3 +264,23 @@ def test_a_total_smaller_than_an_item_is_sent_to_the_ai():
           "line_items": [{"description": "Bottle Deposit", "line_total": "0.10"},
                          {"description": "Oranges", "line_total": "5.99"}]}
     assert ai_fallback.problems(ok) == []
+
+
+def test_a_doubted_supplier_is_replaced_by_the_ai_reading():
+    # Owner's receipt photo (made-up copy here), 2026-12-23: the free reader took "BSITE FOR CO" from
+    # "SEE WEBSITE FOR COMPLETE RULES" and flagged it; Claude read the store name.
+    ai = {**GOOD, "seller": {"name": "Corner Outlet", "address": None, "tax_id": None}}
+    result = {"fields": {"supplier_name": "BSITE FOR CO", "subtotal": "100.00", "tax": "8.25", "total": "108.25"},
+              "line_items": [], "line_item_issues": [], "fields_needing_review": ["line_items", "supplier_name"],
+              "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
+    assert result["fields"]["supplier_name"] == "Corner Outlet"
+    assert any("first read as BSITE FOR CO" in w for w in result["warnings"])
+
+
+def test_a_supplier_the_free_reader_was_sure_of_is_kept():
+    ai = {**GOOD, "seller": {"name": "Corner Outlet", "address": None, "tax_id": None}}
+    result = {"fields": {"supplier_name": "Acme", "subtotal": "100.00", "tax": "8.25", "total": "108.25"},
+              "line_items": [], "line_item_issues": [], "fields_needing_review": ["line_items"], "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
+    assert result["fields"]["supplier_name"] == "Acme"
