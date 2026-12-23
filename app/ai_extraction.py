@@ -51,14 +51,14 @@ AI_SCHEMA = {
         "seller": _PARTY, "buyer": _PARTY,
         "invoice_number": _S, "invoice_date": _S, "currency": _S, "incoterm": _S, "incoterm_place": _S,
         "country_of_origin": _S, "subtotal": _S, "discount": _S, "freight": _S, "insurance": _S,
-        "tax": _S, "total": _S,
+        "tax": _S, "tip": _S, "total": _S,
         "line_items": {"type": "array", "items": {
             "type": "object", "properties": {k: _S for k in _LINE_FIELDS},
             "required": list(_LINE_FIELDS), "additionalProperties": False}},
         "unreadable_or_uncertain": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["seller", "buyer", "invoice_number", "invoice_date", "currency", "incoterm", "incoterm_place",
-                 "country_of_origin", "subtotal", "discount", "freight", "insurance", "tax", "total",
+                 "country_of_origin", "subtotal", "discount", "freight", "insurance", "tax", "tip", "total",
                  "line_items", "unreadable_or_uncertain"],
     "additionalProperties": False,
 }
@@ -70,6 +70,9 @@ Rules:
 - country_of_origin only when explicitly printed (header or line).
 - Amounts: plain decimals with a dot separator and no thousands separators or currency symbols, e.g. "1625.00".
   Negative amounts (credits) with a leading minus.
+- tip: a tip or gratuity amount written or printed on the receipt (not a "suggested tip" line).
+- total: the final amount paid. On a receipt with a tip, that is the amount after the tip
+  (e.g. Amount 76.01 + Tip 13.68 = Total 89.69), not the amount before it.
 - quantity: the printed number only, e.g. "50" or "2.5"; unit_of_measure separately, e.g. "pcs", "kg".
 - invoice_date: ISO YYYY-MM-DD only when day and month are unambiguous; otherwise "" and add
   "invoice_date" to unreadable_or_uncertain.

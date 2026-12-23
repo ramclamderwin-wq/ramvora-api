@@ -132,7 +132,8 @@ def _to_web(ai: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], s
     fields = {"supplier_name": seller.get("name") if isinstance(seller, dict) else None,
               "invoice_number": ai.get("invoice_number"), "invoice_date": ai.get("invoice_date"),
               "currency": ai.get("currency"), "subtotal": ai.get("subtotal"), "tax": ai.get("tax"),
-              "discount": ai.get("discount"), "shipping": ai.get("freight"), "total": ai.get("total")}
+              "discount": ai.get("discount"), "shipping": ai.get("freight"), "tip": ai.get("tip"),
+              "total": ai.get("total")}
     unsure = {_AI_NAMES.get(n, n) for n in (ai.get("fields_needing_review") or [])}
     return fields, [dict(i) for i in (ai.get("line_items") or [])], unsure
 
@@ -190,6 +191,8 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
             review.add(name)
         else:
             review.discard(name)
+    if _take_tip_total(fields, ai_fields, review, result):
+        changed.append("tip and total")
     if not changed:
         return False
     result["fields_needing_review"] = sorted(review)
@@ -200,6 +203,35 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
     meta = result.setdefault("extraction_metadata", {})
     meta["method"] = str(meta.get("method") or "rule_based_text_extraction") + "+ai_reader"
     meta["ai_reader"] = {"model": model, "reason": reasons, "line_items_checked": trusted}
+    return True
+
+
+def _take_tip_total(fields: dict[str, Any], ai: dict[str, Any], review: set[str], result: dict[str, Any]) -> bool:
+    """Use Claude's tip and total when they add up exactly with the subtotal and tax on the result.
+
+    A restaurant receipt prints Amount (food + tax), Tip and Total; the free reader can take the
+    amount before the tip as the total. Only changed when subtotal + tax + tip (+ shipping -
+    discount) equals Claude's total to the cent and the subtotal and tax agree with the result.
+    """
+    tip, total = _dec(ai.get("tip")), _dec(ai.get("total"))
+    sub, tax = _dec(fields.get("subtotal")), _dec(fields.get("tax"))
+    if tip is None or tip <= 0 or total is None or sub is None:
+        return False
+    if _dec(ai.get("subtotal")) not in (None, sub) or _dec(ai.get("tax")) not in (None, tax):
+        return False
+    ship = _dec(fields.get("shipping")) or Decimal(0)
+    disc = abs(_dec(fields.get("discount")) or Decimal(0))
+    if abs(sub + (tax or Decimal(0)) + ship - disc + tip - total) > Decimal("0.01"):
+        return False
+    old = fields.get("total")
+    if _dec(fields.get("tip")) == tip and _dec(old) == total:
+        return False
+    fields["tip"], fields["total"] = f"{tip:.2f}", f"{total:.2f}"
+    review.discard("total")
+    review.discard("tip")
+    if old not in (None, "") and _dec(old) != total:
+        _warn(result, f"The total was first read as {old}, the amount before the tip. The AI reader found a "
+                      f"tip of {tip:.2f}, and subtotal + tax + tip = {total:.2f}, so the total is {total:.2f}.")
     return True
 
 

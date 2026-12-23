@@ -185,3 +185,37 @@ def test_every_ai_call_is_logged_at_warning_level():
     from app import ai_fallback
     src = inspect.getsource(ai_fallback.improve)
     assert 'logger.warning("ai_reader called ok=%s' in src
+
+
+RESTAURANT = {**GOOD, "seller": {"name": "Harbor Grill", "address": None, "tax_id": None}, "invoice_number": None,
+              "invoice_date": "2025-02-16", "subtotal": "71.04", "tax": "4.97", "tip": "13.68", "total": "89.69",
+              "line_items": [line("Burger", "2", None, "37.46"), line("Shrimp Basket", "2", None, "28.96"),
+                             line("Key Lime Pie", "1", None, "4.62")]}
+
+
+def _restaurant_result(total="76.01"):
+    return {"fields": {"supplier_name": None, "subtotal": None, "tax": None, "total": total},
+            "line_items": [], "line_item_issues": [], "fields_needing_review": ["total"], "warnings": []}
+
+
+def test_a_restaurant_total_includes_the_tip():
+    # Live 2026-12-23 (made-up photo): Amount 76.01 + Tip 13.68 = Total 89.69 was kept as 76.01.
+    result = _restaurant_result()
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(RESTAURANT))
+    f = result["fields"]
+    assert (f["subtotal"], f["tax"], f["tip"], f["total"]) == ("71.04", "4.97", "13.68", "89.69")
+    assert "total" not in result["fields_needing_review"]
+    assert any("first read as 76.01" in w and "tip of 13.68" in w for w in result["warnings"])
+
+
+def test_a_tip_that_does_not_add_up_does_not_change_the_total():
+    result = _restaurant_result()
+    ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake({**RESTAURANT, "tip": "12.00"}))
+    assert result["fields"]["total"] == "76.01" and "tip" not in result["fields"]
+    assert "total" in result["fields_needing_review"]
+
+
+def test_the_ai_form_asks_for_the_tip():
+    from app.ai_extraction import AI_INSTRUCTIONS, AI_SCHEMA
+    assert "tip" in AI_SCHEMA["properties"] and "tip" in AI_SCHEMA["required"]
+    assert "after the tip" in AI_INSTRUCTIONS
