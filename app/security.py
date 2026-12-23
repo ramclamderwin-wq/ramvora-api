@@ -333,7 +333,7 @@ def _validate_scopes(scopes: list[str] | None) -> str | None:
 
 def create_api_key(label: str, monthly_limit: int | None = None,
                    scopes: list[str] | None = None) -> tuple[str, dict[str, Any]]:
-    raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
+    raw_key = _key_prefix() + secrets.token_urlsafe(32)
     limit = monthly_limit or DEFAULT_MONTHLY_LIMIT
     if limit < 1:
         raise ValueError("monthly_limit must be positive")
@@ -406,7 +406,7 @@ def provision_checkout_key(
                        WHERE customer_id=? AND outcome LIKE 'pending_hold:%'""",
                     (customer_id,),
                 )
-        raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
+        raw_key = _key_prefix() + secrets.token_urlsafe(32)
         encrypted = fernet.encrypt(raw_key.encode("utf-8")).decode("ascii")
         cursor = conn.execute(
             """INSERT INTO api_keys(label,key_hash,monthly_limit,active,created_at,plan,
@@ -500,6 +500,11 @@ def get_key_record(api_key: str) -> dict[str, Any] | None:
                FROM api_keys WHERE key_hash=?""",
             (hash_key(api_key),)).fetchone()
     return dict(row) if row else None
+
+
+def _key_prefix() -> str:
+    """RAMVORA API keys say test or live after the Stripe key in use (secret sk_ or restricted rk_)."""
+    return "iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith(("sk_test_", "rk_test_")) else "iia_live_"
 
 
 def _usage_window(conn: sqlite3.Connection, key_id: int, now: datetime) -> tuple[str, str]:
@@ -1082,7 +1087,7 @@ def prepare_recovery_key(email: str, code: str, customer_id: str, key_id: int) -
         if not hmac.compare_digest(row["code_hash"], supplied_hash):
             conn.execute("UPDATE api_key_recovery_codes SET attempts=attempts+1 WHERE id=?", (row["id"],))
             return None
-        raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
+        raw_key = _key_prefix() + secrets.token_urlsafe(32)
         encrypted = fernet.encrypt(raw_key.encode("utf-8")).decode("ascii")
         cursor = conn.execute(
             "UPDATE api_keys SET key_hash=?, key_hint=? WHERE id=? AND active=1",
@@ -1226,7 +1231,7 @@ def api_key_hint(account_id: int) -> str | None:
 
 def rotate_api_key(key_id: int) -> str:
     """Rotate a key in place so quota history and subscription linkage are preserved."""
-    raw_key = ("iia_test_" if os.getenv("STRIPE_SECRET_KEY", "").startswith("sk_test_") else "iia_live_") + secrets.token_urlsafe(32)
+    raw_key = _key_prefix() + secrets.token_urlsafe(32)
     with _connect() as conn:
         cursor = conn.execute("UPDATE api_keys SET key_hash=?, key_issued=1, key_hint=? WHERE id=? AND active=1",
                               (hash_key(raw_key), key_hint(raw_key), key_id))

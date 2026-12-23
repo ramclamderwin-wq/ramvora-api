@@ -43,3 +43,13 @@ def test_upgrade_rule_is_written_down():
     from fastapi.testclient import TestClient
     from app.main import app
     assert "Upgrading between paid plans keeps the pages already used this period counted" in TestClient(app).get("/pricing").text
+
+
+def test_restricted_stripe_keys_are_accepted(monkeypatch):
+    # Go-live handoff 2: the live key is a restricted key (rk_live_...). Nothing may require sk_.
+    from app import security
+    from app.owner import payments_mode
+    for key, mode, prefix in (("rk_live_x", "live", "iia_live_"), ("rk_test_x", "test", "iia_test_"),
+                              ("sk_live_x", "live", "iia_live_"), ("sk_test_x", "test", "iia_test_")):
+        monkeypatch.setenv("STRIPE_SECRET_KEY", key)
+        assert (payments_mode(), security._key_prefix()) == (mode, prefix)
