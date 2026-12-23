@@ -65,7 +65,9 @@ def test_website_upload_without_a_choice_is_exactly_as_before(env):
     empty = c.post("/web/api/invoices", files={"file": ("a.pdf", pdf_bytes(DOLLAR_ONLY), "application/pdf")},
                    data={"currency": ""}).json()
     assert plain["result"] == empty["result"]
-    assert "currency" in plain["result"]["fields_needing_review"]       # the reader's own doubt is kept
+    # A plain '$' counts as US dollars without a flag (owner's decision 2026-12-23).
+    assert plain["result"]["fields"]["currency"] == "USD"
+    assert "currency" not in plain["result"]["fields_needing_review"]
 
 
 def test_website_upload_with_a_chosen_currency(env):

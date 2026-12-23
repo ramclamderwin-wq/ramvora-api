@@ -1180,10 +1180,10 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                     dollar_default = "NAD"      # a '$' on a Namibian invoice is the Namibian dollar
                 if dollar_default:
                     currency = dollar_default
-                    # A US address (state code + ZIP) or "USA" makes a bare '$' US dollars
-                    # (item 4d, over-flagging): read as USD without a review flag.
-                    currency_inferred = not (dollar_default == "USD" and _US_ADDRESS.search(text)
-                                             and not _OTHER_DOLLAR_COUNTRY.search(text))
+                    # Owner's decision (2026-12-23): a plain '$' counts as US dollars, without a
+                    # review flag. It stays flagged only when the page shows another dollar
+                    # country (a Canadian postcode, "Australia", ...) or another default is set.
+                    currency_inferred = not (dollar_default == "USD" and not _OTHER_DOLLAR_COUNTRY.search(text))
 
     # The currency of the amount actually used as the total wins (dual-currency invoices:
     # "TOTAL USD US$ 179.62" ... "TOTAL INVOICE AMOUNT PAYABLE ZAR R 3 314,20").

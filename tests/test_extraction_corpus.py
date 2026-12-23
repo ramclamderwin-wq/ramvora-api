@@ -97,13 +97,13 @@ def test_unambiguous_numeric_date_is_not_flagged():
     assert "invoice_date" not in result["fields_needing_review"]
 
 
-def test_bare_dollar_sign_is_usd_but_always_flagged(monkeypatch):
-    """US-market default: '$' reads as USD, but it is an inference and is always flagged."""
+def test_bare_dollar_sign_is_usd_without_a_flag(monkeypatch):
+    """Owner's decision (2026-12-23): a plain '$' counts as US dollars and is not flagged."""
     text = "Delta Ltd\nInvoice No: X-1\nDate: 2026-01-01\nTotal: $20.00"
     result = extract_invoice_fields(text)
     assert result["fields"]["currency"] == "USD"
-    assert "currency" in result["fields_needing_review"]
-    assert any("inferred from a '$' sign" in w for w in result["warnings"])
+    assert "currency" not in result["fields_needing_review"]
+    assert not any("inferred from a '$' sign" in w for w in result["warnings"])
     monkeypatch.setenv("DOLLAR_SIGN_CURRENCY", "")
     result = extract_invoice_fields(text)
     assert result["fields"]["currency"] is None and "currency" in result["fields_needing_review"]

@@ -76,10 +76,15 @@ def test_dollar_sign_with_a_us_address_is_usd_without_a_flag():
     assert not any("inferred from a '$' sign" in w for w in r["warnings"])
 
 
-@pytest.mark.parametrize("addr", ["200 King St W, Toronto, ON M5V 3L9", "1 George St, Sydney NSW 2000", "No address line"])
-def test_dollar_sign_without_us_evidence_is_still_flagged(addr):
+@pytest.mark.parametrize("addr", ["200 King St W, Toronto, ON M5V 3L9", "1 George St, Sydney, Australia 2000"])
+def test_dollar_sign_from_another_dollar_country_is_still_flagged(addr):
     r = x(us(addr, "Subtotal $100.00", "Tax $13.00", "Total $113.00"))
     assert "currency" in r["fields_needing_review"]
+
+
+def test_dollar_sign_with_no_address_is_usd_without_a_flag():
+    r = x(us("No address line", "Subtotal $100.00", "Tax $13.00", "Total $113.00"))
+    assert r["fields"]["currency"] == "USD" and "currency" not in r["fields_needing_review"]
 
 
 def test_clear_credit_note_is_labelled_but_not_forced_into_review():

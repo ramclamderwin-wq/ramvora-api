@@ -76,8 +76,9 @@ Rules:
 - quantity: the printed number only, e.g. "50" or "2.5"; unit_of_measure separately, e.g. "pcs", "kg".
 - invoice_date: ISO YYYY-MM-DD only when day and month are unambiguous; otherwise "" and add
   "invoice_date" to unreadable_or_uncertain.
-- currency: ISO 4217 code only if printed or unambiguous from a symbol (e.g. "€" is EUR); a bare "$" alone is
-  ambiguous: use "" and list "currency" as uncertain.
+- currency: ISO 4217 code if printed or clear from a symbol (e.g. "€" is EUR). A bare "$" is "USD" unless the
+  document shows another dollar country (e.g. a Canadian or Australian address); then use "" and list
+  "currency" as uncertain.
 - List one line item per invoice row in printed order. Do not merge or split rows.
 - Put any field you could not read confidently in unreadable_or_uncertain (e.g. "line_items[3].quantity")."""
 
