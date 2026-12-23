@@ -670,7 +670,8 @@ def pricing():
 <p class="lead">{allowance_rules()}</p></div></section>
 <main><div class="inner">{blocks}
 <div class="card"><h2>How billing works</h2><ul class="ticks">
-<li>Monthly plans, billed by Stripe. Cancel any time from the billing portal.</li>
+<li>Monthly plans, billed by Stripe. Cancel any time from the billing portal: your plan stays until the end of the month you&rsquo;ve paid for.</li>
+<li>Moving from Free to a paid plan starts a new monthly period on the day you pay, with the full allowance. Upgrading between paid plans keeps the pages already used this period counted; Stripe charges only the price difference.</li>
 <li>{allowance_rules()}</li>
 <li>Every page of a PDF counts once, and a photo counts as one page. Pages that can&rsquo;t be read are not counted.</li>
 {'<li>Example: a 12-page bank statement and 40 one-page invoices use 52 pages.</li>' if statements_on() else '<li>Example: 40 one-page invoices and one 12-page invoice use 52 pages.</li>'}
@@ -792,7 +793,7 @@ def dashboard():
 _LEGAL = Path(__file__).parent / "content" / "legal"
 LEGAL_UPDATED = "December 15, 2026"
 # Terms 4.3 (allowance resets) corrected 2026-12-21 with the owner's approval: paid plans reset on the billing date.
-LEGAL_UPDATED_BY_NAME = {"terms": "December 21, 2026"}
+LEGAL_UPDATED_BY_NAME = {"terms": "December 23, 2026"}
 
 
 def _subprocessors_md() -> str:

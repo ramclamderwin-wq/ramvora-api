@@ -51,7 +51,7 @@ Questions: [{{EMAIL}}](mailto:{{EMAIL}}).
 
 4.5 **Failed payments.** If a renewal payment fails, your access continues for 72 hours while the payment is retried, and is then paused until payment succeeds.
 
-4.6 **Changing plans.** You can upgrade or downgrade from your account. Upgrades take effect straight away and Stripe charges the prorated difference. Downgrades take effect at the end of the period you have already paid for.
+4.6 **Changing plans.** You can upgrade or downgrade from your account. Moving from the Free plan to a paid plan starts a new monthly period on the day you pay, with that plan's full allowance; pages used on the Free plan before then do not count against it. Upgrades between paid plans take effect straight away, Stripe charges the prorated difference, and pages already used in the current period stay counted. Downgrades take effect at the end of the period you have already paid for.
 
 4.7 **Price changes.** We will give you at least 30 days' notice by email before a price change affects your plan. You can cancel before it takes effect.
 

@@ -95,7 +95,7 @@ def test_terms_say_paid_plans_reset_on_the_billing_date(client):
            "On a paid plan, it resets each month on your subscription's billing date." in terms or \
            "On a paid plan, it resets each month on your subscription&rsquo;s billing date." in terms
     assert "Allowances reset at the start of each calendar month" not in terms
-    assert "December 21, 2026" in terms
+    assert "December 23, 2026" in terms
     assert "December 15, 2026" in html(client, "/legal/privacy")   # privacy did not change
 
 

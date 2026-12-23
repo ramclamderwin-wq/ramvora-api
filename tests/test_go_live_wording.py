@@ -34,3 +34,12 @@ def test_billing_page_says_test_mode(env, monkeypatch):
     assert c.get("/web/api/me").json()["payments_mode"] == "test"
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_dummy")
     assert c.get("/web/api/me").json()["payments_mode"] == "live"
+
+
+def test_upgrade_rule_is_written_down():
+    terms = Path("app/content/legal/terms.md").read_text(encoding="utf-8")
+    assert "Moving from the Free plan to a paid plan starts a new monthly period on the day you pay" in terms
+    assert "pages already used in the current period stay counted" in terms
+    from fastapi.testclient import TestClient
+    from app.main import app
+    assert "Upgrading between paid plans keeps the pages already used this period counted" in TestClient(app).get("/pricing").text
