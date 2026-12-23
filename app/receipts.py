@@ -99,6 +99,10 @@ _PAID_LINE = re.compile(r"\b(?:received|tch\s*fleet|payments?\s+received|amount|
 _TOTAL_LINE = re.compile(_MARGIN + r"(?:[a-z]?ota[l\]|1]|total|balance(?:\s+due)?)(?![a-z])", re.I)
 # "Total Savings: -$1.59", "Your Total Savings $1.59": money saved, never the total (Whole Foods).
 _SAVINGS_LINE = re.compile(r"sav\s*ings?\b|you\s+saved", re.I)
+# "Total Bottle Deposit $0.10", "Total Discount", "Total Coupons", "Total Items 11": a total of one part
+# of the receipt, never the amount paid (Trader Joe's photo, 2026-12-23).
+_PART_TOTAL_LINE = re.compile(r"total\s+(?:bottle\s+|can\s+|crv\s+)?deposits?\b|\bbottle\s+deposit|"
+                              r"total\s+(?:discounts?|coupons?|items?|qty|quantity|crv)\b", re.I)
 # "Net Sales: $17.33" then "Bag Fee: $0.10EA $0.10": the sale after savings, before fees and tax.
 _NET_SALES_LINE = re.compile(r"\bnet\s*sales?\b", re.I)
 _FEE_LINE = re.compile(r"\bbag\s*fee\b", re.I)
@@ -329,7 +333,7 @@ def _one_digit_misread(a: Decimal, b: Decimal) -> bool:
 
 def _only_on_savings_lines(lines: list[str], value: Decimal) -> bool:
     found = [ln for ln in lines if value in _amounts(ln)]
-    return bool(found) and all(_SAVINGS_LINE.search(ln) for ln in found)
+    return bool(found) and all(_SAVINGS_LINE.search(ln) or _PART_TOTAL_LINE.search(ln) for ln in found)
 
 
 def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str | None) -> tuple[str | None, str | None, str | None]:
@@ -356,6 +360,7 @@ def _total(lines: list[str], total: str | None, subtotal: str | None, tax: str |
     items_total = items + tax_value if items is not None else None
     loose = [a for ln in lines if (_TOTAL_LINE.search(ln) or _ORDER_TOTAL_LINE.search(ln))
              and not _TAX_LINE.search(ln) and not _TIP_LINE.search(ln) and not _SAVINGS_LINE.search(ln)
+             and not _PART_TOTAL_LINE.search(ln)
              for a in _amounts(ln)[-1:]]
     if total and _only_on_savings_lines(lines, Decimal(total)):
         total = None      # "Your Total Savings $1.59" taken for the total

@@ -219,3 +219,16 @@ def test_the_ai_form_asks_for_the_tip():
     from app.ai_extraction import AI_INSTRUCTIONS, AI_SCHEMA
     assert "tip" in AI_SCHEMA["properties"] and "tip" in AI_SCHEMA["required"]
     assert "after the tip" in AI_INSTRUCTIONS
+
+
+def test_a_total_smaller_than_an_item_is_sent_to_the_ai():
+    # Live 2026-12-23: "Total Bottle Deposit $0.10" taken as the total; two $0.05 deposit lines "added up".
+    # Items match the subtotal, so they "add up", but the total is smaller than one item.
+    result = {"fields": {"supplier_name": "Corner Market", "subtotal": "6.09", "total": "0.10"},
+              "line_items": [{"description": "Bottle Deposit", "line_total": "0.10"},
+                             {"description": "Oranges", "line_total": "5.99"}]}
+    assert "the total is smaller than one of the line items" in ai_fallback.problems(result)
+    ok = {"fields": {"supplier_name": "Corner Market", "total": "6.09"},
+          "line_items": [{"description": "Bottle Deposit", "line_total": "0.10"},
+                         {"description": "Oranges", "line_total": "5.99"}]}
+    assert ai_fallback.problems(ok) == []

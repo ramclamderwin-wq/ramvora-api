@@ -190,7 +190,9 @@ def _label_amount(text: str, labels: str, *, allow_next_line: bool = True) -> st
 # Used only when the strict labels above found nothing; results are flagged.
 _LOOSE_SUBTOTAL = re.compile(r"^\W{0,3}sub\s*[-\[(]?\s*(?:t\w{0,5}|\[\w{1,3})\b", re.I)
 _LOOSE_TOTAL = re.compile(r"^\W{0,3}(?:grand\s+)?(?:[t7][o0]ta[l1i!|]|[o0]tal)(?=\W|\s|$)", re.I)
-_NOT_A_MONEY_TOTAL = re.compile(r"\b(?:items?|qty|quantity|pcs|disc\w*|tax|vat|weight|count|tms|itens)\b", re.I)
+# "Total Bottle Deposit $0.10", "Total Coupons", "Total Savings": part of the receipt, not the amount paid.
+_NOT_A_MONEY_TOTAL = re.compile(r"\b(?:items?|qty|quantity|pcs|disc\w*|tax|vat|weight|count|tms|itens|deposits?|"
+                                r"coupons?|savings?|crv)\b", re.I)
 
 
 def _loose_amount(text: str, label: re.Pattern, *, skip: re.Pattern | None = None,
@@ -1098,7 +1100,8 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         r"(?:total\s+(?:invoice\s+)?amount\s+payable|(?:total\s+)?amount\s+payable|total\s+payable|"
         r"grand\s+total|invoice\s+total|total\s+(?:amount\s+)?due|amount\s+due|total\s+a\s+pagar|importe\s+total|"
         r"total\s+(?:credit|refund)|gesamtbetrag|rechnungsbetrag|total\s+ttc|net\s+[àa]\s+payer)",
-    ) or _label_amount(text, r"(?:total)") or _label_amount(segment_text, r"(?:total)") or _label_amount(text, r"(?:balance\s+due)")
+    ) or _label_amount(text, r"(?:total)") or _label_amount(segment_text, r"(?:total)") \
+        or _label_amount(text, r"(?:balance\s+due|balance\s+to\s+pay|total\s+purchase)")   # till receipts
     # Summary tables often print net, tax and gross on one "Total" line
     # ("Total $ 889,20 $ 88,92 $ 978,12"). Only when the last three amounts add up
     # (net + tax = gross) is that line read as subtotal, tax and total.

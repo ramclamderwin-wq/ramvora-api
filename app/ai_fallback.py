@@ -107,6 +107,12 @@ def _lines_add_up(items: list[dict[str, Any]], fields: dict[str, Any]) -> bool:
     return any(target is not None and abs(lines - target) <= tolerance for target in targets)
 
 
+def _total_below_an_item(items: list[dict[str, Any]], fields: dict[str, Any]) -> bool:
+    total = _dec(fields.get("total"))
+    biggest = max((_dec(i.get("line_total")) or Decimal(0) for i in items), default=Decimal(0))
+    return total is not None and total >= 0 and biggest > total
+
+
 def problems(result: dict[str, Any]) -> list[str]:
     """Why the free reader's result does not hold together (empty list: it does)."""
     fields = result.get("fields") or {}
@@ -116,6 +122,10 @@ def problems(result: dict[str, Any]) -> list[str]:
         reasons.append("no line items were found")
     elif not _lines_add_up(items, fields):
         reasons.append("the line items did not add up to the invoice totals")
+    elif _total_below_an_item(items, fields):
+        # "Total Bottle Deposit $0.10" read as the total, with the two $0.05 deposit lines "adding up":
+        # a total smaller than one item bought can't be right.
+        reasons.append("the total is smaller than one of the line items")
     elif os.getenv("RAMVORA_AI_RECHECK_FLAGGED_LINES", "").strip().lower() == "true" and (
             result.get("line_item_issues") or any(i.get("fields_needing_review") for i in items)):
         # Off by default: when the lines already add up, a flagged detail (a unit, a unit price)
