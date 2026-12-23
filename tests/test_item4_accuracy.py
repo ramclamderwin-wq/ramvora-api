@@ -104,3 +104,14 @@ def test_us_customer_of_a_canadian_supplier_keeps_the_dollar_flag():
     text = "\n".join(["Maple Parts Ltd", "55 Bay St, Toronto, ON M5J 2T3, Canada", "Bill To: Acme Inc, Austin, TX 78701",
                      "INVOICE", "Invoice No: MP-1", "Date: March 15, 2026", "Subtotal $100.00", "Total $100.00"])
     assert "currency" in x(text)["fields_needing_review"]
+
+
+def test_no_currency_printed_with_a_us_address_is_usd_without_a_flag():
+    # Many receipts print bare numbers (owner's decision 2026-12-23).
+    r = x(us("96 Water Street, Bayside, NC 32162", "Subtotal 71.04", "Sales Tax 4.97", "Total 76.01"))
+    assert r["fields"]["currency"] == "USD" and "currency" not in r["fields_needing_review"]
+
+
+def test_no_currency_printed_and_no_us_address_is_still_flagged():
+    r = x(us("No address line", "Subtotal 71.04", "Sales Tax 4.97", "Total 76.01"))
+    assert r["fields"]["currency"] is None and "currency" in r["fields_needing_review"]

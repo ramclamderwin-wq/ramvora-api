@@ -1204,6 +1204,11 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
             if on_line and on_line != currency:
                 currency, currency_inferred = on_line, False
             break
+    if not currency and total is not None and _US_ADDRESS.search(text) and not _OTHER_DOLLAR_COUNTRY.search(text) \
+            and os.getenv("DOLLAR_SIGN_CURRENCY", "USD").strip().upper() == "USD":
+        # No currency printed at all (many receipts print bare numbers) and a US address: US dollars
+        # (owner's decision 2026-12-23, alongside a plain '$' counting as USD).
+        currency = "USD"
     converted = _convert_foreign_subtotal(text, subtotal, tax, total, currency) if multi_currency else None
     fx_note = None
     if converted:

@@ -78,7 +78,7 @@ Rules:
   "invoice_date" to unreadable_or_uncertain.
 - currency: ISO 4217 code if printed or clear from a symbol (e.g. "€" is EUR). A bare "$" is "USD" unless the
   document shows another dollar country (e.g. a Canadian or Australian address); then use "" and list
-  "currency" as uncertain.
+  "currency" as uncertain. No currency printed at all and a US address (city, state, ZIP): "USD".
 - List one line item per invoice row in printed order. Do not merge or split rows.
 - Put any field you could not read confidently in unreadable_or_uncertain (e.g. "line_items[3].quantity")."""
 
