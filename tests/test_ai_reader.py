@@ -127,8 +127,40 @@ def test_a_different_total_is_flagged_not_hidden():
               "line_item_issues": [], "fields_needing_review": [], "warnings": []}
     fake = Fake()
     assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=fake)
-    assert result["fields"]["total"] == "108.25" and "total" in result["fields_needing_review"]
-    assert any("first read as 180.25" in w for w in result["warnings"])
+    # Claude's three lines add up to 108.25 to the cent (100.00 + 8.25 tax): taken, with a note, not hidden.
+    assert result["fields"]["total"] == "108.25" and "total" not in result["fields_needing_review"]
+    assert any("first read as 180.25" in w and "add up to it exactly" in w for w in result["warnings"])
+
+
+def test_a_different_total_that_does_not_add_up_exactly_stays_flagged():
+    result = {"fields": {"supplier_name": "Acme", "subtotal": "100.00", "tax": "8.25", "total": "180.25"},
+              "line_items": [line("Olive oil", "2", "41.25", "82.50") | {"fields_needing_review": []}],
+              "line_item_issues": [], "fields_needing_review": [], "warnings": []}
+    near = {**GOOD, "total": "108.27"}       # within the 5-cent check, not to the cent
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(near))
+    assert result["fields"]["total"] == "108.27" and "total" in result["fields_needing_review"]
+
+
+TRADER = {**GOOD, "seller": {"name": "CORNER MARKET", "address": None, "tax_id": None}, "invoice_number": None,
+          "invoice_date": "2026-12-22", "subtotal": None, "tax": None, "total": "26.79",
+          "line_items": [line(d, None, None, t) for d, t in (("Coconut water", "3.99"), ("Lemon", "0.49"),
+                         ("Pumpkin pie", "2.99"), ("Turmeric", "1.99"), ("Juice shot", "1.99"), ("Bottle deposit", "0.05"),
+                         ("Juice shot ginger", "1.99"), ("Bottle deposit", "0.05"), ("Chili pepper", "1.99"),
+                         ("Oranges", "5.99"), ("Garlic", "1.99"), ("Onions", "1.29"), ("Ginger", "1.99"))]}
+
+
+def test_receipt_lines_without_unit_prices_are_used_and_not_over_flagged():
+    # Owner's receipt (made-up copy here), 2026-12-23: free reader total 28.79, no items. Claude's 13
+    # lines (no quantity or unit price printed) add up to 26.79 exactly.
+    result = {"fields": {"supplier_name": "CORNER MARKET", "invoice_number": None, "invoice_date": None, "total": "28.79"},
+              "line_items": [], "line_item_issues": [],
+              "fields_needing_review": ["invoice_date", "invoice_number", "line_items", "supplier_name", "total"],
+              "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(TRADER))
+    assert result["fields"]["total"] == "26.79" and len(result["line_items"]) == 13
+    assert result["fields"]["invoice_date"] == "2026-12-22"
+    assert result["fields_needing_review"] == []
+    assert all(not i["fields_needing_review"] for i in result["line_items"])
 
 
 def test_only_the_invoice_that_does_not_add_up_is_sent_with_its_own_pages():

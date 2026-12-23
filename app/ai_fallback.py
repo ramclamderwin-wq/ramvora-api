@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 import threading
 import time
 from decimal import Decimal, InvalidOperation
@@ -158,29 +159,71 @@ def _warn(result: dict[str, Any], message: str) -> None:
         result["warnings"].append(message)
 
 
+_NOT_PRINTED_ON_RECEIPTS = {"quantity", "unit_price", "sku", "unit_of_measure"}
+
+
+def _adds_up_exactly(items: list[dict[str, Any]], fields: dict[str, Any]) -> bool:
+    """The lines add up to the total to the cent, directly or as subtotal + tax (+ shipping - discount)."""
+    lines = sum((_dec(i.get("line_total")) or Decimal(0) for i in items), Decimal(0))
+    total, sub = _dec(fields.get("total")), _dec(fields.get("subtotal"))
+    if total is None:
+        return False
+    tax = _dec(fields.get("tax")) or Decimal(0)
+    ship = _dec(fields.get("shipping")) or Decimal(0)
+    disc = abs(_dec(fields.get("discount")) or Decimal(0))
+    cent = Decimal("0.01")
+    if abs(lines - total) <= cent:
+        return True
+    base = sub if sub is not None else lines
+    return abs(lines - base) <= cent and abs(base + tax + ship - disc - total) <= cent
+
+
+def _same(name: str, a: Any, b: Any) -> bool:
+    if b in (None, ""):
+        return False
+    if name in AMOUNTS:
+        return _dec(a) is not None and _dec(a) == _dec(b)
+    norm = lambda v: re.sub(r"[^a-z0-9]", "", str(v).lower())
+    return norm(a) == norm(b)
+
+
 def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model: str | None) -> bool:
     """Merge Claude's reading into the website result. Returns True if anything changed."""
     ai_fields, ai_lines, unsure = _to_web(ai)
     fields = result.setdefault("fields", {})
-    trusted = bool(ai_lines) and not any(i.get("fields_needing_review") for i in ai_lines) \
-        and _lines_add_up(ai_lines, ai_fields)
+    first = dict(fields)          # the free reader's values, before anything is filled in
+    # Receipts rarely print a quantity or unit price per item, so those missing do not make Claude's
+    # lines untrusted; every line needs a readable amount and together they must add up (owner's
+    # Trader Joe's photo, 2026-12-23: 13 lines adding up to 26.79 were ignored for that reason).
+    trusted = bool(ai_lines) and all(_dec(i.get("line_total")) is not None
+                                     and "line_total" not in (i.get("fields_needing_review") or [])
+                                     for i in ai_lines) and _lines_add_up(ai_lines, ai_fields)
+    exact = trusted and _adds_up_exactly(ai_lines, ai_fields)
     changed: list[str] = []
     review = set(result.get("fields_needing_review") or [])
     if trusted:
+        for i in ai_lines:
+            i["fields_needing_review"] = [f for f in (i.get("fields_needing_review") or []) if f not in _NOT_PRINTED_ON_RECEIPTS]
         result["line_items"] = ai_lines
         result["line_items_total"] = f"{sum((_dec(i['line_total']) for i in ai_lines), Decimal(0)):.2f}"
         result["line_item_issues"] = []
         review.discard("line_items")
         changed.append("line items")
+        tipped = (_dec(ai_fields.get("tip")) or Decimal(0)) > 0
         for name in AMOUNTS:
             new, old = ai_fields.get(name), fields.get(name)
             if new in (None, "") or (_dec(new) is not None and _dec(new) == _dec(old)):
                 continue
-            if old not in (None, ""):
+            if name == "total" and tipped:
+                continue        # a total with a tip is only taken when subtotal + tax + tip adds up (below)
+            if old not in (None, "") and not (exact and name not in unsure):
                 _warn(result, f"The {LABELS[name]} was first read as {old}; the AI reader read {new}, "
                               "which matches the line items. Check it against the invoice.")
                 review.add(name)
             else:
+                if old not in (None, ""):
+                    _warn(result, f"The {LABELS[name]} was first read as {old}; the AI reader read {new}, and the "
+                                  f"{len(ai_lines)} line items add up to it exactly.")
                 review.discard(name)
             fields[name] = new
             changed.append(LABELS[name])
@@ -203,6 +246,15 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
             review.discard(name)
     if _take_tip_total(fields, ai_fields, review, result):
         changed.append("tip and total")
+    if changed and trusted:
+        # What Claude read the same as the free reader is confirmed: no longer flagged.
+        for name in TEXTS + AMOUNTS:
+            new, old = ai_fields.get(name), fields.get(name)
+            if name not in unsure and new not in (None, "") and _same(name, new, first.get(name)):
+                review.discard(name)
+        # A receipt with no invoice number: Claude looked and none is printed.
+        if ai_fields.get("invoice_number") in (None, "") and fields.get("invoice_number") in (None, ""):
+            review.discard("invoice_number")
     if not changed:
         return False
     result["fields_needing_review"] = sorted(review)
