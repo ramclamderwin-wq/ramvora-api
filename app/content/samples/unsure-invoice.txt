@@ -1,0 +1,13 @@
+DEMO HARBOR PAPER SUPPLY
+Invoice No: DH-2291
+Invoice Date: Nov 4, 2026
+Bill To: Demo Sample Cafe
+
+Description              Qty   Unit Price    Amount
+Paper cups 12oz case       4      $18.50    $74.00
+Napkins case               2      $12.25    $24.50
+Straws box                 3       $6.00    $18.00
+
+Subtotal                                   $116.50
+Sales Tax 8%                                 $9.32
+TOTAL DUE (USD)                            $152.82
