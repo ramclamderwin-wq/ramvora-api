@@ -187,6 +187,27 @@ def _same(name: str, a: Any, b: Any) -> bool:
     return norm(a) == norm(b)
 
 
+def _same_text(a: Any, b: Any) -> bool:
+    """The same name or number, ignoring case, punctuation and a store number added by one reader
+    ("Panda Express" and "Panda Express #0618")."""
+    if b in (None, ""):
+        return False
+    x, y = (re.sub(r"[^a-z0-9]", "", str(v).lower()) for v in (a, b))
+    if not x or not y:
+        return False
+    short, long_ = sorted((x, y), key=len)
+    return x == y or (len(short) >= 5 and long_.startswith(short) and long_[len(short):].isdigit())
+
+
+def _amounts_add_up(fields: dict[str, Any]) -> bool:
+    """Subtotal - discount + shipping + tax (+ tip) equals the total, to the cent."""
+    sub, total = _dec(fields.get("subtotal")), _dec(fields.get("total"))
+    if sub is None or total is None:
+        return False
+    rest = sum(((_dec(fields.get(n)) or Decimal(0)) for n in ("tax", "shipping", "tip")), Decimal(0))
+    return abs(sub - abs(_dec(fields.get("discount")) or Decimal(0)) + rest - total) <= Decimal("0.01")
+
+
 def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model: str | None) -> bool:
     """Merge Claude's reading into the website result. Returns True if anything changed."""
     ai_fields, ai_lines, unsure = _to_web(ai)
@@ -195,6 +216,13 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
     # Receipts rarely print a quantity or unit price per item, so those missing do not make Claude's
     # lines untrusted; every line needs a readable amount and together they must add up (owner's
     # Trader Joe's photo, 2026-12-23: 13 lines adding up to 26.79 were ignored for that reason).
+    priced = [i for i in ai_lines if _dec(i.get("line_total")) is not None]
+    if priced and len(priced) < len(ai_lines) and _lines_add_up(priced, ai_fields):
+        # Unpriced lines inside a combo or meal ("Orange Chicken" under "Plate") add nothing: shown at 0.00.
+        for i in ai_lines:
+            if _dec(i.get("line_total")) is None:
+                i["line_total"] = "0.00"
+                i["fields_needing_review"] = [f for f in (i.get("fields_needing_review") or []) if f != "line_total"]
     trusted = bool(ai_lines) and all(_dec(i.get("line_total")) is not None
                                      and "line_total" not in (i.get("fields_needing_review") or [])
                                      for i in ai_lines) and _lines_add_up(ai_lines, ai_fields)
@@ -246,7 +274,7 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
             # "BSITE FOR CO" from "SEE WEBSITE FOR COMPLETE RULES" was kept over Claude's "Marshalls").
             # Amounts too (owner, 2026-12-23: "I will get charged and the results are wrong"): a paid
             # AI reading must not be thrown away where the free reader doubted itself. Still flagged.
-            if name not in doubted or name in unsure or _same(name, new, old):
+            if name not in doubted or name in unsure or _same(name, new, old) or (name in TEXTS and _same_text(new, old)):
                 continue
             if name == "total" and (_dec(ai_fields.get("tip")) or Decimal(0)) > 0:
                 continue        # a total with a tip only via the subtotal + tax + tip check below
@@ -259,12 +287,19 @@ def merge(result: dict[str, Any], ai: dict[str, Any], reasons: list[str], model:
             review.discard(name)
     if _take_tip_total(fields, ai_fields, review, result):
         changed.append("tip and total")
+    # Two readers agreeing is a confirmation, whether or not anything else changed (owner's Panda
+    # Express receipt, 2026-12-24: Claude read the same supplier, number and amounts, but nothing
+    # changed, so every flag stayed). Amounts only when they also add up.
+    confirmed = [name for name in TEXTS if name in review and name not in unsure
+                 and ai_fields.get(name) not in (None, "") and _same_text(ai_fields.get(name), first.get(name))]
+    if _amounts_add_up(fields):
+        confirmed += [name for name in AMOUNTS if name in review and name not in unsure
+                      and ai_fields.get(name) not in (None, "") and _same(name, ai_fields.get(name), fields.get(name))
+                      and _same(name, fields.get(name), first.get(name))]
+    if confirmed:
+        review.difference_update(confirmed)
+        changed.append("confirmed " + ", ".join(LABELS[n] for n in confirmed))
     if changed and trusted:
-        # What Claude read the same as the free reader is confirmed: no longer flagged.
-        for name in TEXTS + AMOUNTS:
-            new, old = ai_fields.get(name), fields.get(name)
-            if name not in unsure and new not in (None, "") and _same(name, new, first.get(name)):
-                review.discard(name)
         # A receipt with no invoice number: Claude looked and none is printed.
         if ai_fields.get("invoice_number") in (None, "") and fields.get("invoice_number") in (None, ""):
             review.discard("invoice_number")

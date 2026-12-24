@@ -308,3 +308,31 @@ def test_a_total_the_free_reader_was_sure_of_is_not_replaced_by_lines_that_do_no
               "line_items": [], "line_item_issues": [], "fields_needing_review": ["line_items"], "warnings": []}
     assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
     assert result["fields"]["total"] == "108.25"
+
+
+PANDA = {**GOOD, "seller": {"name": "Corner Wok", "address": None, "tax_id": None}, "invoice_number": "136850",
+         "subtotal": "17.20", "tax": "1.94", "total": "19.14",
+         "line_items": [line("2 Item Plate", None, None, "11.50"), line("Orange Chicken", None, None, None),
+                        line("Chow Mein", None, None, None), line("Drink", None, None, "5.70")]}
+
+
+def test_two_readers_agreeing_clears_the_flags():
+    # Owner's restaurant receipt (made-up copy here), 2026-12-24: Claude read the same store, number and
+    # amounts as the free reader, which add up, yet every flag stayed because nothing "changed".
+    result = {"fields": {"supplier_name": "Corner Wok #0618", "invoice_number": "136850", "subtotal": "17.20",
+                         "tax": "1.94", "total": "19.14"},
+              "line_items": [], "line_item_issues": [],
+              "fields_needing_review": ["invoice_number", "subtotal", "supplier_name", "tax", "total"], "warnings": []}
+    assert ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(PANDA))
+    assert result["fields"]["supplier_name"] == "Corner Wok #0618"
+    assert result["fields_needing_review"] == []
+    assert [i["line_total"] for i in result["line_items"]] == ["11.50", "0.00", "0.00", "5.70"]
+
+
+def test_agreeing_amounts_that_do_not_add_up_stay_flagged():
+    ai = {**PANDA, "total": "19.40", "line_items": []}
+    result = {"fields": {"supplier_name": "Corner Wok", "subtotal": "17.20", "tax": "1.94", "total": "19.40"},
+              "line_items": [], "line_item_issues": [], "fields_needing_review": ["supplier_name", "total"],
+              "warnings": []}
+    ai_fallback.improve(result, pdf_bytes(SHORT), ".pdf", client=Fake(ai))
+    assert "total" in result["fields_needing_review"] and "supplier_name" not in result["fields_needing_review"]
