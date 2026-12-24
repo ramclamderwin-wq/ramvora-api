@@ -238,7 +238,7 @@ def test_tip_column_in_csv_only_when_a_receipt_has_one():
 def test_app_shows_tip_and_counts_it_in_other_charges():
     html = open("app/static/app.html").read()
     assert '["tip", "Tip"]' in html
-    assert 'amt("insurance") + amt("tip")' in html
+    assert 'amt("insurance") + amt("fees") + amt("tip")' in html
 
 
 def test_a_receipt_number_line_is_not_taken_as_the_shop_name():
@@ -325,3 +325,12 @@ def test_walmart_style_items_drop_barcodes_and_tax_letters():
     items, issues = receipt_items(text, "6.48", "6.93", "0.45")
     assert [(i["description"], i["line_total"]) for i in items] == [("GV MILK", "3.49"), ("BREAD", "2.99")]
     assert issues == [] and all(i["fields_needing_review"] == [] for i in items)
+
+
+def test_csv_adds_a_fees_column_only_when_a_receipt_has_fees():
+    from app import invoice_store
+    doc = lambda f: {"filename": "r.pdf", "result": {"fields": f}}
+    with_fee = invoice_store.export_csv([doc({"total": "15.65", "fees": "0.10"})])
+    without = invoice_store.export_csv([doc({"total": "10.70"})])
+    assert with_fee.splitlines()[0].endswith(",fees") and with_fee.splitlines()[1].endswith(",0.10")
+    assert "fees" not in without.splitlines()[0]

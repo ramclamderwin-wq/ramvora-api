@@ -1015,6 +1015,10 @@ def _tax_rate_mismatch(segment_text: str, subtotal: str | None, tax: str | None,
             f"The tax line says 0% but shows {tax}; check the tax rate and amount on the invoice.")
     if any(abs(abs(tx) - e) <= tolerance for e in expected):
         return None
+    if expected and abs(tx) < max(expected) and re.search(r"\d[.,]\d{2}\s+[A-Z]{1,2}\s*$", segment_text, re.M):
+        # Items marked with a tax code after the price ("$12.49 T", "$1.58 F"): only some are taxed,
+        # so a tax below the full rate on the subtotal is normal (owner request 2026-12-24). Above it is not.
+        return None
     rate_txt = format(rate.normalize(), "f")
     return (f"The tax ({tax}) does not match the {rate_txt}% rate printed on the invoice: {rate_txt}% of the "
             f"subtotal ({subtotal}) would be about {(sub * rate / 100).quantize(Decimal('0.01'))}. "
@@ -1097,6 +1101,13 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
     # Insurance is part of the invoice sum (e.g. CIF-style commercial invoices): it is returned
     # as its own field and included in the arithmetic check.
     insurance = _label_amount(text, r"(?:insurance|seguro)")
+    # Fees outside the subtotal (bag fee, service fee, delivery fee, surcharge): used only when adding
+    # one makes the receipt add up exactly (owner request 2026-12-24: a 10-cent bag fee left a
+    # correct receipt flagged everywhere).
+    fee_amount = _label_amount(text, r"(?:bag\s+(?:fee|charge)|carry\s*-?\s*out\s+bag(?:\s+(?:fee|charge))?|"
+                                     r"service\s+(?:fee|charge)|delivery\s+fee|convenience\s+fee|processing\s+fee|"
+                                     r"(?:fuel\s+|credit\s+card\s+)?surcharge|small\s+order\s+fee|regulatory\s+fee)")
+    fees = None
     # The amount actually payable wins over other "Total ..." lines (e.g. a "TOTAL USD" line
     # on a dual-currency invoice); then a plain total; balance due last.
     total = _label_amount(
@@ -1299,6 +1310,12 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         review_fields |= loose_fields
         warnings.append("Read from an unclear label (" + ", ".join(sorted(loose_fields))
                         + "), typical of photographed receipts; confirm against the original.")
+    if subtotal is not None and total is not None and fee_amount is not None:
+        without = (Decimal(subtotal) - abs(Decimal(discount or "0")) + Decimal(shipping or "0") + Decimal(insurance or "0")
+                   + Decimal(tip or "0") + Decimal(tax or "0"))
+        if abs(without - Decimal(total)) > Decimal("0.01") and abs(without + Decimal(fee_amount) - Decimal(total)) <= Decimal("0.01"):
+            fees = fee_amount
+            fields["fees"] = fees
     if subtotal is not None and total is not None:
         # Run the check even when no tax line was found (common on commercial
         # invoices: FOB + freight + insurance). A missing tax counts as zero, so an
@@ -1306,7 +1323,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
         # Discounts are subtracted whether printed as "-100.00" or "100.00".
         def parts(sub, disc, tx):
             return (Decimal(sub) - abs(Decimal(disc or "0")) + Decimal(shipping or "0")
-                    + Decimal(insurance or "0") + Decimal(tip or "0") + Decimal(tx or "0"))
+                    + Decimal(insurance or "0") + Decimal(tip or "0") + Decimal(fees or "0") + Decimal(tx or "0"))
         expected = parts(subtotal, discount, tax)
         if abs(expected - Decimal(total)) > Decimal("0.02"):
             # A misplaced or lost decimal point ("264,255.00" for 264.25, "148" for 14.80) gives a
@@ -1334,6 +1351,7 @@ def extract_invoice_fields(raw_text: str) -> dict[str, Any]:
                         break
             elif discount is not None:
                 implied = (Decimal(subtotal) + Decimal(shipping or "0") + Decimal(insurance or "0") + Decimal(tip or "0")
+                           + Decimal(fees or "0")
                            + Decimal(tax or "0") - Decimal(total))
                 if implied > 0 and same_digits(abs(Decimal(discount)), implied):
                     fixed = ("discount", discount, str(implied.quantize(Decimal("0.01"))))

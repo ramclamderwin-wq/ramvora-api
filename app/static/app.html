@@ -1276,7 +1276,7 @@ function taxCategoryCard(d, r) {
     h("p", {class: "muted small"}, (ME.tax_categories || {}).disclaimer || tc.disclaimer));
 }
 
-const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["insurance", "Insurance"], ["tip", "Tip"], ["total", "Total"]];
+const FIELD_LABELS = [["supplier_name", "Supplier"], ["invoice_number", "Invoice number"], ["invoice_date", "Invoice date"], ["currency", "Currency"], ["subtotal", "Subtotal"], ["tax", "Tax"], ["discount", "Discount"], ["shipping", "Shipping"], ["insurance", "Insurance"], ["fees", "Fees"], ["tip", "Tip"], ["total", "Total"]];
 function folderLine(d) {
   const sel = h("select", {"aria-label": "Folder for this invoice"}, ...folderOptions(d.folder_id || "", {create: true, what: "invoices"}).filter(Boolean));
   sel.addEventListener("change", async () => {
@@ -1320,9 +1320,9 @@ function directionLine(d, sent) {
 VIEWS.invoice = async id => {
   const [d] = await Promise.all([api("/web/api/invoices/" + encodeURIComponent(id)), loadFolders()]);
   const r = d.result || {}, f = r.fields || {}, flagged = new Set(r.fields_needing_review || []);
-  const money2 = ["subtotal", "tax", "discount", "shipping", "insurance", "tip", "total"];
+  const money2 = ["subtotal", "tax", "discount", "shipping", "insurance", "fees", "tip", "total"];
   // Charges that many invoices don't have: "None" instead of "Not found" when nothing is flagged.
-  const optional = ["tax", "discount", "shipping", "insurance"];
+  const optional = ["tax", "discount", "shipping", "insurance", "fees"];
   const edits = r.edits || {};
   const editedBadge = e => e ? h("span", {class: "badge info", style: "margin-left:6px", title: "Read as: " + (e.original ?? "nothing")}, "Edited") : null;
   const sent = r.direction === "sent";
@@ -1334,7 +1334,7 @@ VIEWS.invoice = async id => {
       toast(on ? "Marked as checked." : "Marked to check again."); refreshHere(); }
     catch (e) { toast(e.message); }
   };
-  const fields = LABELS.filter(([k]) => (k !== "insurance" && k !== "tip") || f[k] != null || edits[k]).map(([k, label]) => {
+  const fields = LABELS.filter(([k]) => (k !== "insurance" && k !== "tip" && k !== "fees") || f[k] != null || edits[k]).map(([k, label]) => {
     const v = f[k], show = v == null ? (optional.includes(k) && !flagged.has(k) ? "None on invoice" : "Not found") : money2.includes(k) ? money(v, null) : v;
     const isChecked = !flagged.has(k) && !!checkedMarks[k];
     return h("div", {id: "field-" + k, class: "field" + (flagged.has(k) ? " flag" : "") + (isChecked ? " checked" : "") + (v == null ? " missing" : "")}, h("span", {}, label, editedBadge(edits[k])), h("b", {}, show),
@@ -1348,7 +1348,7 @@ VIEWS.invoice = async id => {
   // show them as "Other charges" so the breakdown on screen always adds up to the total.
   const amt = k => f[k] == null || f[k] === "" || isNaN(Number(f[k])) ? 0 : Number(f[k]);
   const otherCharges = (f.subtotal == null || f.total == null) ? 0
-    : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance") + amt("tip"))) * 100) / 100;
+    : Math.round((amt("total") - (amt("subtotal") - Math.abs(amt("discount")) + amt("tax") + amt("shipping") + amt("insurance") + amt("fees") + amt("tip"))) * 100) / 100;
   if (Math.abs(otherCharges) >= 0.01) fields.push(h("div", {class: "field flag"}, h("span", {}, otherCharges > 0 ? "Other charges (not itemised)" : "Amounts above are more than the total by"),
     h("b", {}, money(Math.abs(otherCharges), null)), h("span", {class: "muted small"}, "Total minus the amounts above. Check it on the original.")));
   // Correct the extracted values (the first reading of each value is kept and shown).
@@ -1471,7 +1471,7 @@ function addsUpCard(r, f, items) {
     if (sub == null) row(null, "Line items and subtotal", `Line items add up to ${m(lines)}. No subtotal was read, so they can't be compared.`);
     else {
       const d = cents(lines - sub), gap = Math.abs(d);
-      const same = ["shipping", "tax", "discount", "insurance"].find(k => num(f[k]) && Math.abs(Math.abs(num(f[k])) - gap) < 0.01);
+      const same = ["shipping", "tax", "discount", "insurance", "fees"].find(k => num(f[k]) && Math.abs(Math.abs(num(f[k])) - gap) < 0.01);
       if (gap < 0.01) row(true, "Line items and subtotal", `Line items add up to ${m(lines)}, the same as the subtotal.`);
       else row(false, "Line items and subtotal", `Line items add up to ${m(lines)} and the subtotal is ${m(sub)}: line items are ${m(gap)} ${d < 0 ? "less" : "more"} than the subtotal.` +
         (same ? ` The difference equals the ${same} (${m(Math.abs(num(f[same])))}), so the subtotal may ${d < 0 ? "include" : "leave out"} it. Check how the invoice shows it.`
@@ -1481,7 +1481,7 @@ function addsUpCard(r, f, items) {
   if (tot != null) {
     if (sub == null) row(null, "Total", `The total is ${m(tot)}. No subtotal was read, so the total can't be worked out.`);
     else {
-      const parts = ["discount", "tax", "shipping", "insurance", "tip"].filter(k => num(f[k]));
+      const parts = ["discount", "tax", "shipping", "insurance", "fees", "tip"].filter(k => num(f[k]));
       const expected = cents(parts.reduce((s, k) => s + (k === "discount" ? -Math.abs(num(f[k])) : num(f[k])), sub));
       const words = "Subtotal" + parts.map(k => k === "discount" ? " − discount" : " + " + k).join("");
       const d = cents(expected - tot);

@@ -117,7 +117,7 @@ def _now() -> datetime:
 
 FIELD_NAMES = {"supplier_name": "Supplier", "invoice_number": "Invoice number", "invoice_date": "Invoice date",
                "currency": "Currency", "subtotal": "Subtotal", "tax": "Tax", "discount": "Discount",
-               "shipping": "Shipping", "insurance": "Insurance", "tip": "Tip", "total": "Total",
+               "shipping": "Shipping", "insurance": "Insurance", "fees": "Fees", "tip": "Tip", "total": "Total",
                "customer_name": "Customer", "line_items": "Line items"}
 
 
@@ -145,7 +145,7 @@ def review_reasons(result: dict[str, Any]) -> list[str]:
         out.append(f"Line items are {money(lines - sub)} {'less' if lines < sub else 'more'} than the subtotal")
         covered.add("line_items")
     if "total" in review and sub is not None and tot is not None:
-        parts = [k for k in ("tax", "shipping", "insurance", "tip") if num(f.get(k))]
+        parts = [k for k in ("tax", "shipping", "insurance", "fees", "tip") if num(f.get(k))]
         expected = sub - abs(num(f.get("discount")) or 0) + sum((num(f.get(k)) for k in parts), D(0))
         if expected != tot:
             words = "subtotal" + "".join(f" + {k}" for k in parts) + (" − discount" if num(f.get("discount")) else "")
@@ -862,7 +862,7 @@ def _file_invoices(account_id: int, row) -> list[dict[str, Any]]:
 
 EDITABLE_FIELDS = ("supplier_name", "invoice_number", "invoice_date", "currency", "subtotal", "tax",
                    "discount", "shipping", "insurance", "tip", "total", "customer_name")
-_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "insurance", "tip", "total"}
+_AMOUNT_FIELDS = {"subtotal", "tax", "discount", "shipping", "insurance", "fees", "tip", "total"}
 EDITABLE_LINE_FIELDS = ("description", "quantity", "unit_price", "line_total")
 
 
@@ -1395,8 +1395,9 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
     # so the total can be reconciled; files without them keep their old columns.
     charges = any(((d.get("result") or {}).get("fields") or {}).get(k) for d in docs for k in ("shipping", "insurance"))
     tips = any(((d.get("result") or {}).get("fields") or {}).get("tip") for d in docs)
+    fees = any(((d.get("result") or {}).get("fields") or {}).get("fees") for d in docs)
     w.writerow(_CSV_FIELDS + (["type", "customer_name"] if sales else []) + (["shipping", "insurance"] if charges else [])
-               + (["tip"] if tips else []))
+               + (["tip"] if tips else []) + (["fees"] if fees else []))
     for d in docs:
         f = (d.get("result") or {}).get("fields") or {}
         tc = (d.get("result") or {}).get("tax_category") or {}
@@ -1408,7 +1409,7 @@ def export_csv(docs: list[dict[str, Any]]) -> str:
                     _CATEGORY_NOTE if tc else "", d.get("edited") or [], d.get("folder_name")]
                     + ([("sent" if sent else "received"), f.get("customer_name") if sent else ""] if sales else [])
                     + ([f.get("shipping"), f.get("insurance")] if charges else [])
-                    + ([f.get("tip")] if tips else [])])
+                    + ([f.get("tip")] if tips else []) + ([f.get("fees")] if fees else [])])
     return buf.getvalue()
 
 

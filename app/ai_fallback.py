@@ -102,9 +102,15 @@ def _lines_add_up(items: list[dict[str, Any]], fields: dict[str, Any]) -> bool:
     ship, disc = _dec(fields.get("shipping")) or Decimal(0), abs(_dec(fields.get("discount")) or Decimal(0))
     tolerance = Decimal("0.05")
     targets = [sub]
+    if sub is not None and disc:
+        targets.append(sub - disc)        # item prices printed after their savings
     if total is not None:
         t = tax or Decimal(0)
         targets += [total, total - t, total - t - ship, total - t - ship + disc, total - t + disc]
+        # Bag fee, service fee, insurance or tip on top of the items (owner request 2026-12-24).
+        extra = sum((_dec(fields.get(k)) or Decimal(0) for k in ("fees", "insurance", "tip")), Decimal(0))
+        if extra:
+            targets += [total - t - ship - extra, total - t - ship - extra + disc]
     return any(target is not None and abs(lines - target) <= tolerance for target in targets)
 
 
@@ -204,7 +210,7 @@ def _amounts_add_up(fields: dict[str, Any]) -> bool:
     sub, total = _dec(fields.get("subtotal")), _dec(fields.get("total"))
     if sub is None or total is None:
         return False
-    rest = sum(((_dec(fields.get(n)) or Decimal(0)) for n in ("tax", "shipping", "tip")), Decimal(0))
+    rest = sum(((_dec(fields.get(n)) or Decimal(0)) for n in ("tax", "shipping", "insurance", "fees", "tip")), Decimal(0))
     return abs(sub - abs(_dec(fields.get("discount")) or Decimal(0)) + rest - total) <= Decimal("0.01")
 
 

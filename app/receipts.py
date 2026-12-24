@@ -656,14 +656,17 @@ def _sanity(fix: ReceiptFix, lines: list[str]) -> None:
         return
     if total is None:
         return
-    if sub is not None and sub > total:
-        # "Subtotal 18.92 / Total Savings -1.59 / Net Sales 17.33": savings explain the difference.
+    if sub is not None:
+        # "Subtotal 18.92 / Total Savings -1.59 / Net Sales 17.33": the savings are a discount, also
+        # when fees and tax bring the total back above the subtotal (owner request 2026-12-24:
+        # "Subtotal 15.25 / Total Savings -0.98 / Net Sales 14.27 / Bag Fee 0.10 / Tax 1.28 / Total 15.65").
         saved = [a for ln in lines if _SAVINGS_LINE.search(ln) for a in _amounts(ln)[-1:]]
         net = [a for ln in lines if _NET_SALES_LINE.search(ln) for a in _amounts(ln)[-1:]]
         found = next((abs(d) for d in saved if d and net and sub - abs(d) == net[0]), None)
         if found is not None:
             fix.discount = f"{found:.2f}"
-            return
+            if sub > total:
+                return
     if sub is not None and sub > total:
         fix.subtotal, sub = None, None
         fix.review.add("subtotal")
@@ -721,7 +724,9 @@ _ITEM_STOP = re.compile(r"\bsub\s*-?\s*t(?:o|a)t\w{0,3}|\bsubtata|\bsale\s+total
 _NOT_ITEM = re.compile(r"\b(?:cashier|server|table|guest|check\s*#|ref\b|ref#|auth|order\s*#|ticket|terminal|"
                        r"transaction|trans\b|station\b|register|lane|store\s*#|tel\b|phone|change|tend|cash\s*back|"
                        r"tip\b|gratuity|discount\s+total|savings|you\s+saved|points|balance|regular\s+price|reg\.?\s+price|"
-                       r"return\s+value|was\s+\$?\d|compare\s+at|reg(?:ular)?\s+\$\d)", re.I)
+                       r"return\s+value|was\s+\$?\d|compare\s+at|reg(?:ular)?\s+\$\d|"
+                       # "Qty 3 Reg $4.49 ea", "Qty 2 $0.79 ea": the quantity of the item above, not an item
+                       r"qty\s*\d+\s+(?:reg\s+)?\$?\d{1,4}[.,]\d{2}\s*ea\b)", re.I)
 _DATE_LIKE = re.compile(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}:\d{2}")
 _QTY_FIRST = re.compile(r"^(\d{1,2})\s*(x\s*|@\s*|\s)(?=[A-Za-z*])", re.I)
 _BARCODE = re.compile(r"\s\d{8,14}\b")
@@ -891,6 +896,14 @@ def receipt_items(text: str, subtotal: str | None, total: str | None = None, tax
     # (no subtotal was read): allow a few cents of rounding.
     slack = Decimal("0") if _to_dec(subtotal) is not None else Decimal("0.05")
     adds_up = expected is not None and abs(sum(amounts) - expected) <= slack
+    if not adds_up and expected is not None and _to_dec(subtotal) is not None:
+        # Item prices printed after their savings ("PIZZA SLICE 12.49" under "Qty 3 Reg $4.49 ea,
+        # Savings ($0.98)"): they add up to the subtotal less the savings, i.e. the "Net Sales"
+        # line (owner request 2026-12-24). Exact match only.
+        all_lines = [ln.strip() for ln in text.splitlines()]
+        net = [a for ln in all_lines if _NET_SALES_LINE.search(ln) for a in _amounts(ln)[-1:]]
+        saved = [abs(a) for ln in all_lines if _SAVINGS_LINE.search(ln) for a in _amounts(ln)[-1:]]
+        adds_up = any(sum(amounts) == v for v in net + [expected - d for d in saved if d])
     if not adds_up and (expected is None or sum(amounts) < expected / 2):
         # Only scraps were read (a faded or crumpled receipt): showing them would mislead.
         return [], []

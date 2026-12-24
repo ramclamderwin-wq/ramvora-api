@@ -130,3 +130,41 @@ def test_a_supermarket_receipt_that_adds_up_is_not_flagged():
     assert r["fields"]["total"] == "10.46" and r["fields"]["currency"] == "USD"
     assert r["fields_needing_review"] == [], (r["fields_needing_review"], r["warnings"])
     assert not any("without a decimal point" in w for w in r["warnings"])
+
+
+FEE_RECEIPT = ["CORNER GROCERS", "225 Main St", "Venice, CA 90291", "PIZZA SLICE $12.49 T", "Qty 3 Reg $4.49 ea",
+               "Savings with Prime ($0.98)", "SPRING WATER $1.58 F", "CRV SGL 24OZ and UP $0.20", "CARRY OUT BAG CHARGE FT",
+               "Subtotal: $15.25", "Total Savings: -$0.98", "Net Sales: $14.27", "Bag Fee: $0.10EA $0.10",
+               "Tax: 10.25% $1.28", "Total: $15.65", "Sold Items: 6", "VISA $15.65", "CHANGE $0.00",
+               "12/24/2026 11:14 AM", "Thank you for shopping"]
+
+
+def test_a_bag_fee_is_counted_so_a_correct_receipt_adds_up():
+    # Made-up copy of a grocery receipt layout (owner request 2026-12-24): 15.25 - 0.98 + 0.10 bag fee
+    # + 1.28 tax = 15.65. Without the fee every amount was flagged.
+    r = x("\n".join(FEE_RECEIPT))
+    f = r["fields"]
+    assert (f["subtotal"], f["tax"], f["total"], f.get("fees")) == ("15.25", "1.28", "15.65", "0.10")
+    assert not {"subtotal", "tax", "total", "discount"} & set(r["fields_needing_review"]), r["fields_needing_review"]
+
+
+def test_item_prices_after_savings_add_up_and_need_no_ai_reader():
+    # "PIZZA SLICE 12.49" is already after its savings: the items add up to the Net Sales line,
+    # so the receipt is not flagged and the paid AI reader is not called for it.
+    from app.web import _web_result
+    from app.ai_fallback import problems
+    r = _web_result("\n".join(FEE_RECEIPT))
+    assert [i["line_total"] for i in r["line_items"]] == ["12.49", "1.58", "0.20"]
+    assert r["fields_needing_review"] == ["invoice_number"] or not r["fields_needing_review"], r["fields_needing_review"]
+    assert problems(r) == []
+
+
+@pytest.mark.parametrize("label", ["Service Fee", "Delivery Fee", "Convenience Fee", "Surcharge"])
+def test_other_fees_are_counted_too(label):
+    r = x(us("100 Main St, Austin, TX 78701", "Subtotal $40.00", f"{label} $2.50", "Sales Tax $3.30", "Total $45.80"))
+    assert r["fields"].get("fees") == "2.50" and "total" not in r["fields_needing_review"]
+
+
+def test_a_fee_that_does_not_close_the_gap_is_not_used():
+    r = x(us("100 Main St, Austin, TX 78701", "Subtotal $40.00", "Service Fee $2.50", "Sales Tax $3.30", "Total $49.00"))
+    assert "fees" not in r["fields"] and "total" in r["fields_needing_review"]

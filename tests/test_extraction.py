@@ -88,10 +88,20 @@ def test_discount_and_shipping_are_extracted_and_reconciled():
 def test_unexplained_difference_is_flagged_for_human_review():
     result = extract_invoice_fields(
         "ACME\nInvoice No: A-3\nDate: 2026-02-02\n"
-        "Subtotal: 100.00\nTax: 8.00\nService fee: 7.00\nTotal: 115.00"
+        "Subtotal: 100.00\nTax: 8.00\nTotal: 115.00"
     )
     assert any("check discounts, shipping" in warning for warning in result["warnings"])
     assert {"subtotal", "tax", "total"} <= set(result["fields_needing_review"])
+
+
+def test_a_printed_fee_that_closes_the_gap_exactly_explains_it():
+    # Since 2026-12-24 a labelled fee (service, bag, delivery fee) counts when it makes the invoice add up.
+    result = extract_invoice_fields(
+        "ACME\nInvoice No: A-3\nDate: 2026-02-02\n"
+        "Subtotal: 100.00\nTax: 8.00\nService fee: 7.00\nTotal: 115.00"
+    )
+    assert result["fields"]["fees"] == "7.00"
+    assert not {"subtotal", "tax", "total"} & set(result["fields_needing_review"])
 
 
 def test_confidence_is_not_presented_as_probability():
