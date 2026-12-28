@@ -26,9 +26,8 @@ curl https://ramvora.io/v1/account \
   -H "Authorization: Bearer $RAMVORA_KEY"
 ```
 
-Keys start with `iia_live_`, or with `iia_test_` while RAMVORA's billing runs in Stripe test
-mode (as it does before launch). Both kinds work the same way, and a key keeps working
-when billing switches to live. Requests without a valid key get `401 unauthorized`.
+Keys start with `iia_live_`. Keys made while RAMVORA's billing ran in Stripe test mode start
+with `iia_test_`; both kinds work the same way. Requests without a valid key get `401 unauthorized`.
 
 # API keys and scopes
 

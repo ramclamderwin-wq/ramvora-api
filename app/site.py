@@ -65,6 +65,7 @@ a{color:var(--accent-ink)}img,svg{max-width:100%}
 .eyebrow{font-size:12px;font-weight:650;letter-spacing:.2em;text-transform:uppercase;color:var(--gold);margin:0 0 12px}
 .hero h1{font-size:44px;line-height:1.08;letter-spacing:-.025em;margin:0 0 14px;max-width:760px}
 .hero p.lead{color:#C3CBD7;font-size:18px;max-width:640px;margin:0}
+.hero p.lead a{color:#fff;font-weight:600}
 .hero .actions{margin-top:26px;display:flex;gap:10px;flex-wrap:wrap}
 .hero .signin-line{margin:16px 0 0;color:#C3CBD7;font-size:15px}.hero .signin-line a{color:#fff;font-weight:600}
 .btn{display:inline-block;font:inherit;font-size:15px;font-weight:600;border-radius:10px;padding:11px 18px;border:1px solid transparent;cursor:pointer;text-decoration:none;background:var(--ink);color:#fff}
@@ -181,7 +182,8 @@ def _search_verification_tag() -> str:
 
 # Pages search engines should list. The signed-in app, owner page and API are left out.
 def public_paths() -> list[str]:
-    paths = ["/", "/pricing", "/sample", "/docs", "/signup", "/legal/terms", "/legal/privacy"]
+    paths = ["/", "/pricing", "/sample", "/for-accountants-bookkeepers", "/faq", "/docs", "/signup",
+             "/legal/terms", "/legal/privacy"]
     if statements_on():
         paths.insert(2, "/bank-statements")
     paths += [f"/products/{p.id}" for p in visible_products() if p.status == "live"]   # not waitlist ones
@@ -300,7 +302,7 @@ def _sample_statement_html() -> str:
     raw = json.dumps({k: st.get(k) for k in ("currency", "opening_balance", "closing_balance", "total_money_in", "total_money_out", "transaction_count", "check", "transactions") if k in st}, indent=2, default=str)
     return f"""<section id="statement"><div class="inner split" style="padding-top:8px">
 <div class="stack"><div class="card"><h2>A sample bank statement</h2>
-<img src="/sample-bank-statement.png" alt="A made-up bank statement from Demo Sample Bank with seven transactions" loading="lazy" style="width:100%;height:auto;border:1px solid var(--line,#dde2ea);border-radius:8px">
+<img src="/sample-bank-statement.png" alt="Example bank statement from the made-up Demo Sample Bank, used to show RAMVORA transaction extraction" loading="lazy" style="width:100%;height:auto;border:1px solid var(--line,#dde2ea);border-radius:8px">
 <p class="muted" style="margin:10px 0 0"><a href="/sample-bank-statement.pdf">Download the sample statement PDF</a></p></div></div>
 <div class="stack"><div class="card" style="overflow:auto"><h2>What RAMVORA read</h2>
 <table style="width:100%;border-collapse:collapse"><thead><tr><th>Date</th><th>Description</th><th>Money out</th><th>Money in</th><th>Balance</th></tr></thead>
@@ -370,14 +372,14 @@ def sample_page():
     raw = json.dumps({k: r.get(k) for k in ("fields", "line_items", "line_items_total", "warnings", "fields_needing_review",
                                              "review_required") if k in r}, indent=2)
     body = f"""<section class="hero"><div class="inner">
-<p class="eyebrow">Sample</p><h1>{"See what RAMVORA reads from an invoice and a bank statement." if statements_on() else "See what RAMVORA reads from an invoice."}</h1>
-<p class="lead">{"These are a made-up invoice and a made-up bank statement, and the results RAMVORA&rsquo;s readers really produced from them, with no editing. No account needed." if statements_on() else "This is a made-up invoice and the result RAMVORA&rsquo;s reader really produced from it, with no editing."}
+<p class="eyebrow">Sample</p><h1>See how RAMVORA extracts and checks financial documents</h1>
+<p class="lead">{"These are a made-up invoice and a made-up bank statement, and the results RAMVORA&rsquo;s readers really produced from them, with no editing: invoice fields, line items, transactions, the balance check, and the amounts flagged for a person to check. They are fictional demonstration documents, not customer records. No account needed." if statements_on() else "This is a made-up invoice and the result RAMVORA&rsquo;s reader really produced from it, with no editing. It is a fictional demonstration document, not a customer record."}
 Try your own invoices free: {free_pages():,} pages a month, no card needed.</p>
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample-invoice.pdf">Download the sample invoice PDF</a>{'<a class="btn ghost" href="#statement">Jump to the bank statement</a>' if statements_on() else ''}</div>
 </div></section>
 <main><div class="inner split">
 <div class="stack"><div class="card"><h2>The invoice</h2>
-<img src="/sample-invoice.png" alt="A made-up commercial invoice from Demo Bright Tools Co., Ltd." style="width:100%;height:auto;border:1px solid var(--line,#dde2ea);border-radius:8px"></div></div>
+<img src="/sample-invoice.png" alt="Example invoice from the made-up company Demo Bright Tools Co., Ltd., used to show RAMVORA invoice data extraction" style="width:100%;height:auto;border:1px solid var(--line,#dde2ea);border-radius:8px"></div></div>
 <div class="stack"><div class="card"><h2>What RAMVORA read</h2><table class="kv-table" style="width:100%;border-collapse:collapse">{rows}</table></div>
 <div class="card" style="overflow:auto"><h2>Line items</h2><table style="width:100%;border-collapse:collapse">
 <thead><tr><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>{items}</tbody></table>
@@ -385,7 +387,9 @@ Try your own invoices free: {free_pages():,} pages a month, no card needed.</p>
 <div class="card"><details><summary><strong>The same result as data (JSON)</strong></summary><pre>{esc(raw)}</pre></details>
 <p class="muted" style="margin:10px 0 0">Developers get this from the API. <a href="/docs/invoices">See the API docs</a>.</p></div></div>
 </div>{_try_free_bar()}{_sample_unsure_html()}{_sample_statement_html()}{_try_free_bar() if statements_on() else ""}</main>"""
-    return page("Sample results · RAMVORA", body, description="A made-up invoice and bank statement, and the data RAMVORA reads from them.")
+    return page("Invoice and Bank Statement Extraction Examples | RAMVORA", body,
+                description="Sample RAMVORA results from a made-up invoice and bank statement: structured fields, line "
+                            "items, transactions and review flags.")
 
 
 @router.get("/og-image.png", include_in_schema=False)
@@ -395,7 +399,8 @@ def og_image():
     return response
 
 
-def page(title: str, body: str, *, active: str = "", description: str = "", script: str = "") -> HTMLResponse:
+def page(title: str, body: str, *, active: str = "", description: str = "", script: str = "",
+         head: str = "") -> HTMLResponse:
     menu = "".join(
         f'<a href="/products/{esc(p.id)}">{icon(p.icon)}<span><strong>{esc(p.name)}</strong> {badge(p)}'
         f'<small>{esc(p.tagline)}</small></span></a>' for p in visible_products())
@@ -411,7 +416,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description or title)}">
 {_preview_tags(title, description or title)}
-<link rel="icon" href="{FAVICON}"><style>{CSS}</style></head><body>
+<link rel="icon" href="{FAVICON}"><style>{CSS}</style>{head}</head><body>
 <header class="topbar"><div class="inner">
 <a class="brand" href="/" aria-label="RAMVORA home">{WORDMARK}</a>
 <nav class="nav" aria-label="Main">
@@ -421,7 +426,7 @@ def page(title: str, body: str, *, active: str = "", description: str = "", scri
 </nav></div></header>
 {body}
 <footer><div class="inner"><span>&copy; Divine Group Holdings LLC &middot; RAMVORA &middot; Built for what&rsquo;s next.</span>
-<span><a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/sample">Sample</a><a href="/login">Sign in</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
+<span><a href="/pricing">Pricing</a><a href="/docs">Docs</a><a href="/sample">Sample</a><a href="/faq">FAQ</a><a href="/for-accountants-bookkeepers">For accountants</a><a href="/login">Sign in</a><a href="/legal/terms">Terms</a><a href="/legal/privacy">Privacy</a><a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></span>
 </div></footer>
 <script>{FORMS_JS}{script}</script></body></html>"""
     return HTMLResponse(doc)
@@ -520,18 +525,94 @@ def home(request: Request):
 </div></section>
 <main><div class="inner">
 {_how_it_works()}
-<p class="section-title" style="margin-top:34px">Products</p>
+{_home_statements_section()}
+{_home_explore()}
+<h2 class="section-title" style="margin-top:34px">Products</h2>
 <div class="grid">{"".join(product_card(p) for p in available)}{statements_card() if statements_on() else ""}</div>
 <div class="grid" style="margin-top:34px">
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">One key for everything</h3><p class="muted" style="margin:0">Your API key works across every product on your account. Add a product and the same key can use it.</p></div>
 <div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Nothing invented</h3><p class="muted" style="margin:0">Every value comes from the document. Anything guessed, missing or inconsistent is flagged for review.</p></div>
-<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Invoices{" and bank statements" if statements_on() else ""} you upload in the app are saved encrypted for 90 days so you can look at them again, then deleted. API files are never stored. Never used for training, never sold.</p></div>
+<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Your documents stay yours</h3><p class="muted" style="margin:0">Invoices{" and bank statements" if statements_on() else ""} you upload in the app are saved encrypted for 90 days so you can look at them again, then deleted. Files sent to the API are not stored (the background endpoint for large files keeps results for 7 days). Never used for training, never sold.</p></div>
 </div>
-{f'<p class="section-title" style="margin-top:34px">On the way</p><div class="grid">{"".join(product_card(p) for p in upcoming)}</div>' if upcoming else ""}
+{f'<h2 class="section-title" style="margin-top:34px">On the way</h2><div class="grid">{"".join(product_card(p) for p in upcoming)}</div>' if upcoming else ""}
 </div></main>"""
-    return page("RAMVORA: invoices and bank statements, read for you" if statements_on() else "RAMVORA: APIs that read business documents",
-                body, active="home", description=PREVIEW_DESCRIPTION if statements_on() else
-                "RAMVORA APIs turn invoices and other business documents into clean, structured data.")
+    return page(HOME_TITLE if statements_on() else "RAMVORA: APIs that read business documents",
+                body, active="home", description=_home_description() if statements_on() else
+                "RAMVORA APIs turn invoices and other business documents into clean, structured data.",
+                head=_jsonld(_site_schema()))
+
+
+HOME_TITLE = "RAMVORA | Invoice, Receipt & Bank Statement Data Extraction"
+
+
+def _quickbooks_on() -> bool:
+    from app import quickbooks
+    return quickbooks.enabled()
+
+
+def _exports_words() -> str:
+    """Plain words for the downloads that are really switched on."""
+    return "CSV or QuickBooks-ready files" if _quickbooks_on() else "CSV files"
+
+
+def _home_description() -> str:
+    return (f"Extract data from invoices, receipts and bank and card statements. Review flagged values, export "
+            f"{_exports_words()}. Free for {free_pages():,} pages a month.")
+
+
+def _home_statements_section() -> str:
+    if not statements_on():
+        return ""
+    return (f'<h2 class="section-title" style="margin-top:34px">Bank and credit card statements</h2>'
+            f'<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">Extract data from bank and credit card statements</h3>'
+            f'<p class="muted" style="margin:0">Turn bank and credit card statement PDFs into a list of transactions: '
+            f'date, description, money in, money out and running balance. RAMVORA checks every row against the balances '
+            f'and highlights anything that needs review. Export {_exports_words()}. '
+            f'<a href="/bank-statements">How statement extraction works</a>.</p></div>')
+
+
+def _home_explore() -> str:
+    links = [("/products/invoices", "Invoice and receipt extraction", "Supplier, dates, invoice number, tax, totals and line items.")]
+    if statements_on():
+        links.append(("/bank-statements", "Bank and credit card statements", "Every transaction, checked against the balances."))
+    links += [("/for-accountants-bookkeepers", "For accountants and bookkeepers", "Folders for each client, review, then export."),
+              ("/sample", "Sample results", "A made-up invoice and statement, and what RAMVORA read from them."),
+              ("/pricing", "Pricing", f"Free for {free_pages():,} pages a month; paid plans from there."),
+              ("/faq", "Questions and answers", "What RAMVORA reads, exports, stores and costs."),
+              ("/docs", "API documentation", "Send documents from your own software.")]
+    cards = "".join(f'<a class="card product-card" href="{h}"><h3>{t}</h3><p>{d}</p><span class="more">Open &rarr;</span></a>'
+                    for h, t, d in links)
+    return f'<h2 class="section-title" style="margin-top:34px">Explore RAMVORA</h2><div class="grid">{cards}</div>'
+
+
+def _jsonld(data: dict) -> str:
+    """Structured data for search engines and AI assistants. "</" is escaped so text can't end the tag."""
+    return ('<script type="application/ld+json">' + json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+            + "</script>")
+
+
+def _site_schema() -> dict:
+    """Who runs RAMVORA and what it is, with the plans as they really are (products.yaml, Render's
+    PLAN_FREE_MONTHLY_LIMIT): no ratings or reviews, as there are none to show."""
+    base = public_base_url()
+    product = get_product("invoices")
+    offers = []
+    for plan in (product.plans if product else []):
+        offers.append({"@type": "Offer", "name": plan.name, "price": "0" if plan.is_free else f"{plan.price_usd_month:g}",
+                       "priceCurrency": "USD", "url": f"{base}/pricing",
+                       "description": f"{plan.quota:,} pages per month" + ("" if plan.is_free else ", billed monthly")})
+    what = ("invoices, receipts, bank statements and credit card statements" if statements_on() else "invoices and receipts")
+    return {"@context": "https://schema.org", "@graph": [
+        {"@type": "Organization", "@id": f"{base}/#organization", "name": "RAMVORA", "url": f"{base}/",
+         "legalName": "Divine Group Holdings LLC", "email": SUPPORT_EMAIL, "logo": f"{base}/og-image.png"},
+        {"@type": "WebSite", "@id": f"{base}/#website", "name": "RAMVORA", "url": f"{base}/",
+         "publisher": {"@id": f"{base}/#organization"}},
+        {"@type": "SoftwareApplication", "@id": f"{base}/#software", "name": "RAMVORA", "url": f"{base}/",
+         "applicationCategory": "BusinessApplication", "operatingSystem": "Web",
+         "description": (f"Financial document processing software that extracts structured data from {what}, "
+                         "and flags information that needs review. Available as a web app and an API."),
+         "publisher": {"@id": f"{base}/#organization"}, "offers": offers},
+    ]}
 
 
 def _how_it_works() -> str:
@@ -545,7 +626,7 @@ def _how_it_works() -> str:
     )
     cards = "".join(f'<div class="card"><h3 style="margin:0 0 6px;color:var(--ink)">{t}</h3><p class="muted" style="margin:0">{d}</p></div>'
                     for t, d in steps)
-    return (f'<p class="section-title">How it works</p><div class="grid">{cards}</div>'
+    return (f'<h2 class="section-title">How it works</h2><div class="grid">{cards}</div>'
             '<p class="muted" style="margin:10px 0 0">Building it into your own software? '
             '<a href="/docs">Use the API</a>: the same account and the same pages.</p>')
 
@@ -562,9 +643,10 @@ def allowance_rules() -> str:
 
 def _home_heading() -> str:
     if statements_on():
-        return ("<h1>Invoices and bank statements, read for you.</h1>\n<p class=\"lead\">Upload invoices, receipts and bank "
-                "statements in your browser, or send invoices from your own software. Get clean data back, with anything "
-                "uncertain flagged for a person to check.")
+        return ("<h1>Invoice, receipt and bank statement data extraction</h1>\n<p class=\"lead\">RAMVORA helps small "
+                "businesses, accountants, bookkeepers and freelancers turn invoices, receipts, bank statements and credit "
+                "card statements into structured financial data. Upload PDFs, scans or photos and review anything that "
+                "needs checking. Developers can connect their own software with the <a href=\"/docs\">RAMVORA API</a>.")
     return ("<h1>APIs that read business documents for you.</h1>\n<p class=\"lead\">Upload an invoice in your browser, or "
             "send it from your own software. Get clean data back,\nwith anything uncertain flagged for a person to check.")
 
@@ -600,6 +682,10 @@ def product_page(product_id: str):
 {_statements_aside(product)}<div class="card"><h2>Part of RAMVORA</h2><p class="muted" style="margin:0">Same account, same API key and one bill as every
 other RAMVORA product. <a href="/docs">How keys and billing work</a>.</p></div></div>
 </div></main>"""
+    if product.id == "invoices":
+        return page("Invoice Data Extraction Software | RAMVORA", body,
+                    description="Extract supplier, invoice number, dates, tax, totals and line items from invoices and "
+                                "receipts. Review flagged values and export structured data.")
     return page(f"{product.name}: {product.tagline}", body, description=_short(product.summary))
 
 
@@ -631,7 +717,7 @@ def statements_page():
     body = f"""<section class="hero"><div class="inner">
 <p class="eyebrow">{STATEMENTS_NAME}</p>
 <h1>{STATEMENTS_TAGLINE}</h1>
-<p class="lead">Upload a bank statement PDF. RAMVORA lists every transaction, checks the totals against the opening and
+<p class="lead">Upload a bank or credit card statement PDF. RAMVORA lists every transaction, checks the totals against the opening and
 closing balance, and gives you files for Excel and QuickBooks. Free to start: {free_pages():,} pages a month, no card needed.</p>
 <div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample#statement">See a sample statement</a>
 <a class="btn ghost" href="/docs/bank-statements">How it works</a></div>
@@ -650,8 +736,9 @@ you use for invoices. Nothing is stored.</p><pre>curl -X POST https://ramvora.io
   -H "Authorization: Bearer $RAMVORA_KEY" \
   -F "file=@statement.pdf"</pre><p class="muted" style="margin:0"><a href="/docs/bank-statements">API docs</a></p></div></div>
 </div></main>"""
-    return page(f"{STATEMENTS_NAME}: {STATEMENTS_TAGLINE}", body,
-                description="Upload a bank statement PDF and get every transaction, checked against the balances, ready for Excel or QuickBooks.")
+    return page("Bank & Credit Card Statement Extraction | RAMVORA", body,
+                description=f"Extract transactions from bank and credit card statement PDFs. Check balances, review "
+                            f"flagged entries and export {_exports_words()}.")
 
 
 @router.get("/pricing")
@@ -680,12 +767,12 @@ def pricing():
 <li>No surprise overage charges: over the allowance, requests are paused until the next period or an upgrade.</li>
 <li>If a payment fails, access continues for 72 hours while it is retried.</li>
 <li>Prices in US dollars, excluding any applicable taxes.</li></ul></div>
-<div class="card"><h2>Ready to try it?</h2><p class="muted">Start on Free: {free_pages():,} pages a month, no card needed. <a href="/sample">See a sample result first</a>.</p>
+<div class="card"><h2>Ready to try it?</h2><p class="muted">Start on Free: {free_pages():,} pages a month, no card needed. <a href="/sample">See a sample result first</a>, or read the <a href="/faq">questions and answers</a>.</p>
 <a class="btn primary" href="/signup">Start free</a></div>{soon}
 </div></main>"""
-    return page("RAMVORA pricing", body, active="pricing",
-                description="How RAMVORA plans work: start free, one account and one page allowance shared by the "
-                            "website and the API, and pages that can't be read are never counted.")
+    return page("RAMVORA Pricing | Invoice and Statement Processing Plans", body, active="pricing",
+                description=f"Compare RAMVORA plans for invoice, receipt and bank statement processing. Start free with "
+                            f"{free_pages():,} pages a month or choose a plan for your business.")
 
 
 # --------------------------------------------------------------------------- docs
@@ -745,9 +832,9 @@ def docs_home():
     doc = _doc("platform")
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("platform")}</nav>
 <article class="card prose">{_h1(doc[0]) if doc else ""}</article></div></main>"""
-    return page("RAMVORA docs: getting started", body, active="docs",
-                description="Get started with the RAMVORA API: create an account, make an API key, send your first "
-                            "invoice or bank statement and read the JSON that comes back.")
+    return page("RAMVORA API Documentation | Financial Document Extraction", body, active="docs",
+                description="RAMVORA API documentation for invoice, receipt and bank statement extraction: "
+                            "authentication, endpoints, data fields and your first request.")
 
 
 @router.get("/docs/bank-statements")
@@ -757,7 +844,7 @@ def docs_statements():
         return not_found()
     body = f"""<main><div class="inner docs"><nav aria-label="Documentation">{_docs_nav("bank-statements")}</nav>
 <article class="card prose">{_h1(doc[0])}<h2 id="all-endpoints">All endpoints (generated)</h2>{_endpoints_for_tag(STATEMENTS_NAME)}</article></div></main>"""
-    return page("RAMVORA Bank Statements docs", body, active="docs",
+    return page("Bank Statement Extraction API Docs | RAMVORA", body, active="docs",
                 description="RAMVORA Bank Statements API: send a statement PDF and get every transaction with its date "
                             "and amount, checked against the opening and closing balance.")
 
@@ -782,7 +869,11 @@ def docs_product(slug: str):
 <article class="card prose">{_h1(content)}{endpoints}</article></div></main>"""
     about = (f"Planned API for {product.name}, which is coming soon and not available yet. Join the waitlist to hear when it opens."
              if product.status == "coming_soon" else f"{product.name} API: {product.summary}")
-    return page(f"{product.name} docs", body, active="docs", description=about[:160])
+    if product.id == "invoices":
+        return page("Invoice Extraction API Docs | RAMVORA", body, active="docs",
+                    description="RAMVORA Invoices API: send an invoice or receipt PDF or photo and get the supplier, "
+                                "dates, tax, totals and line items back as JSON.")
+    return page(f"{product.name} docs", body, active="docs", description=_short(about, 155))
 
 
 # --------------------------------------------------------------------------- dashboard and legal
@@ -853,11 +944,108 @@ def legal(name: str):
     body = f"""<main><div class="inner" style="max-width:820px"><article class="card prose legal">{_h1(html_doc)}
 <p class="muted" style="margin-top:24px">RAMVORA is run by Divine Group Holdings LLC, a Wyoming limited liability company.
 See also our <a href="/legal/{other[0]}">{other[1]}</a>.</p></article></div></main>"""
-    about = {"terms": "The terms for using RAMVORA's website and API: your account and API keys, plans and usage, "
-                      "acceptable use, your data, and checking results before you rely on them.",
-             "privacy": "How RAMVORA handles your information: what we collect, how invoices and bank statements are "
-                        "stored and deleted, the providers we use, and your choices and rights."}
+    about = {"terms": "The RAMVORA Terms of Service: accounts and API keys, plans and usage, acceptable use, your "
+                      "data, and checking results before you rely on them.",
+             "privacy": "The RAMVORA Privacy Policy: what we collect, how documents are encrypted, stored and "
+                        "deleted, the providers we use, and your rights."}
     return page(f"RAMVORA {titles[name]}", body, description=about[name])
+
+
+# --------------------------------------------------------------------------- accountants, FAQ (SEO/GEO plan 2026-12-28)
+
+@router.get("/for-accountants-bookkeepers")
+def for_accountants():
+    statements = ", bank and credit card statements" if statements_on() else ""
+    tx = ", transaction descriptions and amounts" if statements_on() else ""
+    qb = (" RAMVORA does not connect directly to QuickBooks: you download the file and import it yourself."
+          if _quickbooks_on() else "")
+    sections = [
+        ("Manage documents for multiple clients", "Create folders and subfolders to keep each client&rsquo;s documents "
+         "apart. Keep invoices and receipts by business or client, and export a whole folder at once."),
+        ("Extract the important financial information", "RAMVORA reads the supplier or merchant name, invoice or "
+         f"transaction date, invoice number, subtotal, tax, total and individual line items{tx}, where they are printed."),
+        ("Review information before using it", "Values that are missing, uncertain or don&rsquo;t add up are highlighted. "
+         "Check and correct them in place before you export."),
+        ("Export to your accounting workflow", f"Download {_exports_words()} that you import into your accounting "
+         f"software.{qb} Suggested tax categories (Schedule C lines) can be confirmed or changed."),
+        ("One subscription for the website and the API", "Use the RAMVORA web app, or connect your own software with "
+         "the API. Both use the same account and the same monthly page allowance."),
+    ]
+    cards = "".join(f'<div class="card"><h2>{t}</h2><p class="muted" style="margin:0">{d}</p></div>' for t, d in sections)
+    body = f"""<section class="hero"><div class="inner"><p class="eyebrow">For accountants and bookkeepers</p>
+<h1>Invoice and receipt processing software for accountants and bookkeepers</h1>
+<p class="lead">RAMVORA helps accountants and bookkeepers organize and process their clients&rsquo; invoices, receipts{statements}.
+Instead of typing every document in by hand, upload them and RAMVORA extracts the information into structured records.</p>
+<div class="actions"><a class="btn primary" href="/signup">Start free</a><a class="btn ghost" href="/sample">See sample results</a><a class="btn ghost" href="/pricing">See plans</a></div>
+</div></section>
+<main><div class="inner"><div class="grid">{cards}</div>
+<div class="card" style="margin-top:16px"><h2>Start free</h2><p class="muted">Start with {free_pages():,} pages a month at no cost,
+no card needed. See the <a href="/pricing">pricing</a>, the <a href="/sample">sample results</a> and the
+<a href="/faq">questions and answers</a> first.</p><a class="btn primary" href="/signup">Start free</a></div>
+</div></main>"""
+    return page("Invoice Processing for Accountants & Bookkeepers | RAMVORA", body,
+                description="Process client invoices, receipts and statements with RAMVORA. Organize documents by "
+                            f"client, review flagged data and export {_exports_words()}.")
+
+
+def faq_entries() -> list[tuple[str, str]]:
+    """Questions and answers in plain text, from what is really switched on (one source for the page and its
+    FAQPage structured data). Every answer must stay true to the live product."""
+    from app import ai_fallback
+    product = get_product("invoices")
+    plans = "; ".join(f"{p.name}: {'$0' if p.is_free else f'${p.price_usd_month:g}'} for {p.quota:,} pages a month"
+                      for p in (product.plans if product else []))
+    docs = ("invoices, receipts, bank statements and credit card statements" if statements_on() else "invoices and receipts")
+    out = [
+        ("What is RAMVORA?", f"RAMVORA is a financial document processing service that extracts structured data from {docs}. "
+         "It is available as a web app and an API."),
+        ("What types of documents can RAMVORA read?", "Invoices and receipts as PDFs, scans or photos"
+         + (", and bank and credit card statement PDFs (statements from your bank work best; scanned statements are read "
+            "less reliably)." if statements_on() else ".")),
+        ("Can RAMVORA extract invoice line items?", "Yes. RAMVORA extracts line items, including descriptions, quantities, "
+         "unit prices and line totals, where they are printed."),
+        ("Does RAMVORA check invoice totals?", "Yes. It checks whether the amounts add up and flags anything missing, "
+         "uncertain or inconsistent for a person to review. It does not change what is printed."),
+        ("Does RAMVORA connect directly to QuickBooks?", "No. RAMVORA exports files that you import into QuickBooks yourself: "
+         "a CSV for QuickBooks Online or an IIF file for QuickBooks Desktop. It does not connect to your QuickBooks account."
+         if _quickbooks_on() else "No. RAMVORA exports CSV files; it does not connect to QuickBooks."),
+        ("Can accountants use RAMVORA for multiple clients?", "Yes. The web app has folders and subfolders to keep "
+         "documents apart by client or business, and a whole folder can be exported at once."),
+        ("Does RAMVORA have an API?", "Yes. Developers can send supported documents to the RAMVORA API and get structured "
+         "data back as JSON, with the same account and page allowance as the web app."),
+        ("How much does RAMVORA cost?", f"{plans}. One subscription covers the web app and the API with one shared monthly "
+         "page allowance. No overage charges."),
+        ("Does RAMVORA store uploaded documents?", "Documents uploaded in the web app are saved encrypted for up to 90 days, "
+         "and you can delete them earlier. Files sent to the standard API endpoints are not stored after the response. "
+         "The API's background endpoint for large files deletes the file once it is read and keeps the result for 7 days."),
+        ("Are my documents used to train AI?", "No. RAMVORA does not use customer documents to train AI models, and does "
+         "not sell your data."
+         + (" When RAMVORA's own reader can't read an invoice page cleanly, that page may be sent to Anthropic, its AI "
+            "provider, for a second reading; Anthropic does not use it for training. Bank statements are never sent to an "
+            "AI provider." if ai_fallback.enabled() else "")),
+        ("Is RAMVORA accounting or tax software?", "RAMVORA extracts and organizes the information in financial documents "
+         "and suggests categories. It is not a substitute for professional accounting or tax advice."),
+    ]
+    return out
+
+
+@router.get("/faq")
+def faq_page():
+    entries = faq_entries()
+    items = "".join(f'<div class="card"><h2>{esc(q)}</h2><p class="muted" style="margin:0">{esc(a)}</p></div>' for q, a in entries)
+    schema = {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": [
+        {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in entries]}
+    body = f"""<section class="hero"><div class="inner"><p class="eyebrow">FAQ</p>
+<h1>Frequently asked questions about RAMVORA</h1>
+<p class="lead">What RAMVORA reads, what it exports, how your documents are stored and what it costs.
+More detail in the <a href="/legal/privacy">Privacy Policy</a> and the <a href="/docs">documentation</a>.</p></div></section>
+<main><div class="inner"><div class="stack">{items}</div>
+<div class="card" style="margin-top:16px"><h2>Try it</h2><p class="muted">{free_pages():,} pages a month free, no card needed.
+<a href="/sample">See sample results</a> or <a href="/pricing">compare plans</a>.</p><a class="btn primary" href="/signup">Start free</a></div>
+</div></main>"""
+    return page("RAMVORA FAQ | Invoice, Receipt and Statement Processing", body, head=_jsonld(schema),
+                description="Answers about RAMVORA invoice extraction, receipt scanning, bank statements, the API, "
+                            "pricing, QuickBooks exports and document security.")
 
 
 def not_found() -> HTMLResponse:

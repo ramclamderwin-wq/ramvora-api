@@ -40,7 +40,7 @@ PAGE_VIEW_DAYS = 400   # daily page counts (no personal data) are kept this long
 
 # Public pages worth counting. Everything else (API, /web/api, files, /health) is not a page view.
 TRACKED = re.compile(r"^/(?:$|pricing$|bank-statements$|sample$|products/[\w-]+$|docs(?:/[\w-]+)?$|legal/[\w-]+$"
-                      r"|signup$|login$|app$|dashboard$)")
+                      r"|signup$|login$|app$|dashboard$|faq$|for-accountants-bookkeepers$)")
 _BOT = re.compile(r"bot|crawl|spider|slurp|preview|monitor|uptime|pingdom|headless|lighthouse|python|curl|wget"
                   r"|httpx|go-http|java/|okhttp|node-fetch|axios|render|facebookexternalhit|scan", re.I)
 _FALLBACK_SALT = secrets.token_hex(16)  # used only if the server has no secret configured

@@ -103,7 +103,7 @@ def test_developer_page_says_statements_are_covered_and_what_the_counter_counts(
 
 def test_key_prefix_is_explained_in_the_docs():
     docs = (ROOT / "app/content/docs/platform.md").read_text()
-    assert "`iia_test_` while RAMVORA's billing runs in Stripe test" in docs
+    assert "Keys start with `iia_live_`" in docs and "ran in Stripe test mode start\nwith `iia_test_`" in docs
     assert "`invoices:write` also lets a key call `POST /v1/statements/extract-file`" in docs
 
 

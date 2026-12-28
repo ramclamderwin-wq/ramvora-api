@@ -38,9 +38,9 @@ def html(client, path):
 
 def test_home_says_invoices_and_bank_statements(client):
     home = html(client, "/")
-    assert "Invoices and bank statements, read for you." in home
+    assert "<h1>Invoice, receipt and bank statement data extraction</h1>" in home   # SEO plan 2026-12-28
     assert 'href="/bank-statements"' in home            # menu and product grid
-    assert "<title>RAMVORA: invoices and bank statements" in home
+    assert "<title>RAMVORA | Invoice, Receipt &amp; Bank Statement Data Extraction</title>" in home
 
 
 def test_every_page_menu_lists_bank_statements(client):
