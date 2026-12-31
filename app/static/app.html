@@ -1203,17 +1203,18 @@ function stepper(d) {
 const catsOff = () => !!((ME && ME.settings) || {}).categories_in_quickbooks;
 
 // Asked once, on the upload pages, so QuickBooks users never see category flags (owner request
-// 2026-12-22). Not shown once answered, or when the Account page switch is already on.
+// 2026-12-22). Once answered, a small switch stays on the upload pages so the choice can be changed
+// before any upload (owner request 2026-12-31), as well as on the Account page.
 function categoriesQuestion() {
   const set = (ME && ME.settings) || {};
-  if (set.categories_asked || set.categories_in_quickbooks) return null;
+  if (set.categories_asked || set.categories_in_quickbooks) return categoriesSwitch();
   const box = h("div", {class: "banner info", role: "group", "aria-label": "Do you categorize in QuickBooks?"});
   const answer = async yes => {
     try {
       await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: yes}});
       const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_asked", value: true}});
       ME.settings = d.settings;
-      box.remove();
+      box.replaceWith(categoriesSwitch());
       toast(yes ? "Got it. RAMVORA won't suggest categories or ask you to check them. You can change this on the Account page."
                 : "Got it. RAMVORA will suggest a tax category for each invoice and transaction. You can change this on the Account page.");
     } catch (e) { toast(e.message); }
@@ -1224,6 +1225,28 @@ function categoriesQuestion() {
       h("button", {class: "btn primary small", type: "button", onclick: () => answer(true)}, "Yes, I categorize in QuickBooks"),
       h("button", {class: "btn light small", type: "button", onclick: () => answer(false)}, "No, suggest categories for me")));
   return box;
+}
+
+// The always-available choice on the upload pages: on = RAMVORA suggests tax categories.
+function categoriesSwitch() {
+  const box = h("input", {type: "checkbox", checked: catsOff() ? null : true, "aria-label": "Suggest tax categories for me"});
+  const note = h("span", {class: "muted small"});
+  const say = () => { note.textContent = box.checked
+    ? " RAMVORA suggests a tax category for each invoice, receipt and transaction."
+    : " Off: you categorize in QuickBooks. You only review dates, amounts, descriptions, suppliers and invoice numbers."; };
+  say();
+  box.addEventListener("change", async () => {
+    try {
+      await api("/web/api/settings", {method: "POST", json: {name: "categories_in_quickbooks", value: !box.checked}});
+      const d = await api("/web/api/settings", {method: "POST", json: {name: "categories_asked", value: true}});
+      ME.settings = d.settings;
+      say();
+      toast(box.checked ? "Done. RAMVORA will suggest categories on everything you open from now on."
+                        : "Done. RAMVORA's categories are hidden; you categorize in QuickBooks.");
+    } catch (e) { toast(e.message); box.checked = !box.checked; say(); }
+  });
+  return h("div", {class: "card", id: "cats-switch", style: "padding:12px 16px"},
+    h("label", {class: "opt", style: "margin:0"}, box, h("span", {}, h("strong", {}, "Suggest tax categories for me"), note)));
 }
 
 function quickbooksCategoriesCard() {

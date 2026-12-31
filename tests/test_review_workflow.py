@@ -378,8 +378,19 @@ def test_the_categories_question_is_asked_once_on_the_upload_pages(env):
     # Owner request 2026-12-22: ask "Do you categorize in QuickBooks?" once, so QBO users never see category flags.
     assert "holdBanner(), limitBanner(), categoriesQuestion()," in APP                    # invoice upload page
     assert "holdBanner(), limitBanner(), categoriesQuestion(), upload," in APP            # statement upload page
-    assert "if (set.categories_asked || set.categories_in_quickbooks) return null;" in APP
+    assert "if (set.categories_asked || set.categories_in_quickbooks) return categoriesSwitch();" in APP
     assert '"Yes, I categorize in QuickBooks"' in APP and '"No, suggest categories for me"' in APP
     c = register(env)
     c.post("/web/api/settings", json={"name": "categories_asked", "value": True})
     assert c.get("/web/api/me").json()["settings"] == {"categories_in_quickbooks": False, "categories_asked": True}
+
+
+def test_the_categories_choice_stays_on_the_upload_pages_after_the_first_answer(env):
+    # Owner request 2026-12-31: the choice must always be available, not only before the first upload.
+    assert "box.replaceWith(categoriesSwitch());" in APP                         # the question turns into the switch
+    assert '"Suggest tax categories for me"' in APP
+    assert '{name: "categories_in_quickbooks", value: !box.checked}' in APP       # on = suggest, off = QuickBooks
+    c = register(env)
+    for value in (True, False, True):
+        c.post("/web/api/settings", json={"name": "categories_in_quickbooks", "value": value})
+        assert c.get("/web/api/me").json()["settings"]["categories_in_quickbooks"] is value
